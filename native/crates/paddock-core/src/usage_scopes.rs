@@ -18,9 +18,8 @@ use crate::usage_model::{
 pub struct UsageScopes;
 
 impl UsageScopes {
-    /// 도구 이름(상태 줄·목록 표기)과 출처 표지. 순서가 상태 줄 순서다.
-    pub const PROVIDERS: [(&'static str, &'static str, &'static str); 2] =
-        [("claude", "Claude", "\u{2731}"), ("codex", "Codex", "\u{25ce}")];
+    /// 도구 이름과 상태 줄·목록 표기. 순서가 상태 줄 순서다. 이름 글자가 출처를 말하므로 따로 표지 글자를 두지 않는다.
+    pub const PROVIDERS: [(&'static str, &'static str); 2] = [("claude", "Claude"), ("codex", "Codex")];
     /// 계정이 이 수 이상이면 목록에 검색칸이 생긴다.
     pub const N_SEARCH_THRESHOLD: usize = 6;
     /// 상태 줄 값을 다시 읽는 주기(초).
@@ -42,11 +41,11 @@ impl UsageScopes {
 
 /// 도구 이름의 화면 표기(`claude` → `Claude`). 모르는 도구는 빈 글자다.
 pub fn provider_title(provider: &str) -> &'static str {
-    UsageScopes::PROVIDERS.iter().find(|(name, _, _)| *name == provider).map_or("", |(_, title, _)| title)
+    UsageScopes::PROVIDERS.iter().find(|(name, _)| *name == provider).map_or("", |(_, title)| title)
 }
 
 fn is_known_provider(provider: &str) -> bool {
-    UsageScopes::PROVIDERS.iter().any(|(name, _, _)| *name == provider)
+    UsageScopes::PROVIDERS.iter().any(|(name, _)| *name == provider)
 }
 
 /// 범위의 키. 등록 계정은 `<도구>:<id>`, 미등록 폴더는 `<도구>:custom`, 기본 CLI는 `<도구>:default`다.
@@ -307,7 +306,7 @@ impl UsageBook {
     ) -> Change {
         self.n_changes += 1;
         let mut redraw = false;
-        for (provider, _, _) in UsageScopes::PROVIDERS {
+        for (provider, _) in UsageScopes::PROVIDERS {
             if let Some(entry) = saved.get(provider)
                 && !self.selected.contains_key(provider)
                 && entry.provider == provider
@@ -344,7 +343,7 @@ impl UsageBook {
     /// 미등록 폴더는 그 터미널에서만 쓰는 범위라 그 직전 선택을 담고, 터미널 판정 연결은 다시 켜면 낡으므로 뺀다.
     fn persist_selection(&mut self) -> Option<UsageSelection> {
         let mut now = UsageSelection::default();
-        for (provider, _, _) in UsageScopes::PROVIDERS {
+        for (provider, _) in UsageScopes::PROVIDERS {
             let chosen = match self.selected.get(provider) {
                 Some(selected) if selected.custom => self.before_custom.get(provider).cloned().flatten(),
                 other => other.cloned(),
@@ -473,7 +472,7 @@ impl UsageBook {
         enabled: &dyn Fn(&str) -> bool,
     ) -> RefreshPlan {
         let mut scopes: BTreeMap<String, Scope> = BTreeMap::new();
-        for (provider, _, _) in UsageScopes::PROVIDERS {
+        for (provider, _) in UsageScopes::PROVIDERS {
             // 목록을 열지 않은 평소에는 상태 줄에 고른 도구만 읽는다. 고르지 않은 도구는 목록을 열 때 읽는다.
             let chosen = self.selected.get(provider).cloned().or_else(|| all.then(|| Scope::provider(provider)));
             if let Some(chosen) = chosen {
@@ -485,7 +484,7 @@ impl UsageBook {
             }
         }
         if all {
-            for (provider, _, _) in UsageScopes::PROVIDERS {
+            for (provider, _) in UsageScopes::PROVIDERS {
                 scopes.insert(format!("{provider}:default"), Scope::provider(provider));
             }
             for profile in &self.profiles {
@@ -796,7 +795,6 @@ pub fn value_view(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupView {
     pub provider: String,
-    pub mark: &'static str,
     pub title: &'static str,
     pub name: String,
     pub key: String,
@@ -812,14 +810,13 @@ pub fn bar_groups(
 ) -> Vec<GroupView> {
     UsageScopes::PROVIDERS
         .iter()
-        .filter(|(provider, _, _)| enabled(provider))
-        .filter_map(|(provider, title, mark)| {
+        .filter(|(provider, _)| enabled(provider))
+        .filter_map(|(provider, title)| {
             let scope = book.current(book.selected(provider)?);
             let name = book.display_name(&scope);
             let value = value_view(&book.snapshot(&scope), &scope, &name, now);
             Some(GroupView {
                 provider: provider.to_string(),
-                mark,
                 title,
                 key: scope_key(&scope),
                 tooltip: format!("{title} \u{b7} {name}. Show usage for all accounts."),
@@ -910,7 +907,7 @@ pub fn popup_sections(
     scopes.extend(book.profiles().iter().map(Scope::of_profile));
     UsageScopes::PROVIDERS
         .iter()
-        .filter_map(|(provider, title, _)| {
+        .filter_map(|(provider, title)| {
             let rows: Vec<PopupRow> = scopes
                 .iter()
                 .filter(|scope| scope.provider == *provider)
@@ -961,8 +958,6 @@ pub fn group_width(group: &GroupView) -> f32 {
         (group.name.chars().count() as f32 * usage_compact::CHAR_WIDTH).min(usage_group::ACCOUNT_NAME_MAX_WIDTH);
     let head = usage_group::PADDING_LEFT
         + usage_group::PADDING_RIGHT
-        + usage_group::MARK_SIZE
-        + usage_group::GAP
         + group.title.chars().count() as f32 * usage_compact::CHAR_WIDTH
         + usage_group::GAP
         + name_width;

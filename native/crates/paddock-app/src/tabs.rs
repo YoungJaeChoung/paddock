@@ -396,6 +396,7 @@ fn account_picker_button(
         .flex()
         .flex_col()
         .items_center()
+        .justify_center()
         .gap(zpx(account_picker::ICON_GAP))
         .child(
             div()
@@ -425,7 +426,7 @@ fn account_picker_button(
         .items_center()
         .gap(zpx(account_picker::GAP))
         .rounded(zpx(account_picker::RADIUS))
-        .text_size(zpx(text::UI))
+        .text_size(zpx(account_picker::TEXT_SIZE))
         .text_color(hsla(palette.fg_muted))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
@@ -618,6 +619,7 @@ fn branch_label_button(label: String) -> gpui_kit::Stateful<Div> {
         .flex_none()
         .max_w(zpx(branch_button::MAX_WIDTH))
         .h(zpx(branch_button::HEIGHT))
+        .mb(zpx(tab::ADD_MARGIN_BOTTOM))
         .px(zpx(branch_button::PADDING_X))
         .flex()
         .flex_row()
@@ -965,7 +967,8 @@ pub fn tab_bar(
             Some(_) => columns_with_file(&generic, usize::MAX, geometry.width),
             None => generic,
         };
-        let spans = column_spans(&all, strip_left, strip_width);
+        // 나눈 칸마다 줄어든 탭 하나와 ＋ 단추가 놓일 폭은 남긴다(오른쪽 단추에 가린 오른쪽 칸도).
+        let spans = column_spans(&all, strip_left, strip_width, strip_floor);
         let shrinks = columns.len() > 1 || file_pane.is_some();
         if let (Some(pane), Some(span)) = (file_pane, spans.get(columns.len())) {
             let looks = file_tab_looks(pane.tabs.len(), pane.selected, file_active);

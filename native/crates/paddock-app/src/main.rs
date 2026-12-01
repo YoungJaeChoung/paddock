@@ -1,7 +1,6 @@
 //! Paddock 네이티브 앱 실행 진입점: 창을 먼저 열고, 데몬 연결과 터미널 되살리기는 창 안에서 한다.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use gpui_kit::assets::Assets;
 use gpui_kit::{
     App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, application, init, open_window, px, size,
 };
@@ -30,7 +29,7 @@ fn main() {
     let quiet = cfg!(feature = "automation") && std::env::args().any(|arg| arg == "--offscreen");
     fatal_report::install(!quiet);
     app_log::event("app started");
-    application().with_assets(Assets).run(move |cx| {
+    application().with_assets(paddock_app::icons::AppAssets).run(move |cx| {
         init(cx);
         paddock_app::window_view::bind_keys(cx);
         #[cfg(target_os = "macos")]

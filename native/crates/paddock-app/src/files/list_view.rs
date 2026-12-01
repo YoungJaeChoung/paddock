@@ -9,17 +9,22 @@ use paddock_core::file_tree::ListFocusEvent;
 use paddock_core::theme::{drop_target, file_row, files_header as size, text};
 use paddock_core::work_model::folder_name;
 
-use super::row::{MarkLook, file_glyph, file_row};
+use super::row::{MarkLook, file_row};
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
-use crate::work::folder_row::folder_glyph;
 
-/// 머리줄 오른쪽의 24×24 단추. 누름 처리는 호출자가 붙인다.
-fn action_button(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// 머리줄 오른쪽의 24×24 단추와 그 안의 그림. 위에 올리면 바탕이 생기고 그림이 진해진다. 누름 처리는 호출자가 붙인다.
+fn action_button(
+    id: &'static str,
+    glyph: Icon,
+    color: u32,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
+        .group(id)
         .flex_none()
         .w(zpx(size::ACTION_SIZE))
         .h(zpx(size::ACTION_SIZE))
@@ -28,15 +33,9 @@ fn action_button(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
         .items_center()
         .justify_center()
         .rounded(zpx(size::ACTION_RADIUS))
-        .text_size(zpx(text::UI))
-        .text_color(hsla(colors().fg_muted))
         .cursor_pointer()
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-}
-
-/// 단추 안의 작은 `+` 표지(그림 옆에 붙어 "새로 만들기"를 뜻한다).
-fn plus() -> impl IntoElement {
-    div().flex_none().text_size(zpx(size::PLUS_SIZE)).child("+")
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .child(icon(glyph, size::ICON_SIZE, color).group_hover(id, |style| style.text_color(hsla(colors().fg_strong))))
 }
 
 /// 머리줄의 검색 단추. 검색 보기가 열려 있는 동안은 눌린 모양이다.
@@ -45,8 +44,9 @@ fn search_button(
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let palette = colors();
-    let button = action_button("files-search").child("\u{2315}");
-    let button = if open { button.bg(hsla(palette.hover_bg)).text_color(hsla(palette.fg_strong)) } else { button };
+    let color = if open { palette.fg_strong } else { palette.fg_muted };
+    let button = action_button("files-search", Icon::Search, color);
+    let button = if open { button.bg(hsla(palette.hover_bg)) } else { button };
     button.on_mouse_down(
         MouseButton::Left,
         cx.listener(|this, _event: &MouseDownEvent, window, cx| this.toggle_search(window, cx)),
@@ -115,15 +115,15 @@ pub fn files_section(
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.toggle_files_section(window, cx)),
                 ),
         )
-        .child(action_button("files-new-file").child(file_glyph(palette.fg_muted)).child(plus()).on_mouse_down(
+        .child(action_button("files-new-file", Icon::FilePlus, palette.fg_muted).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_new_entry(None, false, window, cx)),
         ))
-        .child(action_button("files-new-folder").child(folder_glyph(palette.fg_muted)).child(plus()).on_mouse_down(
+        .child(action_button("files-new-folder", Icon::FolderPlus, palette.fg_muted).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_new_entry(None, true, window, cx)),
         ))
-        .child(action_button("files-refresh").child("\u{21bb}").on_mouse_down(
+        .child(action_button("files-refresh", Icon::Refresh, palette.fg_muted).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.refresh_files(window, cx)),
         ))

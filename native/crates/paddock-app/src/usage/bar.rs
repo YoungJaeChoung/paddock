@@ -114,20 +114,12 @@ pub fn meter_view(
         .tooltip(tooltip(view.title.clone()))
 }
 
-/// 묶음 하나. 맨 앞 세로 구분선과 출처 표지·도구 이름·계정 이름을 두고 값(게이지 또는 이유 글)이 이어진다.
+/// 묶음 하나. 맨 앞 세로 구분선과 도구 이름·계정 이름을 두고 값(게이지 또는 이유 글)이 이어진다.
 fn group_element(
     group: &GroupView,
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<Div> {
     let palette = colors();
-    let is_claude = group.provider == "claude";
-    let mut mark = div()
-        .text_size(zpx(if is_claude { usage_group::CLAUDE_MARK_SIZE } else { usage_group::MARK_SIZE }))
-        .text_color(hsla(palette.fg_muted))
-        .child(group.mark);
-    if is_claude {
-        mark = mark.font_weight(FontWeight::BOLD);
-    }
     let mut element = div()
         .id(SharedString::from(format!("usage-group-{}", group.provider)))
         .relative()
@@ -153,7 +145,6 @@ fn group_element(
                 .h(zpx(usage_group::DIVIDER_HEIGHT))
                 .bg(hsla(palette.border)),
         )
-        .child(mark)
         .child(
             div()
                 .flex_none()

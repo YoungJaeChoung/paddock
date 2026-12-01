@@ -140,29 +140,36 @@ pub fn group_tabs_by_column<I: Clone + PartialEq, K: PartialEq>(
 
 /// 열마다 위쪽 탭 줄 안에서 차지할 가로 구간을 정한다. 열은 다음 열의 왼쪽까지, 마지막 열은 줄 끝까지 뻗는다.
 ///
-/// `strip_left`·`strip_width`는 탭 줄의 화면 위치와 폭이다. 줄 왼쪽보다 앞선 열(사이드바 단추에 가린 첫 열)은 0에서 시작하고,
-/// 줄 오른쪽 밖에서 시작하는 열(오른쪽 단추들에 가린 열)은 줄 끝에서 폭 0으로 남는다.
+/// `strip_left`·`strip_width`는 탭 줄의 화면 위치와 폭이다. 줄 왼쪽보다 앞선 열(사이드바 단추에 가린 첫 열)은 0에서 시작한다.
+/// 오른쪽 열이 오른쪽 단추들에 가려 `min_width`보다 좁아지면 그 열의 시작을 왼쪽으로 당겨 `min_width`를 남기고, 앞 열이 그만큼 줄어든다
+/// — 그러지 않으면 나눈 오른쪽 칸의 탭이 폭 0으로 사라져 넘김 단추만 남는다. 줄 전체가 모자라면 앞 열부터 폭 0이 된다.
 ///
 /// Examples
 /// --------
-/// | 열 왼쪽    | strip_left | strip_width | 결과                         |
-/// |------------|------------|-------------|------------------------------|
-/// | 0, 500     | 30         | 900         | {0, 470}, {470, 430}         |
-/// | 0          | 30         | 900         | {0, 900}                     |
+/// | 열 왼쪽    | strip_left | strip_width | min_width | 결과                         |
+/// |------------|------------|-------------|-----------|------------------------------|
+/// | 0, 500     | 30         | 900         | 0         | {0, 470}, {470, 430}         |
+/// | 0          | 30         | 900         | 0         | {0, 900}                     |
+/// | 0, 500     | 30         | 600         | 200       | {0, 400}, {400, 200}         |
 pub fn column_spans<K>(
     columns: &[Column<K>],
     strip_left: f32,
     strip_width: f32,
+    min_width: f32,
 ) -> Vec<Span> {
-    columns
+    // 열 시작을 줄 안으로 자르고, 오른쪽 열부터 거꾸로 훑어 각 열이 다음 열 시작(마지막 열은 줄 끝)까지 min_width를 갖게 당긴다.
+    let mut lefts: Vec<f32> =
+        columns.iter().map(|column| (column.left - strip_left).max(0.0).min(strip_width)).collect();
+    let mut right = strip_width;
+    for index in (1..lefts.len()).rev() {
+        lefts[index] = lefts[index].min(right - min_width).max(0.0);
+        right = lefts[index];
+    }
+    lefts
         .iter()
         .enumerate()
-        .map(|(index, column)| {
-            let left = (column.left - strip_left).max(0.0).min(strip_width);
-            let right = match columns.get(index + 1) {
-                Some(next) => (next.left - strip_left).max(left).min(strip_width),
-                None => strip_width,
-            };
+        .map(|(index, &left)| {
+            let right = lefts.get(index + 1).map_or(strip_width, |next| next.max(left));
             Span { left, width: right - left }
         })
         .collect()
@@ -358,14 +365,34 @@ mod tests {
     fn test_pc06_each_column_spans_to_the_next_and_the_last_reaches_the_strip_end_and_clipped_lefts_start_at_0() {
         let columns = [column(0.0, &["a"]), column(500.0, &["b"])];
         assert_eq!(
-            column_spans(&columns, 30.0, 900.0),
+            column_spans(&columns, 30.0, 900.0, 0.0),
             vec![Span { left: 0.0, width: 470.0 }, Span { left: 470.0, width: 430.0 }]
         );
-        assert_eq!(column_spans(&[column(0.0, &["a"])], 30.0, 900.0), vec![Span { left: 0.0, width: 900.0 }]);
-        // 줄보다 오른쪽에서 시작하는 열(오른쪽 단추에 가린 열)은 폭 0으로 남고 음수가 되지 않는다.
+        assert_eq!(column_spans(&[column(0.0, &["a"])], 30.0, 900.0, 0.0), vec![Span { left: 0.0, width: 900.0 }]);
+        // 최소 폭이 없으면 줄보다 오른쪽에서 시작하는 열(오른쪽 단추에 가린 열)은 폭 0으로 남고 음수가 되지 않는다.
         assert_eq!(
-            column_spans(&[column(0.0, &["a"]), column(1000.0, &["b"])], 30.0, 900.0),
+            column_spans(&[column(0.0, &["a"]), column(1000.0, &["b"])], 30.0, 900.0, 0.0),
             vec![Span { left: 0.0, width: 900.0 }, Span { left: 900.0, width: 0.0 }]
+        );
+    }
+
+    #[test]
+    fn test_pc06_a_right_column_hidden_by_the_right_buttons_keeps_the_minimum_width_taken_from_the_column_before() {
+        let columns = [column(0.0, &["a"]), column(500.0, &["b"])];
+        // 오른쪽 열은 줄 끝 바로 앞(570)에서 시작해 30만 남는다 → 시작을 400으로 당겨 200을 남긴다.
+        assert_eq!(
+            column_spans(&columns, 30.0, 600.0, 200.0),
+            vec![Span { left: 0.0, width: 400.0 }, Span { left: 400.0, width: 200.0 }]
+        );
+        // 이미 넉넉한 열은 그대로다.
+        assert_eq!(
+            column_spans(&columns, 30.0, 900.0, 200.0),
+            vec![Span { left: 0.0, width: 470.0 }, Span { left: 470.0, width: 430.0 }]
+        );
+        // 줄 전체가 최소 폭보다 좁으면 앞 열이 폭 0이 되고 음수가 되지 않는다.
+        assert_eq!(
+            column_spans(&columns, 30.0, 150.0, 200.0),
+            vec![Span { left: 0.0, width: 0.0 }, Span { left: 0.0, width: 150.0 }]
         );
     }
 
@@ -400,7 +427,7 @@ mod tests {
         let columns = columns_with_file(&terminal_columns, "file", terminal_width);
         assert_eq!(columns, vec![column(0.0, &["a"]), column(300.0, &["b"]), column(600.0, &["file"])]);
         assert_eq!(
-            column_spans(&columns, 30.0, 900.0),
+            column_spans(&columns, 30.0, 900.0, 0.0),
             vec![
                 Span { left: 0.0, width: 270.0 },
                 Span { left: 270.0, width: 300.0 },
