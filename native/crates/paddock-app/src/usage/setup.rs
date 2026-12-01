@@ -1440,19 +1440,6 @@ mod tests {
     }
 
     #[test]
-    fn test_c_d73_the_script_assets_are_byte_identical_to_the_electron_scripts() {
-        let shell = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../desktop/paddock-shell");
-        for (name, asset) in
-            [(STATUS_LINE_SCRIPT_NAME, STATUS_LINE_SCRIPT), (MemoryHook::SCRIPT_NAME, MEMORY_HOOK_SCRIPT)]
-        {
-            // 기존 앱 저장소 옆에서만 대조한다(이 앱만 따로 내려받은 경우에는 건너뛴다).
-            if let Ok(original) = std::fs::read(shell.join(name)) {
-                assert_eq!(original, asset, "{name} differs from the Electron script");
-            }
-        }
-    }
-
-    #[test]
     fn test_c_d73_a_redirected_usage_folder_is_refused_without_writing_through_it() {
         #[cfg(unix)]
         {

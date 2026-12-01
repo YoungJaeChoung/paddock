@@ -1,11 +1,2 @@
 node_modules/
-desktop/lib/
-desktop/src-gen/
-desktop/.browser_modules/
-desktop/esbuild.mjs
-desktop/captures/
-desktop/gen-esbuild.*.mjs
 out/
-desktop/dist/
-desktop/plugins/
-desktop/paddock-shell/bin/

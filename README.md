@@ -62,9 +62,11 @@ No project setup: your logins and skills stay as they are.
 | macOS (Intel) | [Paddock-mac-x64.dmg](https://github.com/YoungJaeChoung/paddock/releases/latest/download/Paddock-mac-x64.dmg) |
 | Windows, including WSL | [Paddock-win-x64.exe](https://github.com/YoungJaeChoung/paddock/releases/latest/download/Paddock-win-x64.exe) |
 
+These are the installers of the Electron version (v0.1.3). Paddock is now a native Rust app whose installers aren't published yet; [build it from source](docs/building.md). The Electron code is kept at the tag `electron-final`.
+
 Linux: no installer yet; [build from source](docs/building.md).
 
-The installers are built by the public [Package workflow](https://github.com/YoungJaeChoung/paddock/actions/workflows/package.yml) but aren't code-signed yet, so your system warns on first run:
+The installers aren't code-signed yet, so your system warns on first run:
 
 - **macOS 15 or later:** open the app once, then choose **Open Anyway** in System Settings → Privacy & Security. Earlier macOS: Control-click the app and choose **Open**.
 - **Windows:** in SmartScreen, choose **More info → Run anyway**.
