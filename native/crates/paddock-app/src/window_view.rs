@@ -102,7 +102,13 @@ gpui_kit::actions!(paddock_window, [StepPreviousTab, StepNextTab, SearchInFolder
 ///
 /// macOS는 탭 이동(Cmd+Shift+[ / ])을 편집기 부품이 쓰지 않아 덮을 키 연결이 없고 Ctrl+←/→는 앱이 가로채지 않는다.
 /// 대신 편집기 부품이 쥔 Cmd+Shift+F(찾아 바꾸기)를 앱의 폴더 검색으로 덮고, 찾아 바꾸기는 Cmd+Option+F로 옮긴다(VS Code 맥 관례).
+///
+/// 두 체계 모두 터미널 안의 Tab·Shift+Tab은 창 뿌리 부품의 포커스 이동 키 연결을 끈다. 그래야 키가 터미널 키 처리기에 닿아 셸의 탭 완성(`\t`·`ESC [ Z`)으로 간다.
 pub fn bind_keys(cx: &mut gpui_kit::App) {
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new("tab", gpui_kit::NoAction, Some("Terminal")),
+        gpui_kit::KeyBinding::new("shift-tab", gpui_kit::NoAction, Some("Terminal")),
+    ]);
     match ShortcutScheme::NATIVE {
         ShortcutScheme::Ctrl => cx.bind_keys([
             gpui_kit::KeyBinding::new("ctrl-left", StepPreviousTab, Some("Input && mode == editor")),
@@ -2577,8 +2583,8 @@ impl WorkWindow {
             AppShortcut::FirstTab => self.step_tab(TabTarget::First, window, cx),
             AppShortcut::LastTab => self.step_tab(TabTarget::Last, window, cx),
             AppShortcut::TabAt(index) => self.step_tab(TabTarget::Index(index), window, cx),
-            AppShortcut::FontLarger => self.quick_step(Row::FontSize, 1, window, cx),
-            AppShortcut::FontSmaller => self.quick_step(Row::FontSize, -1, window, cx),
+            AppShortcut::ZoomIn => self.quick_step(Row::Zoom, 1, window, cx),
+            AppShortcut::ZoomOut => self.quick_step(Row::Zoom, -1, window, cx),
             AppShortcut::NewTerminalHere => self.new_terminal_here(window, cx),
             AppShortcut::SplitRight => self.split_selected(Orientation::Horizontal, window, cx),
             AppShortcut::SplitDown => self.split_selected(Orientation::Vertical, window, cx),
