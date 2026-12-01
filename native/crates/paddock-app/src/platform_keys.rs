@@ -142,6 +142,13 @@ pub fn post_window_close(window: &gpui_kit::Window) {
     }
 }
 
+/// 자동 점검: Windows 밖에서는 사람이 누른 것과 같은 닫기 메시지를 보낼 길이 아직 없다. 창을 그대로 두고 그 사실을 기록만 해서,
+/// 분리 창 닫기 대본이 다른 경로로 닫혀 통과한 것처럼 보이지 않게 한다.
+#[cfg(all(not(windows), feature = "automation", feature = "gui"))]
+pub fn post_window_close(_window: &gpui_kit::Window) {
+    crate::automation::event("closewindow unsupported on this platform");
+}
+
 #[cfg(test)]
 mod tests {
     /// 입력칸을 여는 모든 곳은 그 앞에서 터미널의 한글 조합을 확정해야 한다(`settle_composition`). 새 입력칸이 한 곳이라도 빠지면 조합이 입력칸에 끼어든다.

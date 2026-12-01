@@ -41,9 +41,10 @@ pub enum AppShortcut {
     LastTab,
     /// 탭 줄의 `index`번째(0부터) 탭으로 간다. 그 자리에 탭이 없으면 아무 일 없다(macOS의 Cmd+1~8).
     TabAt(usize),
-    /// 터미널 글꼴을 한 단계 키우거나 줄인다(macOS의 Cmd+= · Cmd+-). 설정의 터미널 글꼴 크기 단계와 같다.
-    FontLarger,
-    FontSmaller,
+    /// 화면 배율(사이드바·탭·터미널 글꼴 전체)을 한 단계 키우거나 줄인다(macOS의 Cmd+= · Cmd+-). 설정의 화면 배율 단계와 같다.
+    /// 터미널 글꼴 크기만 바꾸면 사이드바가 그대로라, 브라우저·VS Code처럼 창 전체 배율을 바꾼다.
+    ZoomIn,
+    ZoomOut,
     ToggleSidebar,
     /// 폴더 검색을 열거나 닫는다(Ctrl+Shift+F).
     SearchInFolder,
@@ -134,8 +135,8 @@ fn command_shortcut(input: &KeyInput<'_>) -> Option<AppShortcut> {
             ("f", true) => Some(AppShortcut::SearchInFolder),
             ("f", false) => Some(AppShortcut::FindInTerminal),
             ("p", false) => Some(AppShortcut::QuickOpen),
-            ("=" | "+", _) => Some(AppShortcut::FontLarger),
-            ("-", _) => Some(AppShortcut::FontSmaller),
+            ("=" | "+", _) => Some(AppShortcut::ZoomIn),
+            ("-", _) => Some(AppShortcut::ZoomOut),
             _ => None,
         }
     } else {
@@ -653,10 +654,10 @@ mod tests {
     }
 
     #[test]
-    fn test_macos_cmd_plus_and_minus_resize_the_terminal_font() {
-        assert_eq!(app_shortcut(&cmd("=", false), MAC), Some(AppShortcut::FontLarger));
-        assert_eq!(app_shortcut(&cmd("+", true), MAC), Some(AppShortcut::FontLarger));
-        assert_eq!(app_shortcut(&cmd("-", false), MAC), Some(AppShortcut::FontSmaller));
+    fn test_macos_cmd_plus_and_minus_zoom_the_window() {
+        assert_eq!(app_shortcut(&cmd("=", false), MAC), Some(AppShortcut::ZoomIn));
+        assert_eq!(app_shortcut(&cmd("+", true), MAC), Some(AppShortcut::ZoomIn));
+        assert_eq!(app_shortcut(&cmd("-", false), MAC), Some(AppShortcut::ZoomOut));
         assert_eq!(app_shortcut(&press("=", true, false), ShortcutScheme::Ctrl), None);
     }
 

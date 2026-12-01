@@ -45,13 +45,15 @@ pub fn shrink_blocked_vs16_spans(cells: &mut [CellGlyph]) {
 
 /// 글리프를 칸에 맞추려고 글꼴 크기에 곱할 배율. 맞출 필요가 없으면 1.0이다.
 ///
-/// 2칸 글자는 자연 폭이 목표(2칸 폭)와 0.5 이상 다르면 목표에 맞추고, 1칸 글자는 목표를 넘칠 때만 줄인다(키우지 않는다).
+/// 글리프가 목표(span칸 폭)를 0.5 넘게 넘칠 때만 줄이고, 좁은 글리프는 키우지 않는다(칸 안 가운데에 놓인다).
+/// 전각 글자를 2칸 폭까지 키우면 한글처럼 em 폭에 가까운 글리프가 영문보다 눈에 띄게 커진다 — 2칸 폭은 주 글꼴 글자 폭의 두 배라 대체 글꼴 글리프보다 넓다.
 ///
 /// Examples
 /// --------
 /// | natural | span | cell_w | 결과             |
 /// |---------|------|--------|------------------|
-/// | 10      | 2    | 8      | 1.6              |
+/// | 10      | 2    | 8      | 1.0              |
+/// | 20      | 2    | 8      | 16 / 20          |
 /// | 16.2    | 2    | 8      | 1.0              |
 /// | 12      | 1    | 8      | 8 / 12           |
 /// | 5       | 1    | 8      | 1.0              |
@@ -61,8 +63,7 @@ pub fn fit_scale(
     cell_w: f32,
 ) -> f32 {
     let target = span as f32 * cell_w;
-    let need_fit = if span == 2 { (natural_width - target).abs() > 0.5 } else { natural_width > target + 0.5 };
-    if need_fit && natural_width > 0.0 { target / natural_width } else { 1.0 }
+    if natural_width > target + 0.5 { target / natural_width } else { 1.0 }
 }
 
 /// 칸 시작에서 글리프를 그릴 x 오프셋. `span`칸 폭 안에서 글리프를 가운데에 놓는다.
@@ -123,11 +124,13 @@ mod tests {
     #[test]
     fn test_c_d5a_wide_glyph_centered_in_two_cells() {
         let cell_w = 8.0;
-        // 자연 폭이 10인 전각 글리프는 정확히 2칸(16)을 채우도록 늘려 오프셋이 없다.
-        let scale = fit_scale(10.0, 2, cell_w);
-        assert!((scale - 1.6).abs() < 1e-6);
-        assert!((10.0 * scale - 2.0 * cell_w).abs() < 1e-4);
-        assert!(center_offset(2, cell_w, 10.0 * scale).abs() < 1e-4);
+        // 자연 폭이 10인 전각 글리프는 키우지 않고 2칸(16) 가운데에 놓는다.
+        assert_eq!(fit_scale(10.0, 2, cell_w), 1.0);
+        assert!((center_offset(2, cell_w, 10.0) - 3.0).abs() < 1e-6);
+        // 2칸을 넘치는 글리프는 정확히 2칸으로 줄여 오프셋이 없다.
+        let scale = fit_scale(20.0, 2, cell_w);
+        assert!((20.0 * scale - 2.0 * cell_w).abs() < 1e-4);
+        assert!(center_offset(2, cell_w, 20.0 * scale).abs() < 1e-4);
         // 다시 모양을 잡은 뒤 폭이 목표와 조금 다를 수 있으며, 그때는 2칸 가운데에 놓는다.
         assert!((center_offset(2, cell_w, 15.0) - 0.5).abs() < 1e-6);
     }
