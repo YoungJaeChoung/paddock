@@ -60,8 +60,37 @@ pub fn system_memory() -> Option<(u64, u64)> {
     parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
 }
 
+/// 이 컴퓨터 전체 메모리(`hw.memsize`)와 쓸 수 있는 몫(바이트). 쓸 수 있는 몫은 전체에서 Activity Monitor의
+/// "사용된 메모리"(앱 메모리 + 고정 메모리 + 압축된 메모리)를 뺀 값이다. 파일 캐시는 필요하면 비워지므로 쓸 수 있는 몫에 든다.
+#[cfg(target_os = "macos")]
+pub fn system_memory() -> Option<(u64, u64)> {
+    let mut total: u64 = 0;
+    let mut total_len = std::mem::size_of::<u64>();
+    // SAFETY: 이름은 NUL로 끝나는 글자이고, 결과 칸은 u64 크기를 적어 넘긴다.
+    let read_total = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut total_len, std::ptr::null_mut(), 0)
+    };
+    // SAFETY: 0으로 채운 구조체와 그 크기(정수 칸 수)를 넘긴다. 커널이 아는 칸까지만 채운다.
+    let (stats, read_stats) = unsafe {
+        let mut stats: libc::vm_statistics64 = std::mem::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        #[allow(deprecated)]
+        let host = libc::mach_host_self();
+        let result = libc::host_statistics64(host, libc::HOST_VM_INFO64, (&raw mut stats).cast(), &mut count);
+        (stats, result)
+    };
+    // SAFETY: 인자 없는 조회다.
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    (read_total == 0 && read_stats == libc::KERN_SUCCESS && page_size > 0 && total > 0).then(|| {
+        let app_pages = u64::from(stats.internal_page_count).saturating_sub(u64::from(stats.purgeable_count));
+        let used_pages = app_pages + u64::from(stats.wire_count) + u64::from(stats.compressor_page_count);
+        let used = used_pages.saturating_mul(page_size as u64).min(total);
+        (total, total - used)
+    })
+}
+
 /// 다른 운영체제는 아직 읽지 않는다(게이지는 `—`).
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn system_memory() -> Option<(u64, u64)> {
     None
 }
@@ -205,6 +234,15 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// macOS에서도 전체 메모리와 쓸 수 있는 몫을 읽는다(전에는 읽지 않아 게이지가 `—`였다).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_macos_reads_total_and_available_memory() {
+        let (total, available) = system_memory().expect("macOS memory");
+        assert!(total >= GIB, "total {total}");
+        assert!(available > 0 && available < total, "available {available} of {total}");
+    }
 
     fn wsl_with(
         total: u64,

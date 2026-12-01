@@ -8,6 +8,7 @@ use gpui_kit::{
 use paddock_core::theme::{view_badge, view_bar as size};
 
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::scm::SidebarView;
 use crate::scm::model::badge_text;
@@ -174,11 +175,13 @@ pub fn view_bar(
         .child(
             view_button()
                 .id("quick-settings-button")
-                .text_size(zpx(size::ICON_SIZE))
-                .text_color(hsla(palette.fg_muted))
+                .group("quick-settings-button")
                 .cursor_pointer()
-                .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
-                .child("\u{2699}")
+                .hover(|style| style.bg(hsla(colors().hover_bg)))
+                .child(
+                    icon(Icon::Settings, size::ICON_SIZE, palette.fg_muted)
+                        .group_hover("quick-settings-button", |style| style.text_color(hsla(colors().fg))),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| {

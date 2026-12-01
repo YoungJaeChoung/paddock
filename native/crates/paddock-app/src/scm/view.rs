@@ -13,6 +13,7 @@ use super::model::{CommitState, Group, Item, commit_state, items, split_path};
 use crate::chrome::zpx;
 use crate::files::row::file_glyph;
 use crate::git::state::Repo;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -327,10 +328,18 @@ pub fn scm_content(
                 .text_color(hsla(palette.fg_muted))
                 .child("SOURCE CONTROL"),
         )
-        .child(action_button("scm-refresh", "\u{21bb}").on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_refresh(window, cx)),
-        ));
+        .child(
+            action_button("scm-refresh", "")
+                .group("scm-refresh")
+                .child(
+                    icon(Icon::Refresh, size::REFRESH_ICON_SIZE, palette.fg_muted)
+                        .group_hover("scm-refresh", |style| style.text_color(hsla(colors().fg_strong))),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_refresh(window, cx)),
+                ),
+        );
     let folder = window_view.git.folder().map(str::to_string);
     let body = match window_view.git.repo() {
         Repo::Ready(repo) => {

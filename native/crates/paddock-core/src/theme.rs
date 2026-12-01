@@ -446,8 +446,8 @@ pub mod files_header {
     pub const ACTION_RADIUS: f32 = 4.0;
     /// 비활성 단추의 불투명도.
     pub const DISABLED_OPACITY: f32 = 0.4;
-    /// 단추 안 파일·폴더 그림 옆의 `+` 글자 크기.
-    pub const PLUS_SIZE: f32 = 9.0;
+    /// 단추 안 그림(새 파일·새 폴더·새로 고침·검색)의 크기.
+    pub const ICON_SIZE: f32 = 16.0;
 }
 
 /// 파일 목록 행. 한 줄 높이가 모두 같아서 가상 목록으로 그린다.
@@ -626,12 +626,13 @@ pub mod branch_button {
     pub const HEIGHT: f32 = 24.0;
     pub const PADDING_X: f32 = 8.0;
     pub const RADIUS: f32 = 5.0;
-    pub const TEXT_SIZE: f32 = 11.0;
-    pub const GAP: f32 = 4.0;
+    /// 옆의 계정 고르기와 같은 글자 크기·그림 크기라 두 단추의 글자 기준선과 그림 높이가 맞는다.
+    pub const TEXT_SIZE: f32 = 12.0;
+    pub const GAP: f32 = 6.0;
     /// 이름이 길어도 이 폭 안에서 말줄임한다.
     pub const MAX_WIDTH: f32 = 140.0;
     /// 가지 모양 그림의 크기.
-    pub const ICON_SIZE: f32 = 13.0;
+    pub const ICON_SIZE: f32 = 14.0;
 }
 
 /// 추적하지 않는 새 파일의 읽기 전용 보기 위에 붙는 `Untracked` 표지 줄.
@@ -759,6 +760,8 @@ pub mod scm {
     pub const STATUS_MARGIN_RIGHT: f32 = 6.0;
     /// 행에 올렸을 때 보이는 인라인 단추.
     pub const ACTION_SIZE: f32 = 18.0;
+    /// 머리줄 새로 고침 단추 안 그림의 크기.
+    pub const REFRESH_ICON_SIZE: f32 = 14.0;
     pub const ACTION_GAP: f32 = 2.0;
     pub const ACTION_RADIUS: f32 = 3.0;
 }
@@ -945,6 +948,8 @@ pub mod account_picker {
     pub const GAP: f32 = 6.0;
     pub const MAX_WIDTH: f32 = 210.0;
     pub const RADIUS: f32 = 4.0;
+    /// 옆의 가지 이름 단추와 같은 글자 크기.
+    pub const TEXT_SIZE: f32 = 12.0;
     /// 계정 그림(머리 원 + 어깨)의 크기.
     pub const ICON_SIZE: f32 = 14.0;
     pub const HEAD_SIZE: f32 = 6.0;
@@ -1124,9 +1129,6 @@ pub mod usage_group {
     pub const GROUP_GAP: f32 = 8.0;
     /// 앞 구분선: 폭 1, 높이 14.
     pub const DIVIDER_HEIGHT: f32 = 14.0;
-    /// 출처 표지(`✱`·`◎`)의 글자 크기. Claude 표지는 굵게 12다.
-    pub const MARK_SIZE: f32 = 11.0;
-    pub const CLAUDE_MARK_SIZE: f32 = 12.0;
     /// 묶음에서 첫 게이지 앞 간격과 출처 이름 바로 뒤 게이지 앞 간격.
     pub const FIRST_METER_MARGIN: f32 = 10.0;
     pub const AFTER_NAME_METER_MARGIN: f32 = 4.0;
