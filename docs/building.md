@@ -1,30 +1,37 @@
 # Building Paddock from source
 
-Node.js 22 or later and a native build toolchain: Xcode Command Line Tools on macOS (`xcode-select --install`); Visual Studio Build Tools ("Desktop development with C++") and Python 3 on Windows. From the repository root:
+Paddock is a native Rust app (GPUI) in `native/`. Install Rust with [rustup](https://rustup.rs); the toolchain version is pinned in `native/rust-toolchain.toml` and installs itself on the first build. On macOS you also need the Xcode Command Line Tools (`xcode-select --install`).
+
+## macOS
 
 ```bash
-npm run setup
-npm run build
-npm start                       # or: npm start -- /absolute/path/to/project
+make native-mac            # builds native/target/mac/Paddock Native.app
+make native-mac-install    # builds it and installs it to /Applications
+make native-mac-dmg        # builds a .dmg in native/target/mac/
 ```
 
-Linux has no installer yet; run it from source this way.
+`native-mac-install` refuses to replace a running copy: quit Paddock Native first. Running terminals are kept by the background daemon, and the new app reattaches to them.
 
-## Installers
+## Windows
 
-Installers are built on their own system because the terminal's native modules are compiled per OS. Output goes to `desktop/dist/`.
+The Windows build is cross-compiled from WSL with `cargo-xwin` and clang 18:
 
-| System | Command | Output |
-| --- | --- | --- |
-| macOS | `make package-mac` | `Paddock-mac-<arm64 or x64>.dmg` |
-| Windows | `make package-win` (or `npm run setup` then `npm run package:win`) | `Paddock-win-x64.exe` |
+```bash
+make native-release-win    # release executables
+make native-installer      # NSIS installer in native/target/installer/
+```
 
-The **Package** GitHub Actions workflow builds all three installers. A `package/…` branch attaches them to the run as artifacts; `make release` raises the patch version in `package.json`, commits it, pushes `main` and the tag `v<version>`, and the workflow publishes the installers to a new GitHub Release (`make release BUMP=minor` for a minor version). Installed builds and development runs share `~/.paddock/extensions` and `~/.paddock/config`.
+The **Native Windows** GitHub Actions workflow builds the executables and the installer and tests the install on a clean Windows runner.
 
-The installers aren't code-signed. To check a download, compare its SHA-256 with the one the [release page](https://github.com/YoungJaeChoung/paddock/releases/latest) shows for that file (`shasum -a 256 <file>` on macOS, `Get-FileHash <file>` on Windows).
+## Development
 
-Product code lives in `desktop/`.
+```bash
+make native-dev            # build and test (Linux and macOS, without the window layer)
+make native-lint           # formatting and clippy
+```
 
-## Current scope
+The installers aren't code-signed yet.
 
-Verified: local terminals, text editing and saving, extension install from Open VSX or a `.vsix` file, and extension editors in file tabs. Not yet: code-signed installers, automatic updates, and screens to update or remove extensions. Not every VS Code extension is compatible.
+## The Electron version
+
+Paddock was first built on Electron (Theia). That code was removed from `main`; its last state is the tag `electron-final` (`git checkout electron-final`), and its last release is v0.1.3.
