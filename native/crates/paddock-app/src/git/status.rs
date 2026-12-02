@@ -2,11 +2,11 @@
 //!
 //! 모두 작업 스레드에서 부르는 동기 함수다. 실행 위치와 경로 표기는 `git_paths`가, 인자는 `git_args`가 정한다.
 use paddock_core::git_args;
-use paddock_core::git_branch::parse_lines;
+use paddock_core::git_branch::{parse_lines, switchable_branches};
 use paddock_core::git_log::{Commit, parse_log};
 use paddock_core::git_paths::{GitTarget, target_of, to_windows_output};
 use paddock_core::git_status::{Change, Status, parse_porcelain_v2_z};
-use paddock_core::git_sync::{needs_credentials, network_error_line};
+use paddock_core::git_sync::{conflict_summary, needs_credentials, network_error_line};
 use paddock_core::work_model::folder_key;
 
 use super::runner::{self, Output};
@@ -110,24 +110,27 @@ pub fn write(
         Ok(output) if output.code == Some(0) => Ok(()),
         Ok(output) if output.timed_out => Err("git did not answer in time".to_string()),
         Ok(output) if is_missing(&output) => Err(missing_text(&target)),
-        Ok(output) => {
+        // 충돌(stash pop·전환)은 표준 출력의 `CONFLICT` 줄로만 알려진다.
+        Ok(output) => Err(conflict_summary(&String::from_utf8_lossy(&output.stdout)).unwrap_or_else(|| {
             let line = output.first_error_line();
-            Err(if line.is_empty() { "git failed".to_string() } else { line })
-        }
+            if line.is_empty() { "git failed".to_string() } else { line }
+        })),
     }
 }
 
 /// 원격과 주고받는 git 명령(fetch·pull·push) 하나를 실행한다. 실패하면 사용자에게 보일 한 줄을 돌려준다.
 ///
 /// 자격 증명을 물어야 하는 원격은 묻기 창 없이 실패하므로(`GIT_TERMINAL_PROMPT=0`, 표준 입력 닫힘) 그때는 같은 명령을
-/// 터미널에서 실행하라고 안내한다.
+/// 터미널에서 실행하라고 안내한다. `limit`는 기다리는 최대 시간이다(수동 일은 길게, 자동 fetch는 짧게).
 pub fn write_network(
     root: &str,
     args: &[String],
+    limit: std::time::Duration,
 ) -> Result<(), String> {
     let target = target_of(root);
-    let verb = args.first().map_or("", String::as_str);
-    match runner::run(&target, root, args, Some(runner::NETWORK_TIME_LIMIT)) {
+    // 자동 fetch는 앞에 `-c 설정`이 붙으므로 첫 인자가 아니라 하위 명령을 찾는다.
+    let verb = runner::verb_of(args);
+    match runner::run(&target, root, args, Some(limit)) {
         Err(error) => Err(error.to_string()),
         Ok(output) if output.code == Some(0) => Ok(()),
         Ok(output) if output.timed_out => Err(format!("git {verb} did not finish in time")),
@@ -135,8 +138,20 @@ pub fn write_network(
         Ok(output) if needs_credentials(&output.stderr) => {
             Err(format!("git {verb} needs your credentials. Run `git {}` in a terminal once.", args.join(" ")))
         }
-        Ok(output) => Err(network_error_line(&output.stderr)),
+        Ok(output) => Err(conflict_summary(&String::from_utf8_lossy(&output.stdout))
+            .unwrap_or_else(|| network_error_line(&output.stderr))),
     }
+}
+
+/// 자동 fetch를 한다. 사용자가 SSH 명령을 정해 두었으면(`core.sshCommand` 설정, 이 컴퓨터의 git이면 `GIT_SSH_COMMAND`·`GIT_SSH`
+/// 환경 변수도) 그것을 존중하고, 아니면 암호를 묻지 않고 일찍 포기하는 SSH 명령을 쓴다.
+pub fn auto_fetch(root: &str) -> Result<(), String> {
+    let target = target_of(root);
+    let configured = runner::run(&target, root, &git_args::ssh_command_setting(), Some(runner::TIME_LIMIT))
+        .is_ok_and(|output| output.code == Some(0) && !output.stdout.trim_ascii().is_empty());
+    let local_env = matches!(target, GitTarget::Local { .. })
+        && (std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some());
+    write_network(root, &git_args::auto_fetch(configured || local_env), runner::AUTO_FETCH_TIME_LIMIT)
 }
 
 /// 가지·원격·stash처럼 상태 줄 밖의 저장소 정보.
@@ -160,7 +175,7 @@ pub fn read_refs(root: &str) -> Result<Refs, String> {
             Ok(output) => Err(output.first_error_line()),
         }
     };
-    let branches = parse_lines(&text(git_args::branches())?);
+    let branches = switchable_branches(parse_lines(&text(git_args::branches())?));
     let remotes = parse_lines(&text(git_args::remotes())?);
     let n_stashes = parse_lines(&text(git_args::stash_list())?).len();
     // 커밋이 없는 새 저장소의 `git log`는 실패하므로 빈 이력으로 본다.
@@ -399,6 +414,40 @@ mod tests {
         assert!(git_in(repo.path(), &["diff", "--cached", "--stat"]).contains("t.txt"), "the staged content stays");
         write(&root, &git_args::discard(&untracked), Some(runner::TIME_LIMIT)).unwrap();
         assert!(!repo.path().join("-u.txt").exists());
+    }
+
+    #[test]
+    fn test_a_stash_pop_conflict_reports_the_conflicted_file() {
+        let _home = TempHome::new();
+        let repo = TestRepo::new();
+        repo.write("a.txt", "base\n");
+        repo.commit_all();
+        repo.write("a.txt", "stashed\n");
+        git_in(repo.path(), &["stash", "push", "-q"]);
+        repo.write("a.txt", "committed\n");
+        repo.commit_all();
+        let error = write(&repo.root(), &git_args::stash_pop(), Some(runner::TIME_LIMIT)).unwrap_err();
+        assert_eq!(error, "Conflicts in a.txt");
+    }
+
+    #[test]
+    fn test_a_dashed_branch_is_not_an_option_and_never_listed_and_a_same_named_tag_is_ignored() {
+        let _home = TempHome::new();
+        let repo = TestRepo::new();
+        repo.write("a.txt", "base\n");
+        repo.commit_all();
+        git_in(repo.path(), &["update-ref", "refs/heads/-f", "HEAD"]);
+        git_in(repo.path(), &["branch", "v1"]);
+        git_in(repo.path(), &["tag", "v1"]);
+        repo.write("a.txt", "unsaved work\n");
+        let root = repo.root();
+        let refs = read_refs(&root).unwrap();
+        assert!(!refs.branches.iter().any(|name| name.starts_with('-')), "{:?}", refs.branches);
+        assert!(refs.branches.contains(&"v1".to_string()), "not heads/v1: {:?}", refs.branches);
+        // `-f`가 옵션으로 읽히면 작업 폴더의 변경이 버려진다.
+        write(&root, &git_args::checkout("-f"), Some(runner::TIME_LIMIT)).unwrap();
+        assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap().replace("\r\n", "\n"), "unsaved work\n");
+        assert_eq!(git_in(repo.path(), &["branch", "--show-current"]).trim(), "-f");
     }
 
     #[test]

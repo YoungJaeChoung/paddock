@@ -106,6 +106,33 @@ pub fn network_error_line(stderr: &str) -> String {
     marked.or(plain).unwrap_or_else(|| "git failed".to_string())
 }
 
+/// 충돌로 멈춘 일(pull·stash pop·전환)의 안내. git은 충돌을 표준 출력의 `CONFLICT (…): Merge conflict in <경로>` 줄로 알리므로
+/// 표준 오류만 보면 이유가 비어 보인다. 충돌 줄이 없으면 None이다.
+///
+/// Examples
+/// --------
+/// | 표준 출력                                                                 | 결과                                  |
+/// |---------------------------------------------------------------------------|---------------------------------------|
+/// | `Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt`        | `Conflicts in a.txt`                  |
+/// | 충돌 줄 셋(a.txt, b.txt, c.txt)                                           | `Conflicts in a.txt and 2 more files` |
+/// | `CONFLICT (modify/delete): x deleted in HEAD and modified in …`           | `Conflicts in 1 file`                 |
+/// | `Already up to date.`                                                    | None                                  |
+pub fn conflict_summary(stdout: &str) -> Option<String> {
+    let conflicts: Vec<&str> = stdout.lines().map(str::trim).filter(|line| line.starts_with("CONFLICT")).collect();
+    let first_path = conflicts.first().and_then(|line| line.split_once("Merge conflict in ")).map(|(_, path)| path);
+    let n_more = conflicts.len().saturating_sub(1);
+    match (conflicts.len(), first_path) {
+        (0, _) => None,
+        (_, Some(path)) if n_more == 0 => Some(format!("Conflicts in {path}")),
+        (_, Some(path)) => {
+            Some(format!("Conflicts in {path} and {n_more} more file{}", if n_more == 1 { "" } else { "s" }))
+        }
+        (n_conflicts, None) => {
+            Some(format!("Conflicts in {n_conflicts} file{}", if n_conflicts == 1 { "" } else { "s" }))
+        }
+    }
+}
+
 /// 자동 fetch를 지금 할 때인지: 켜져 있고, 원격이 있고, 다른 원격 일이 진행 중이지 않으며, 지난 fetch(없으면 바로)에서 간격이 지났다.
 ///
 /// Examples
@@ -195,6 +222,21 @@ mod tests {
         );
         assert_eq!(network_error_line("hint: x\nsomething odd"), "something odd");
         assert_eq!(network_error_line(""), "git failed");
+    }
+
+    #[test]
+    fn test_conflicts_reported_on_standard_output_become_the_failure_line() {
+        assert_eq!(
+            conflict_summary("Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\n").as_deref(),
+            Some("Conflicts in a.txt")
+        );
+        let three = "CONFLICT (content): Merge conflict in a.txt\nCONFLICT (content): Merge conflict in b.txt\nCONFLICT (content): Merge conflict in c.txt";
+        assert_eq!(conflict_summary(three).as_deref(), Some("Conflicts in a.txt and 2 more files"));
+        assert_eq!(
+            conflict_summary("CONFLICT (modify/delete): x deleted in HEAD and modified in stash").as_deref(),
+            Some("Conflicts in 1 file")
+        );
+        assert_eq!(conflict_summary("Already up to date.\n"), None);
     }
 
     #[test]

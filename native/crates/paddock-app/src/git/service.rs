@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use paddock_core::git_status::Change;
 
 use super::status::{
-    Refs, RepoError, RepoStatus, read_commit_diff, read_diff, read_refs, read_repo, write, write_network,
+    Refs, RepoError, RepoStatus, auto_fetch, read_commit_diff, read_diff, read_refs, read_repo, write, write_network,
 };
 use crate::files::watcher::{FolderWatcher, is_git_noise, is_wsl_share};
 
@@ -240,12 +240,15 @@ fn handle(
             let _ = outbox.send(Event::Status { folder, result });
         }
         Job::Write { kind, root, args } => {
-            // 커밋은 훅·서명 입력을 기다릴 수 있어 시간 한도를 두지 않는다. 원격 일은 네트워크를 기다리는 긴 한도를 쓴다.
-            let result = if kind.is_network() {
-                write_network(&root, &args)
-            } else {
-                let limit = (kind != WriteKind::Commit).then_some(super::runner::TIME_LIMIT);
-                write(&root, &args, limit)
+            // 커밋은 훅·서명 입력을 기다릴 수 있어 시간 한도를 두지 않는다. 원격 일은 네트워크를 기다리는 긴 한도를 쓰고,
+            // 자동 fetch는 짧은 한도와 묻지 않는 설정으로 따로 돈다(`args`는 쓰지 않는다).
+            let result = match kind {
+                WriteKind::AutoFetch => auto_fetch(&root),
+                _ if kind.is_network() => write_network(&root, &args, super::runner::NETWORK_TIME_LIMIT),
+                _ => {
+                    let limit = (kind != WriteKind::Commit).then_some(super::runner::TIME_LIMIT);
+                    write(&root, &args, limit)
+                }
             };
             let _ = outbox.send(Event::Written { kind, result });
         }

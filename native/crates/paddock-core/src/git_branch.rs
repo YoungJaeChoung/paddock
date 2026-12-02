@@ -76,6 +76,12 @@ pub fn new_branch_check(
     }
 }
 
+/// 가지 메뉴에 올릴 가지 이름: `-`로 시작하는 이름은 뺀다. 그런 가지는 `git branch`로는 만들 수 없지만 `git update-ref`로는 생기고,
+/// 전환 인자에서 옵션으로 읽힐 위험이 있어(git 2.24 미만은 `--end-of-options`를 모른다) 메뉴에 내놓지 않는다.
+pub fn switchable_branches(names: Vec<String>) -> Vec<String> {
+    names.into_iter().filter(|name| !name.starts_with('-')).collect()
+}
+
 /// 한 줄에 하나씩 나온 이름 목록(`for-each-ref`·`git remote` 출력)을 읽는다. 빈 줄은 건너뛴다.
 pub fn parse_lines(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
@@ -115,6 +121,12 @@ mod tests {
         );
         assert_eq!(new_branch_check("dev2", &existing), BranchNameCheck::Valid);
         assert_eq!(new_branch_check("", &existing), BranchNameCheck::Empty);
+    }
+
+    #[test]
+    fn test_dashed_branch_names_never_reach_the_menu() {
+        let names = vec!["main".to_string(), "-f".to_string(), "dev".to_string()];
+        assert_eq!(switchable_branches(names), ["main", "dev"]);
     }
 
     #[test]

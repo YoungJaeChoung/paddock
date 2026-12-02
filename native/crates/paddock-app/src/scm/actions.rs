@@ -109,8 +109,8 @@ impl WorkWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.git.checkout(name);
-        cx.notify();
+        let started = self.git.checkout(name);
+        self.note_start(started, cx);
     }
 
     /// 새 가지 이름을 받는 창을 연다.
@@ -158,14 +158,15 @@ impl WorkWindow {
             let typed = input.read(cx).value().to_string();
             // 입력 방식이 마지막 글자의 확정을 창이 닫힌 뒤 터미널에 뒤늦게 알려도 PTY로 가지 않게 기억한다.
             self.already_sent.note_commit_elsewhere(&typed);
-            self.git.create_branch(&normalize_branch_name(&typed));
+            let started = self.git.create_branch(&normalize_branch_name(&typed));
             self.cancel_overlay(window, cx);
+            self.note_start(started, cx);
         }
         cx.notify();
     }
 
-    /// 원격 일(fetch·pull·push)을 시작하지 못했을 때 이유를 상태 줄에 보인다.
-    fn note_network_start(
+    /// 원격 일·전환·stash를 시작하지 못했을 때(다른 일이 진행 중 등) 이유를 상태 줄에 보인다.
+    fn note_start(
         &mut self,
         started: Result<(), String>,
         cx: &mut Context<Self>,
@@ -182,7 +183,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         let started = self.git.fetch();
-        self.note_network_start(started, cx);
+        self.note_start(started, cx);
     }
 
     pub(crate) fn scm_pull(
@@ -191,7 +192,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         let started = self.git.pull();
-        self.note_network_start(started, cx);
+        self.note_start(started, cx);
     }
 
     pub(crate) fn scm_push(
@@ -200,7 +201,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         let started = self.git.push();
-        self.note_network_start(started, cx);
+        self.note_start(started, cx);
     }
 
     /// 작업 폴더와 스테이징의 변경을 넣어 둔다. 넣어 둘 변경이 없으면 상태 줄에 알린다.
@@ -216,7 +217,8 @@ impl WorkWindow {
         if n_tracked == 0 {
             self.status = Some("Git: There are no tracked changes to stash.".to_string());
         } else {
-            self.git.stash_push();
+            let started = self.git.stash_push();
+            self.note_start(started, cx);
         }
         cx.notify();
     }
@@ -228,7 +230,8 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         if self.git.n_stashes() > 0 {
-            self.git.stash_pop();
+            let started = self.git.stash_pop();
+            self.note_start(started, cx);
         }
         cx.notify();
     }
@@ -524,6 +527,10 @@ impl WorkWindow {
                 (WriteKind::Commit, Err(message)) => self.scm.note = Some(message),
                 // 자동 fetch의 실패는 알리지 않고(네트워크가 끊긴 동안 3분마다 뜨지 않게) 기록만 한다.
                 (WriteKind::AutoFetch, Err(_)) => crate::app_log::event("git: automatic fetch failed"),
+                // 충돌로 멈춘 stash pop은 stash를 지우지 않는다: 충돌을 풀고 나서 직접 지워야 함을 함께 알린다.
+                (WriteKind::StashPop, Err(message)) if message.starts_with("Conflicts") => {
+                    self.status = Some(format!("Git: {message} \u{2014} the stash was kept."))
+                }
                 (_, Ok(())) => {}
                 (_, Err(message)) => self.status = Some(format!("Git: {message}")),
             }

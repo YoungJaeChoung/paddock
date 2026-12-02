@@ -1,5 +1,7 @@
 //! 창이 쥐는 Git 상태: 보이는 폴더의 저장소 읽기 결과, 파일 목록 표시 조회표, 실행 시점 판정(`Gate`), 작업 스레드 창구.
+use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
+use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 use paddock_core::file_marks::FileMarks;
@@ -35,10 +37,29 @@ pub struct WriteResult {
     pub result: Result<(), String>,
 }
 
+/// 저장소 루트마다 마지막 fetch(자동·수동)를 시작한 때. 앱 안의 모든 창이 함께 써서, 같은 저장소를 보는 창이 여럿이어도
+/// 자동 fetch는 앱 전체에서 3분에 한 번만 돈다.
+static LAST_FETCH: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn last_fetch_of(root: &str) -> Option<Instant> {
+    LAST_FETCH.lock().ok().and_then(|map| map.get(root).copied())
+}
+
+fn note_fetch(
+    root: &str,
+    now: Instant,
+) {
+    if let Ok(mut map) = LAST_FETCH.lock() {
+        map.insert(root.to_string(), now);
+    }
+}
+
 /// Git 상태.
 pub struct GitState {
     /// 첫 폴더를 볼 때 시작한다. 폴더가 한 번도 보이지 않은 실행에는 스레드를 만들지 않는다.
     service: Option<GitService>,
+    /// 원격 일(fetch·pull·push) 전용 작업 스레드. 느린 네트워크가 status·diff·커밋을 줄 세우지 않게 따로 돈다. 첫 원격 일 때 시작한다.
+    network: Option<GitService>,
     folder: Option<String>,
     gate: Gate,
     repo: Repo,
@@ -60,8 +81,6 @@ pub struct GitState {
     refs: Option<Refs>,
     /// `refs`를 읽게 한 때의 저장소 표지(루트·가지·커밋·추적 가지·앞섬·뒤처짐). status가 이 표지를 바꿀 때만 다시 읽는다.
     refs_basis: Option<String>,
-    /// 마지막 자동·수동 fetch를 시작한 때. 저장소가 바뀌면 비워 새 저장소는 곧 fetch한다.
-    last_fetch: Option<Instant>,
     /// 자동 fetch 설정(`git.autofetch`, 기본 켬). 폴더가 바뀔 때와 새로 고침 때 설정 파일에서 다시 읽는다.
     auto_fetch: bool,
 }
@@ -70,6 +89,7 @@ impl Default for GitState {
     fn default() -> Self {
         Self {
             service: None,
+            network: None,
             folder: None,
             gate: Gate::new(false),
             repo: Repo::Reading,
@@ -83,7 +103,6 @@ impl Default for GitState {
             diffs: Vec::new(),
             refs: None,
             refs_basis: None,
-            last_fetch: None,
             auto_fetch: true,
         }
     }
@@ -162,7 +181,6 @@ impl GitState {
             self.gate = Gate::new(self.is_wsl());
             self.refs = None;
             self.refs_basis = None;
-            self.last_fetch = None;
             self.auto_fetch = Settings::load().git_autofetch();
             if self.watching.take().is_some() {
                 self.send(Job::Watch { root: None, hidden: Default::default() });
@@ -219,6 +237,20 @@ impl GitState {
                 }
             }
         }
+        // 원격 일 스레드도 같은 방식으로 비운다. 사라졌으면 기다리던 원격 일만 실패로 돌려준다.
+        let mut drained = false;
+        while !drained && let Some(network) = self.network.as_ref() {
+            match network.try_recv() {
+                Ok(event) => changed |= self.apply(event, now),
+                Err(TryRecvError::Empty) => drained = true,
+                Err(TryRecvError::Disconnected) => {
+                    self.network = None;
+                    crate::app_log::event("git: the network worker stopped unexpectedly");
+                    changed |= self.fail_writes(true, now);
+                    drained = true;
+                }
+            }
+        }
         if let Some(folder) = self.folder.clone()
             && self.gate.is_due(now)
         {
@@ -227,11 +259,13 @@ impl GitState {
             let root = self.ready().map(|repo| repo.root.clone());
             self.send(Job::Status { folder, root });
         }
-        // 원격이 있으면 3분마다 저절로 fetch한다. 다른 원격 일이 진행 중이면 기다린다.
-        let has_remote = self.has_remote();
-        if is_fetch_due(self.auto_fetch, has_remote, self.is_network_busy(), self.last_fetch, now) {
-            self.last_fetch = Some(now);
-            self.write(WriteKind::AutoFetch, git_args::fetch());
+        // 원격이 있으면 3분마다 저절로 fetch한다. 다른 원격 일이 진행 중이면 기다리고, 같은 저장소를 다른 창이 이미 fetch했으면 그 시각을 따른다.
+        if let Some(root) = self.ready().map(|repo| repo.root.clone())
+            && is_fetch_due(self.auto_fetch, self.has_remote(), self.is_network_busy(), last_fetch_of(&root), now)
+        {
+            note_fetch(&root, now);
+            // 인자는 작업 스레드가 사용자 SSH 설정을 본 뒤 정한다(`status::auto_fetch`).
+            self.write(WriteKind::AutoFetch, Vec::new());
         }
         changed
     }
@@ -342,7 +376,21 @@ impl GitState {
         if let Some(folder) = self.folder.clone() {
             changed |= self.apply(Event::Failed(FailedJob::Status { folder }), now);
         }
-        for kind in std::mem::take(&mut self.writes_in_flight) {
+        changed |= self.fail_writes(false, now);
+        changed
+    }
+
+    /// 한 작업 스레드가 사라졌을 때 그 스레드에 보낸 쓰기 일을 실패로 돌려준다: `network`가 참이면 원격 일, 거짓이면 나머지다.
+    fn fail_writes(
+        &mut self,
+        network: bool,
+        now: Instant,
+    ) -> bool {
+        let mut changed = false;
+        let (lost, kept): (Vec<WriteKind>, Vec<WriteKind>) =
+            std::mem::take(&mut self.writes_in_flight).into_iter().partition(|kind| kind.is_network() == network);
+        self.writes_in_flight = kept;
+        for kind in lost {
             let result = Err(STOPPED_NOTICE.to_string());
             changed |= self.apply(Event::Written { kind, result }, now);
         }
@@ -391,7 +439,35 @@ impl GitState {
     ) {
         if let Some(root) = self.ready().map(|repo| repo.root.clone()) {
             self.writes_in_flight.push(kind);
-            self.send(Job::Write { kind, root, args });
+            let job = Job::Write { kind, root, args };
+            if kind.is_network() {
+                self.network.get_or_insert_with(GitService::start).send(job);
+            } else {
+                self.send(job);
+            }
+        }
+    }
+
+    /// 작업 폴더를 통째로 바꾸는 일(가지 전환·새 가지·stash 넣기·꺼내기·pull)이 진행 중이다. 겹쳐 실행하면 서로의 결과를 덮으므로 하나씩만 한다.
+    pub fn is_switching(&self) -> bool {
+        self.writes_in_flight.iter().any(|kind| {
+            matches!(
+                kind,
+                WriteKind::Checkout
+                    | WriteKind::CreateBranch
+                    | WriteKind::StashPush
+                    | WriteKind::StashPop
+                    | WriteKind::Pull
+            )
+        })
+    }
+
+    /// 작업 폴더를 바꾸는 일을 시작할 수 있는지. 안 되면 사용자에게 보일 이유다.
+    fn switch_ready(&self) -> Result<(), String> {
+        if self.is_switching() {
+            Err("Another branch switch, stash or pull is still running.".to_string())
+        } else {
+            Ok(())
         }
     }
 
@@ -495,16 +571,16 @@ impl GitState {
     pub fn checkout(
         &mut self,
         name: &str,
-    ) {
-        self.write(WriteKind::Checkout, git_args::checkout(name));
+    ) -> Result<(), String> {
+        self.switch_ready().map(|()| self.write(WriteKind::Checkout, git_args::checkout(name)))
     }
 
     /// 지금 커밋에서 새 가지 `name`을 만들고 전환한다.
     pub fn create_branch(
         &mut self,
         name: &str,
-    ) {
-        self.write(WriteKind::CreateBranch, git_args::create_branch(name));
+    ) -> Result<(), String> {
+        self.switch_ready().map(|()| self.write(WriteKind::CreateBranch, git_args::create_branch(name)))
     }
 
     /// 원격 일을 시작할 수 있는지: 저장소를 읽었고 원격이 있으며 다른 원격 일이 진행 중이지 않다. 안 되면 사용자에게 보일 이유다.
@@ -523,8 +599,8 @@ impl GitState {
     /// 원격의 새 커밋을 받아 온다. 시작하지 못하면 이유를 돌려준다.
     pub fn fetch(&mut self) -> Result<(), String> {
         let ready = self.network_ready();
-        if ready.is_ok() {
-            self.last_fetch = Some(Instant::now());
+        if let (Ok(()), Some(root)) = (&ready, self.ready().map(|repo| repo.root.clone())) {
+            note_fetch(&root, Instant::now());
             self.write(WriteKind::Fetch, git_args::fetch());
         }
         ready
@@ -532,9 +608,11 @@ impl GitState {
 
     /// 추적 가지의 새 커밋을 받아 합친다. 시작하지 못하면 이유를 돌려준다.
     pub fn pull(&mut self) -> Result<(), String> {
-        let ready = self.network_ready().and_then(|()| match self.ready().map(|repo| repo.status.upstream.is_some()) {
-            Some(true) => Ok(()),
-            _ => Err("This branch has no upstream branch to pull from. Push it first.".to_string()),
+        let ready = self.network_ready().and_then(|()| self.switch_ready()).and_then(|()| {
+            match self.ready().map(|repo| repo.status.upstream.is_some()) {
+                Some(true) => Ok(()),
+                _ => Err("This branch has no upstream branch to pull from. Push it first.".to_string()),
+            }
         });
         if ready.is_ok() {
             self.write(WriteKind::Pull, git_args::pull());
@@ -557,13 +635,13 @@ impl GitState {
     }
 
     /// 작업 폴더와 스테이징의 변경을 넣어 둔다.
-    pub fn stash_push(&mut self) {
-        self.write(WriteKind::StashPush, git_args::stash_push());
+    pub fn stash_push(&mut self) -> Result<(), String> {
+        self.switch_ready().map(|()| self.write(WriteKind::StashPush, git_args::stash_push()))
     }
 
     /// 가장 최근에 넣어 둔 변경을 꺼낸다.
-    pub fn stash_pop(&mut self) {
-        self.write(WriteKind::StashPop, git_args::stash_pop());
+    pub fn stash_pop(&mut self) -> Result<(), String> {
+        self.switch_ready().map(|()| self.write(WriteKind::StashPop, git_args::stash_pop()))
     }
 
     /// 커밋 `hash`의 변경 전체 읽기를 시킨다. 결과는 `take_diff`로 `key`와 함께 온다.
@@ -794,20 +872,22 @@ mod tests {
         state.show(Some(&repo.root()), Instant::now());
         assert!(drive(&mut state, Duration::from_secs(10), |s| s.branches() == ["main"] && s.commits().len() == 1));
         assert!(!state.has_remote(), "a repository without remotes");
-        state.create_branch("feature");
+        assert_eq!(state.create_branch("feature"), Ok(()));
+        assert!(state.checkout("main").is_err(), "a second switch waits for the first");
         assert!(drive(&mut state, Duration::from_secs(10), |s| s.branch_label().as_deref() == Some("feature")
             && s.branches().len() == 2));
-        state.checkout("main");
+        assert_eq!(state.checkout("main"), Ok(()));
         assert!(drive(&mut state, Duration::from_secs(10), |s| s.branch_label().as_deref() == Some("main")));
         repo.write("a.txt", "2\n");
         state.note(Trigger::Written, Instant::now());
         assert!(drive(&mut state, Duration::from_secs(10), |s| s.n_changes() == 1));
-        state.stash_push();
+        assert_eq!(state.stash_push(), Ok(()));
+        assert!(state.stash_pop().is_err(), "a pop waits for the push");
         assert!(drive(&mut state, Duration::from_secs(10), |s| s.n_stashes() == 1 && s.n_changes() == 0));
-        state.stash_pop();
+        assert_eq!(state.stash_pop(), Ok(()));
         assert!(drive(&mut state, Duration::from_secs(10), |s| s.n_stashes() == 0 && s.n_changes() == 1));
         while state.take_written().is_some() {}
-        state.checkout("no-such-branch");
+        assert_eq!(state.checkout("no-such-branch"), Ok(()));
         assert!(drive(&mut state, Duration::from_secs(10), |s| !s.is_writing()));
         let failed = state.take_written().expect("the checkout result");
         assert_eq!(failed.kind, WriteKind::Checkout);
@@ -829,6 +909,7 @@ mod tests {
         assert!(state.pull().is_err(), "no upstream to pull from yet");
         assert_eq!(state.push(), Ok(()));
         assert!(state.is_network_busy() && state.progress_label() == Some("Pushing\u{2026}"));
+        assert!(state.network.is_some(), "the push runs on the network worker, not the status worker");
         assert!(drive(&mut state, Duration::from_secs(20), |s| s.ready().is_some_and(|r| r
             .status
             .upstream
