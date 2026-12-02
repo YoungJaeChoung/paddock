@@ -39,6 +39,11 @@ pub enum MenuKind {
     PickAgent(Vec<(u32, String)>),
     /// 탭 줄의 파일 탭 우클릭. 값은 지금 보는 묶음 파일 칸의 탭 번호.
     FileTab(usize),
+    /// 탭 줄의 가지 단추: 로컬 가지(최근 커밋 순)와 지금 가지(분리된 HEAD면 None). 열 때의 목록을 쥔다.
+    Branches {
+        names: Vec<String>,
+        current: Option<String>,
+    },
 }
 
 /// 계정 고르기 메뉴의 기준: 보고 있는 터미널과 하는 일, 대화의 출처, 새 터미널을 열 자리.
@@ -136,6 +141,10 @@ pub enum MenuAction {
     ClearReviewNotes,
     /// 검토 메모를 이 터미널(에이전트)에 붙여 넣는다.
     SendNotesTo(u32),
+    /// 가지로 전환한다.
+    Checkout(String),
+    /// 새 가지 이름을 받는 창을 연다.
+    NewBranch,
 }
 
 /// 메뉴 항목 하나.
@@ -172,6 +181,7 @@ fn item(
 /// | 편집기             | `Cut`, `Copy`, `Paste`, 구분선 뒤 `Add Review Note…`, 메모가 있으면 `Send Review Notes to Agent (N)`·`Clear Review Notes` |
 /// | 에이전트 고르기    | 에이전트 터미널마다 하나(이름)                                  |
 /// | 파일 목록 폴더     | `New File...`, `New Folder...`, `Paste`, `Rename...`, `Reveal in File Explorer` |
+/// | 가지 단추          | 가지마다 하나(지금 가지는 보조 글자 `current`, 눌러도 아무 일 없음), 구분선 뒤 `Create New Branch…` |
 /// | ＋·계정 고르기     | `Terminal`, 등록 계정마다 `Claude · Main`(WSL이면 보조 글자 `WSL · 배포판`), 구분선 뒤 `Manage accounts…` |
 ///
 /// `beside`는 `Show to the Side`가 옮길 터미널이다. 지금 보이는 묶음의 터미널이고 기준이 될 다른 칸이 있을 때만 호출자가 채우며, None이면 그 항목이 없다.
@@ -238,6 +248,24 @@ pub fn menu_items(
             item("Move to New Window", MenuAction::MoveFileToNewWindow(*index)),
             MenuItem { danger: true, ..item("Close", MenuAction::CloseFileTab(*index)) },
         ],
+        MenuKind::Branches { names, current } => {
+            let mut items: Vec<MenuItem> = names
+                .iter()
+                .map(|name| {
+                    let is_current = current.as_deref() == Some(name.as_str());
+                    MenuItem {
+                        label: name.clone(),
+                        meta: if is_current { "current" } else { "" }.to_string(),
+                        danger: false,
+                        separated: false,
+                        action: if is_current { MenuAction::Noop } else { MenuAction::Checkout(name.clone()) },
+                    }
+                })
+                .collect();
+            let separated = !items.is_empty();
+            items.push(MenuItem { separated, ..item("Create New Branch\u{2026}", MenuAction::NewBranch) });
+            items
+        }
         MenuKind::PickAgent(agents) => {
             agents.iter().map(|(id, name)| item(name, MenuAction::SendNotesTo(*id))).collect()
         }
@@ -458,6 +486,29 @@ mod tests {
         is_default: bool,
     ) -> Environment {
         Environment { label: label.to_string(), place, shell: "bash", wsl_distribution: None, is_default }
+    }
+
+    #[test]
+    fn test_the_branch_menu_marks_the_current_branch_and_ends_with_new_branch() {
+        let kind = MenuKind::Branches {
+            names: vec!["main".to_string(), "dev".to_string()],
+            current: Some("main".to_string()),
+        };
+        let items = menu_items(&kind, &[], &[], None);
+        let shape: Vec<(&str, &str, &MenuAction)> =
+            items.iter().map(|item| (item.label.as_str(), item.meta.as_str(), &item.action)).collect();
+        assert_eq!(
+            shape,
+            [
+                ("main", "current", &MenuAction::Noop),
+                ("dev", "", &MenuAction::Checkout("dev".to_string())),
+                ("Create New Branch\u{2026}", "", &MenuAction::NewBranch),
+            ]
+        );
+        assert!(items[2].separated);
+        let empty = menu_items(&MenuKind::Branches { names: Vec::new(), current: None }, &[], &[], None);
+        assert_eq!(empty.len(), 1);
+        assert!(!empty[0].separated);
     }
 
     #[test]

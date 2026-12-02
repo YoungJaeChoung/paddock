@@ -1,15 +1,18 @@
-//! Source control 사이드바: 머리줄·저장소 줄·커밋 입력칸과 `Commit` 단추·구획별 변경 행. 저장소가 없으면 안내만 보인다.
+//! Source control 사이드바: 머리줄(fetch·pull·push·새로 고침)·저장소 줄(가지·앞섬·뒤처짐·stash)·커밋 입력칸과 `Commit` 단추·
+//! 구획별 변경 행·최근 커밋 줄. 저장소가 없으면 안내만 보인다.
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, div,
     uniform_list,
 };
 use paddock_core::file_marks::{color_of, git_color};
+use paddock_core::git_log::Commit;
 use paddock_core::git_status::{Change, Section, mark_of};
+use paddock_core::git_sync::sync_label;
 use paddock_core::theme::{scm as size, sidebar, text, work_empty};
 use paddock_core::work_model::folder_name;
 
-use super::model::{CommitState, Group, Item, commit_state, items, split_path};
+use super::model::{CommitState, Group, Item, commit_meta, commit_state, items, split_path};
 use crate::chrome::zpx;
 use crate::files::row::file_glyph;
 use crate::git::state::Repo;
@@ -37,6 +40,64 @@ fn action_button(
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
         .child(glyph)
+}
+
+/// 그림 하나짜리 단추(`action_button` 크기). `enabled`가 거짓이면 흐리게 보이지만 누를 수는 있다(누르면 호출자가 이유를 알린다).
+fn icon_button(
+    id: &'static str,
+    picture: Icon,
+    enabled: bool,
+) -> gpui_kit::Stateful<Div> {
+    action_button(id, "").group(id).opacity(if enabled { 1.0 } else { size::ICON_DISABLED_OPACITY }).child(
+        icon(picture, size::REFRESH_ICON_SIZE, colors().fg_muted)
+            .group_hover(id, |style| style.text_color(hsla(colors().fg_strong))),
+    )
+}
+
+/// 지금 시각(유닉스 초). 이력 줄의 상대 시간에 쓴다.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// 이력의 커밋 한 줄: 흐린 줄임 해시, 제목, 흐린 `작성자 · 3 hours ago`. 누르면 그 커밋의 변경 전체가 비교 탭으로 열린다.
+fn commit_row(
+    index: usize,
+    commit: &Commit,
+    now: i64,
+    cx: &mut Context<WorkWindow>,
+) -> gpui_kit::Stateful<Div> {
+    let palette = colors();
+    let open = commit.clone();
+    div()
+        .id(("scm-commit-row", index))
+        .h(zpx(size::ROW_HEIGHT))
+        .pl(zpx(size::COMMIT_ROW_PADDING_LEFT))
+        .pr(zpx(size::STATUS_MARGIN_RIGHT))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(zpx(size::ROW_GAP))
+        .cursor_pointer()
+        .text_size(zpx(text::UI))
+        .text_color(hsla(palette.fg))
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .child(div().flex_none().text_size(zpx(text::SMALL)).opacity(size::PATH_OPACITY).child(commit.hash.clone()))
+        .child(div().flex_1().min_w_0().truncate().child(commit.subject.clone()))
+        .child(
+            div()
+                .flex_none()
+                .max_w(zpx(size::COMMIT_META_MAX_WIDTH))
+                .truncate()
+                .text_size(zpx(text::SMALL))
+                .opacity(size::PATH_OPACITY)
+                .child(commit_meta(commit, now)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event: &MouseDownEvent, window, cx| this.scm_open_commit(&open, window, cx)),
+        )
 }
 
 /// 변경 행의 상태 글자 색(병합 충돌 행은 글자가 `D`여도 충돌 색).
@@ -122,6 +183,8 @@ fn change_row(
                 this.scm_stage(&toggle_path, window, cx);
             }),
         )),
+        // 이력 구획에는 변경 행이 없다.
+        Group::History => actions,
     };
     let row = div()
         .id(("scm-row", index))
@@ -184,6 +247,7 @@ fn group_header(
 ) -> gpui_kit::Stateful<Div> {
     let palette = colors();
     let all = match group {
+        Group::History => None,
         Group::Staged => Some(action_button(("scm-unstage-all", index), "\u{2212}").on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| {
@@ -333,16 +397,41 @@ pub fn scm_content(
                 .child("SOURCE CONTROL"),
         )
         .child(
-            action_button("scm-refresh", "")
-                .group("scm-refresh")
-                .child(
-                    icon(Icon::Refresh, size::REFRESH_ICON_SIZE, palette.fg_muted)
-                        .group_hover("scm-refresh", |style| style.text_color(hsla(colors().fg_strong))),
+            div()
+                .flex_none()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(zpx(size::ACTION_GAP))
+                .children(
+                    window_view
+                        .git
+                        .ready()
+                        .map(|_| {
+                            // 원격이 없거나 다른 원격 일이 진행 중이면 흐리게 보인다. 누르면 이유가 상태 줄에 보인다.
+                            let can_sync = window_view.git.has_remote() && !window_view.git.is_network_busy();
+                            [
+                                icon_button("scm-fetch", Icon::Fetch, can_sync).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_fetch(window, cx)),
+                                ),
+                                icon_button("scm-pull", Icon::Pull, can_sync).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_pull(window, cx)),
+                                ),
+                                icon_button("scm-push", Icon::Push, can_sync).on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_push(window, cx)),
+                                ),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
                 )
-                .on_mouse_down(
+                .child(icon_button("scm-refresh", Icon::Refresh, true).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_refresh(window, cx)),
-                ),
+                )),
         );
     let folder = window_view.git.folder().map(str::to_string);
     let body = match window_view.git.repo() {
@@ -350,9 +439,37 @@ pub fn scm_content(
             let name = folder_name(&repo.root, None, home.as_deref());
             let branch = repo.status.head_label().unwrap_or_default();
             let n_staged = repo.status.n_in(Section::Staged);
-            let list = items(&repo.status, &window_view.scm.collapsed);
+            let list = items(&repo.status, &window_view.scm.collapsed, window_view.git.commits());
             let n_items = list.len();
             let current = window_view.selected_file_path();
+            // 진행 중인 일(`Pushing…`)이 있으면 그것을, 없으면 추적 가지와의 앞섬·뒤처짐(`3↓ 2↑`)을 보인다.
+            let sync = window_view
+                .git
+                .progress_label()
+                .map(str::to_string)
+                .unwrap_or_else(|| sync_label(repo.status.n_ahead, repo.status.n_behind));
+            let n_stashes = window_view.git.n_stashes();
+            let stash_actions = div()
+                .flex_none()
+                .ml_auto()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(zpx(size::ACTION_GAP))
+                .child(
+                    icon_button("scm-stash", Icon::Stash, n_staged + repo.status.n_in(Section::Changes) > 0)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_stash_push(window, cx)),
+                        ),
+                )
+                .child(icon_button("scm-stash-pop", Icon::StashPop, n_stashes > 0).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_stash_pop(window, cx)),
+                ))
+                .children((n_stashes > 0).then(|| {
+                    div().text_size(zpx(text::SMALL)).text_color(hsla(palette.fg_muted)).child(n_stashes.to_string())
+                }));
             let repo_line = div()
                 .flex_none()
                 .h(zpx(size::REPO_HEIGHT))
@@ -362,7 +479,16 @@ pub fn scm_content(
                 .items_center()
                 .gap(zpx(size::ROW_GAP))
                 .child(div().min_w_0().truncate().text_color(hsla(palette.fg_strong)).child(name))
-                .child(div().flex_none().text_size(zpx(text::SMALL)).text_color(hsla(palette.fg_muted)).child(branch));
+                .child(div().flex_none().text_size(zpx(text::SMALL)).text_color(hsla(palette.fg_muted)).child(branch))
+                .children((!sync.is_empty()).then(|| {
+                    div()
+                        .flex_none()
+                        .ml(zpx(size::SYNC_MARGIN_LEFT))
+                        .text_size(zpx(text::SMALL))
+                        .text_color(hsla(palette.fg_muted))
+                        .child(sync)
+                }))
+                .child(stash_actions);
             let root = repo.root.clone();
             div()
                 .flex_1()
@@ -378,8 +504,12 @@ pub fn scm_content(
                             n_items,
                             cx.processor(move |this: &mut WorkWindow, range: std::ops::Range<usize>, _window, cx| {
                                 let collapsed = this.scm.collapsed.clone();
-                                let list =
-                                    this.git.ready().map(|repo| items(&repo.status, &collapsed)).unwrap_or_default();
+                                let now = unix_now();
+                                let list = this
+                                    .git
+                                    .ready()
+                                    .map(|repo| items(&repo.status, &collapsed, this.git.commits()))
+                                    .unwrap_or_default();
                                 range
                                     .filter_map(|index| {
                                         list.get(index).cloned().map(|item| match item {
@@ -391,6 +521,7 @@ pub fn scm_content(
                                                 let is_current = current.as_deref() == Some(path.as_str());
                                                 change_row(index, group, &change, is_current, cx)
                                             }
+                                            Item::Commit(commit) => commit_row(index, &commit, now, cx),
                                         })
                                     })
                                     .collect::<Vec<_>>()

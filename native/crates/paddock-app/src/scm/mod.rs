@@ -1,4 +1,5 @@
-//! Source control: 사이드바 보기(변경 목록·커밋 입력칸), 변경 비교 탭, 스테이징·커밋·되돌리기 동작.
+//! Source control: 사이드바 보기(변경 목록·커밋 입력칸·최근 커밋), 변경 비교 탭·커밋 탭, 스테이징·커밋·되돌리기 동작,
+//! 가지 전환·새 가지, fetch·pull·push, stash 넣기·꺼내기.
 //!
 //! 규칙은 `model`(창 없이 시험), 그리기는 `view`·`diff_view`, 창을 움직이는 동작은 `actions`에 있다.
 use std::collections::HashSet;
@@ -6,7 +7,7 @@ use std::collections::HashSet;
 #[cfg(feature = "gui")]
 use gpui_kit::Entity;
 #[cfg(feature = "gui")]
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::component::input::{InputState, TextareaState};
 
 #[cfg(feature = "gui")]
 pub mod actions;
@@ -41,6 +42,9 @@ pub struct ScmState {
     /// 커밋 메시지 입력칸. Source control 보기를 처음 열 때 만든다.
     #[cfg(feature = "gui")]
     pub commit_input: Option<Entity<TextareaState>>,
+    /// 새 가지 이름 입력칸. 새 가지 창이 열려 있는 동안만 있다.
+    #[cfg(feature = "gui")]
+    pub branch_input: Option<Entity<InputState>>,
     /// 접은 구획.
     pub collapsed: HashSet<Group>,
     /// 입력칸 아래 한 줄: 커밋 실패 이유나 메시지 요구.
@@ -59,6 +63,8 @@ impl Default for ScmState {
             view: SidebarView::Work,
             #[cfg(feature = "gui")]
             commit_input: None,
+            #[cfg(feature = "gui")]
+            branch_input: None,
             collapsed: HashSet::new(),
             note: None,
             seen_generation: 0,

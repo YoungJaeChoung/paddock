@@ -53,6 +53,8 @@ pub mod key {
     pub const FILES_AUTO_SAVE_DELAY: &str = "files.autoSaveDelay";
     /// 편집기가 긴 줄을 창 폭에서 줄 바꿈할지(`off`이면 가로로 스크롤, 그 밖의 값이나 없으면 줄 바꿈).
     pub const EDITOR_WORD_WRAP: &str = "editor.wordWrap";
+    /// 원격이 있는 저장소를 3분마다 자동으로 fetch할지(기본 켬, 기존 앱과 같은 키).
+    pub const GIT_AUTOFETCH: &str = "git.autofetch";
 }
 
 /// 빠른 설정이 받아들이는 값의 범위.

@@ -611,8 +611,11 @@ fn pdf_actions_row(
         )
 }
 
-/// 지금 보는 폴더의 Git 브랜치 이름을 보이는 단추. 이름 표시만 하고 누르는 동작은 없다(체크아웃 메뉴 없음).
-fn branch_label_button(label: String) -> gpui_kit::Stateful<Div> {
+/// 지금 보는 폴더의 Git 브랜치 이름을 보이는 단추. 누르면 로컬 가지 목록 메뉴가 열려 다른 가지로 전환하거나 새 가지를 만든다.
+fn branch_label_button(
+    label: String,
+    cx: &mut Context<WorkWindow>,
+) -> gpui_kit::Stateful<Div> {
     let palette = colors();
     div()
         .id("branch-button")
@@ -628,8 +631,14 @@ fn branch_label_button(label: String) -> gpui_kit::Stateful<Div> {
         .rounded(zpx(branch_button::RADIUS))
         .text_size(zpx(branch_button::TEXT_SIZE))
         .text_color(hsla(palette.fg_muted))
+        .cursor_pointer()
+        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
         .child(crate::view_bar::branch_icon(palette.fg_muted, branch_button::ICON_SIZE))
         .child(div().min_w_0().truncate().child(label))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| this.open_branch_menu(event.position, window, cx)),
+        )
 }
 
 /// 칸 나누기 단추: 한 칸을 나눈 모양 그림. 가로면 옆 칸, 세로면 아래 칸을 연다.
@@ -1071,7 +1080,7 @@ pub fn tab_bar(
                         .map(|zoom| image_zoom_actions_row(zoom, cx)),
                 )
                 .children(editor_active.then(|| external_editor_action(cx)))
-                .children(branch.map(branch_label_button))
+                .children(branch.map(|label| branch_label_button(label, cx)))
                 .child(account_picker_button(window_view, cx))
                 .child(split_button("split-right", Orientation::Horizontal, cx))
                 .child(split_button("split-down", Orientation::Vertical, cx)),

@@ -118,8 +118,10 @@ pub fn load_fit(
                 FileKind::Svg => read_svg(file, size),
                 FileKind::Pdf => read_pdf(file, size),
                 FileKind::Text | FileKind::Markdown => read_text(file, size, ignore_nul),
-                // 변경 비교는 파일 내용이 아니라 git 결과라 창이 따로 읽는다. 여기로 오면 호출 실수이므로 안내만 한다.
-                FileKind::Diff { .. } => Loaded::Failed("Could not open this file: it is a comparison.".into()),
+                // 변경 비교·커밋은 파일 내용이 아니라 git 결과라 창이 따로 읽는다. 여기로 오면 호출 실수이므로 안내만 한다.
+                FileKind::Diff { .. } | FileKind::Commit => {
+                    Loaded::Failed("Could not open this file: it is a comparison.".into())
+                }
             }
         }
     }

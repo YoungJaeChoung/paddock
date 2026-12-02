@@ -16,6 +16,12 @@ use crate::app_log;
 /// 한도를 넘기면 프로세스를 끝낸다. WSL이면 끝나는 것은 Windows 쪽 `wsl.exe`이고 배포판 안의 git은 스스로 끝나기를 기다린다(감수).
 pub const TIME_LIMIT: Duration = Duration::from_secs(20);
 
+/// fetch·pull·push처럼 원격과 주고받는 일의 최대 시간. 느린 네트워크를 기다리되, 응답 없는 원격이 작업 스레드를 영영 붙잡지 않게 끊는다.
+pub const NETWORK_TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// 자동 fetch의 최대 시간. 사용자가 기다리는 일이 아니므로 짧게 끊고 다음 차례(3분 뒤)에 다시 한다.
+pub const AUTO_FETCH_TIME_LIMIT: Duration = Duration::from_secs(30);
+
 static N_LOCAL_RUNS: AtomicUsize = AtomicUsize::new(0);
 static N_WSL_RUNS: AtomicUsize = AtomicUsize::new(0);
 
@@ -43,7 +49,7 @@ impl Output {
 }
 
 /// 어느 하위 명령인지(`status`·`add`…)만 적는다. 경로·메시지는 기록하지 않는다.
-fn verb_of(args: &[String]) -> &str {
+pub(crate) fn verb_of(args: &[String]) -> &str {
     args.iter().find(|arg| !arg.starts_with('-') && !arg.contains('=')).map_or("-", String::as_str)
 }
 

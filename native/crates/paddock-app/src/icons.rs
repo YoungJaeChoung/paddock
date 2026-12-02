@@ -24,11 +24,16 @@ pub enum Icon {
     ChevronRight,
     ChevronDown,
     Terminal,
+    Fetch,
+    Pull,
+    Push,
+    Stash,
+    StashPop,
 }
 
 impl Icon {
     /// 모든 아이콘. 자산 목록과 시험이 쓴다.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 16] = [
         Self::Settings,
         Self::FilePlus,
         Self::FolderPlus,
@@ -40,6 +45,11 @@ impl Icon {
         Self::ChevronRight,
         Self::ChevronDown,
         Self::Terminal,
+        Self::Fetch,
+        Self::Pull,
+        Self::Push,
+        Self::Stash,
+        Self::StashPop,
     ];
 
     /// 자산 경로.
@@ -56,6 +66,11 @@ impl Icon {
             Self::ChevronRight => "paddock-icons/chevron-right.svg",
             Self::ChevronDown => "paddock-icons/chevron-down.svg",
             Self::Terminal => "paddock-icons/terminal.svg",
+            Self::Fetch => "paddock-icons/fetch.svg",
+            Self::Pull => "paddock-icons/pull.svg",
+            Self::Push => "paddock-icons/push.svg",
+            Self::Stash => "paddock-icons/stash.svg",
+            Self::StashPop => "paddock-icons/stash-pop.svg",
         }
     }
 
@@ -73,6 +88,11 @@ impl Icon {
             Self::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
             Self::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
             Self::Terminal => include_bytes!("../assets/icons/terminal.svg"),
+            Self::Fetch => include_bytes!("../assets/icons/fetch.svg"),
+            Self::Pull => include_bytes!("../assets/icons/pull.svg"),
+            Self::Push => include_bytes!("../assets/icons/push.svg"),
+            Self::Stash => include_bytes!("../assets/icons/stash.svg"),
+            Self::StashPop => include_bytes!("../assets/icons/stash-pop.svg"),
         }
     }
 }

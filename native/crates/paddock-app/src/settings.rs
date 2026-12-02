@@ -77,6 +77,11 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// 원격이 있는 저장소를 3분마다 저절로 fetch할지. 설정이 없거나 불리언이 아니면 켠다.
+    pub fn git_autofetch(&self) -> bool {
+        self.get(key::GIT_AUTOFETCH).and_then(Value::as_bool).unwrap_or(true)
+    }
+
     /// 종료 설정 글자(`ask`·`keep`·`stop`). 없거나 문자열이 아니면 None이다.
     pub fn on_quit(&self) -> Option<&str> {
         self.get(key::ON_QUIT).and_then(Value::as_str)
@@ -124,6 +129,14 @@ mod tests {
         );
         // 불리언이 아닌 값은 설정이 없는 것으로 본다.
         assert!(Settings::from_texts(r#"{"paddock.agentDoneSound": "no"}"#, "").agent_done_sound());
+    }
+
+    #[test]
+    fn test_git_autofetch_is_on_unless_a_setting_turns_it_off() {
+        assert!(Settings::from_texts("", "").git_autofetch());
+        assert!(!Settings::from_texts(r#"{"git.autofetch": false}"#, "").git_autofetch());
+        assert!(!Settings::from_texts("", r#"{"git.autofetch": false}"#).git_autofetch());
+        assert!(Settings::from_texts(r#"{"git.autofetch": "no"}"#, "").git_autofetch());
     }
 
     #[test]

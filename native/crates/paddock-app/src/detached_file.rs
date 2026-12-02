@@ -260,7 +260,8 @@ impl WorkWindow {
         let Some(tab) = self.workspace.detached_file(key).map(|detached| detached.tab.clone()) else {
             return false;
         };
-        let has_editor = !matches!(tab.kind, FileKind::Diff { .. }) && self.text_body_of(&tab.path).is_some();
+        let has_editor =
+            !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit) && self.text_body_of(&tab.path).is_some();
         self.detached_file_context = Some(key.to_string());
         let handled = match shortcut {
             FileShortcut::Save if has_editor => {
