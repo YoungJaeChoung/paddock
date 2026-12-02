@@ -1,4 +1,4 @@
-//! 터미널 보기 안에서만 받는 조작의 규칙: 전체 선택·지우기·스크롤백 이동 키, 연달아 누른 횟수에 따른 선택 단위.
+//! 터미널 보기 안에서만 받는 조작의 규칙: 전체 선택·지우기·스크롤백 이동 키, 우클릭 메뉴 항목, 연달아 누른 횟수에 따른 선택 단위.
 //!
 //! 창 도구와 터미널 에뮬레이터의 타입을 모르는 순수 규칙이라 창 없이 시험한다. 키 체계(`ShortcutScheme`)를 인자로 받아 두 체계를 한 운영체제에서 모두 시험한다.
 //!
@@ -16,6 +16,10 @@ use crate::key_encoding::{KeyInput, ShortcutScheme};
 /// 터미널 보기가 스스로 처리하는 조작. 셸·프로그램에 바이트로 보내지 않는다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalAction {
+    /// 고른 글자를 클립보드에 복사한다.
+    Copy,
+    /// 클립보드의 글자(또는 파일 경로)를 붙여 넣는다.
+    Paste,
     /// 스크롤백과 화면의 글자 전체를 고른다.
     SelectAll,
     /// 스크롤백과 화면을 비운다. 커서가 있는 줄(프롬프트)은 맨 위로 올려 남긴다.
@@ -75,6 +79,62 @@ pub fn terminal_action(
         };
     }
     result
+}
+
+/// 터미널 우클릭 메뉴의 항목 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalMenuItem {
+    pub label: &'static str,
+    /// 이름 오른쪽에 흐리게 보이는 같은 일의 키(`Ctrl+Shift+A`·`⌘A`).
+    pub keys: &'static str,
+    pub action: TerminalAction,
+    /// 거짓이면 흐리게 보이고 눌러도 아무 일 없다.
+    pub enabled: bool,
+}
+
+/// 터미널 우클릭 메뉴의 항목들: `Copy`·`Paste`·`Select All`·`Clear`. `Copy`는 복사할 글자가 있을 때(`has_selection`)만 켜진다.
+///
+/// Examples
+/// --------
+/// | 체계    | 고른 글자 | 결과(이름, 키, 켜짐)                                                             |
+/// |---------|-----------|----------------------------------------------------------------------------------|
+/// | Ctrl    | 있음      | Copy Ctrl+C 켬, Paste Ctrl+V 켬, Select All Ctrl+Shift+A 켬, Clear Ctrl+Shift+K 켬 |
+/// | Ctrl    | 없음      | Copy만 꺼짐                                                                      |
+/// | Command | 있음      | Copy ⌘C, Paste ⌘V, Select All ⌘A, Clear ⌘K                                       |
+pub fn terminal_menu_items(
+    has_selection: bool,
+    scheme: ShortcutScheme,
+) -> Vec<TerminalMenuItem> {
+    let keys = |ctrl: &'static str, command: &'static str| match scheme {
+        ShortcutScheme::Ctrl => ctrl,
+        ShortcutScheme::Command => command,
+    };
+    let item = |label, keys, action| TerminalMenuItem { label, keys, action, enabled: true };
+    vec![
+        TerminalMenuItem { enabled: has_selection, ..item("Copy", keys("Ctrl+C", "\u{2318}C"), TerminalAction::Copy) },
+        item("Paste", keys("Ctrl+V", "\u{2318}V"), TerminalAction::Paste),
+        item("Select All", keys("Ctrl+Shift+A", "\u{2318}A"), TerminalAction::SelectAll),
+        item("Clear", keys("Ctrl+Shift+K", "\u{2318}K"), TerminalAction::Clear),
+    ]
+}
+
+/// 마우스 누름이 터미널 우클릭 메뉴를 여는지. 오른쪽 단추이거나, macOS에서 Ctrl을 누른 채 왼쪽 단추를 누른 것이다(macOS의 보조 클릭 관례).
+/// 프로그램이 마우스를 받는 중인지는 부르는 쪽이 먼저 따진다.
+///
+/// Examples
+/// --------
+/// | 체계    | 단추   | Ctrl | 결과  |
+/// |---------|--------|------|-------|
+/// | 둘 다   | 오른쪽 | -    | true  |
+/// | Command | 왼쪽   | 예   | true  |
+/// | Ctrl    | 왼쪽   | 예   | false |
+/// | 둘 다   | 왼쪽   | 아니오 | false |
+pub fn opens_terminal_menu(
+    right_button: bool,
+    control: bool,
+    scheme: ShortcutScheme,
+) -> bool {
+    right_button || (control && scheme == ShortcutScheme::Command)
 }
 
 /// 같은 자리를 연달아 누른 횟수가 정하는 글자 선택 단위.
@@ -160,6 +220,7 @@ mod tests {
                 assert_eq!(terminal_action(&key(name), false, scheme), None);
                 assert_eq!(terminal_action(&KeyInput { control: true, ..shift(name) }, false, scheme), None);
                 assert_eq!(terminal_action(&KeyInput { alt: true, ..shift(name) }, false, scheme), None);
+                assert_eq!(terminal_action(&KeyInput { command: true, ..shift(name) }, false, scheme), None);
             }
         }
     }
@@ -177,6 +238,50 @@ mod tests {
             assert!(terminal_action(&input, false, scheme).is_some(), "{input:?}");
             assert_eq!(app_shortcut(&input, scheme), None, "{input:?}");
         }
+    }
+
+    #[test]
+    fn test_the_menu_lists_copy_paste_select_all_and_clear_and_copy_needs_a_selection() {
+        let rows = |has_selection, scheme| {
+            terminal_menu_items(has_selection, scheme)
+                .into_iter()
+                .map(|item| (item.label, item.keys, item.enabled))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(true, CTRL),
+            [
+                ("Copy", "Ctrl+C", true),
+                ("Paste", "Ctrl+V", true),
+                ("Select All", "Ctrl+Shift+A", true),
+                ("Clear", "Ctrl+Shift+K", true)
+            ]
+        );
+        assert_eq!(
+            rows(false, MAC),
+            [
+                ("Copy", "\u{2318}C", false),
+                ("Paste", "\u{2318}V", true),
+                ("Select All", "\u{2318}A", true),
+                ("Clear", "\u{2318}K", true)
+            ]
+        );
+        let actions: Vec<TerminalAction> =
+            terminal_menu_items(true, CTRL).into_iter().map(|item| item.action).collect();
+        assert_eq!(
+            actions,
+            [TerminalAction::Copy, TerminalAction::Paste, TerminalAction::SelectAll, TerminalAction::Clear]
+        );
+    }
+
+    #[test]
+    fn test_the_menu_opens_on_a_right_click_or_a_control_click_on_macos() {
+        assert!(opens_terminal_menu(true, false, CTRL));
+        assert!(opens_terminal_menu(true, false, MAC));
+        assert!(opens_terminal_menu(false, true, MAC));
+        // Windows·Linux의 Ctrl+클릭은 링크 열기 키라 메뉴가 아니다.
+        assert!(!opens_terminal_menu(false, true, CTRL));
+        assert!(!opens_terminal_menu(false, false, MAC));
     }
 
     #[test]

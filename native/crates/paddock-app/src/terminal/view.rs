@@ -16,7 +16,8 @@ use gpui_kit::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, ExternalPaths,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollWheelEvent,
-    StatefulInteractiveElement, Styled, Subscription, UTF16Selection, Window, canvas, div, point, px, size,
+    StatefulInteractiveElement, Styled, Subscription, UTF16Selection, Window, anchored, canvas, deferred, div, point,
+    px, size,
 };
 use paddock_core::app_shortcut::{makes_text, terminal_key_bytes};
 use paddock_core::incoming::{Incoming, incoming_of};
@@ -27,7 +28,10 @@ use paddock_core::mouse_report::{
     MouseModes, MouseReport, ReportAction, ReportButton, alternate_scroll_bytes, forces_selection, mouse_report_bytes,
 };
 use paddock_core::paste_paths::{ImageKind, PastePlace, paste_path_text};
-use paddock_core::terminal_action::{SelectionUnit, TerminalAction, selection_unit, terminal_action};
+use paddock_core::terminal_action::{
+    SelectionUnit, TerminalAction, opens_terminal_menu, selection_unit, terminal_action, terminal_menu_items,
+};
+use paddock_core::theme::menu as menu_size;
 use paddock_core::theme::terminal as terminal_size;
 
 use crate::chrome::zpx;
@@ -87,6 +91,8 @@ pub struct TerminalView {
     reported_cell: Option<(usize, usize)>,
     /// 한글 조합 상태. 조합 중 글자는 확정될 때까지 PTY에 보내지 않는다.
     ime: ImeState,
+    /// 열려 있는 우클릭 메뉴의 자리(창 좌표). 닫혀 있으면 None이다.
+    menu_at: Option<gpui_kit::Point<Pixels>>,
     /// 링크 키(Windows·Linux는 Ctrl, macOS는 Cmd)를 누른 채 올린 글자가 실제 파일이나 웹 주소(`http://`·`https://`)를 가리킬 때의 링크.
     /// 밑줄이 그어지고 링크 키+클릭이 파일을 파일 탭으로, 주소를 기본 브라우저로 연다.
     link: Option<HoverLink>,
@@ -142,6 +148,7 @@ impl TerminalView {
             reported_button: None,
             reported_cell: None,
             ime: ImeState::new(already_sent),
+            menu_at: None,
             link: None,
             pointer: None,
             link_key_down: false,
@@ -212,6 +219,7 @@ impl TerminalView {
         self.ime = ImeState::new(already_sent);
         self.dragging = None;
         self.reported_button = None;
+        self.menu_at = None;
         self._subscriptions = self.window_subscriptions(window, cx);
         cx.notify();
     }
@@ -299,7 +307,8 @@ impl TerminalView {
         sent
     }
 
-    /// 마우스 단추를 눌렀다. 마우스 보고 모드인 프로그램이면 누름을 알리고, 아니면 왼쪽 단추일 때 글자 선택을 시작한다.
+    /// 마우스 단추를 눌렀다. 마우스 보고 모드인 프로그램이면 누름을 알리고, 아니면 오른쪽 단추(macOS는 Ctrl+클릭도)일 때 우클릭 메뉴를 열고,
+    /// 왼쪽 단추일 때 글자 선택을 시작한다. Shift·Option을 누르면 프로그램이 마우스를 받는 중이어도 메뉴·선택이다.
     /// 선택 단위는 연달아 누른 횟수가 정한다: 한 번은 글자, 두 번은 단어, 세 번은 줄이다(끌면 그 단위로 늘어난다).
     fn press_mouse(
         &mut self,
@@ -319,8 +328,15 @@ impl TerminalView {
                 modes,
             )
         });
+        let opens_menu = opens_terminal_menu(
+            button == MouseButton::Right,
+            button == MouseButton::Left && event.modifiers.control,
+            ShortcutScheme::NATIVE,
+        );
         if reported.is_some() {
             self.reported_button = reported;
+        } else if opens_menu {
+            self.menu_at = Some(event.position);
         } else if button == MouseButton::Left {
             let (point, side) = self.cell_at(event.position.x, event.position.y);
             let kind = match selection_unit(event.click_count) {
@@ -468,16 +484,21 @@ impl TerminalView {
         // macOS: Cmd+C는 선택한 글자가 있을 때만 복사(없으면 아무 일 없음)이고 Cmd+V는 붙여넣기다. Ctrl+C는 항상 셸의 ^C다.
         // 복사할 글자는 화면에 강조된 선택이다. macOS는 화면 프로그램이 다시 그려 강조가 사라졌으면 마지막 끌기를 끝낸 순간에 고른 글자도 복사한다.
         // Windows·Linux는 보이는 강조가 있을 때만 Ctrl+C가 복사다 — 보이지 않는 글자 때문에 셸의 ^C가 막히면 안 된다.
-        let selected = match scheme {
-            ShortcutScheme::Command => self.grid.copy_text(),
-            ShortcutScheme::Ctrl => self.grid.shown_text(),
-        };
+        let selected = self.copy_source();
         let clipboard = clipboard_key(&input, selected.is_some(), scheme);
+        // 메뉴가 열린 채 키를 누르면 메뉴를 닫는다. Escape는 메뉴만 닫고 셸에 보내지 않는다.
+        let closed_menu = self.menu_at.take().is_some();
+        if closed_menu {
+            cx.notify();
+        }
+        let escape_closed_menu = closed_menu && keystroke.key == "escape";
         // 전체 선택·지우기·스크롤백 이동 키처럼 터미널 보기가 스스로 처리하는 키는 셸·프로그램에 보내지 않는다.
         // Windows·Linux는 Ctrl+Shift+A·Ctrl+Shift+K(평 Ctrl+A·Ctrl+K는 셸의 키), macOS는 Cmd+A·Cmd+K다.
         let alt_screen = self.grid.term.lock().mode().contains(TermMode::ALT_SCREEN);
         let action = terminal_action(&input, alt_screen, scheme);
-        if let Some(action) = action {
+        if escape_closed_menu {
+            cx.stop_propagation();
+        } else if let Some(action) = action {
             self.run_action(action, cx);
             cx.stop_propagation();
         } else if clipboard == Some(ClipboardKey::Copy) {
@@ -514,13 +535,29 @@ impl TerminalView {
         }
     }
 
-    /// 터미널 보기가 스스로 처리하는 조작(키에서 온 것)을 한다.
+    /// 복사 키·메뉴의 `Copy`가 복사할 글자. 없으면 None이라 `Copy`가 꺼진다.
+    /// 화면에 강조된 선택이다. macOS는 화면 프로그램이 다시 그려 강조가 사라졌으면 마지막 끌기를 끝낸 순간에 고른 글자도 복사한다.
+    /// Windows·Linux는 보이는 강조가 있을 때만 Ctrl+C가 복사다 — 보이지 않는 글자 때문에 셸의 ^C가 막히면 안 된다.
+    fn copy_source(&self) -> Option<String> {
+        match ShortcutScheme::NATIVE {
+            ShortcutScheme::Command => self.grid.copy_text(),
+            ShortcutScheme::Ctrl => self.grid.shown_text(),
+        }
+    }
+
+    /// 터미널 보기가 스스로 처리하는 조작(키나 우클릭 메뉴에서 온 것)을 한다.
     fn run_action(
         &mut self,
         action: TerminalAction,
         cx: &mut Context<Self>,
     ) {
         match action {
+            TerminalAction::Copy => {
+                if let Some(text) = self.copy_source() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            TerminalAction::Paste => self.paste_clipboard(cx),
             TerminalAction::SelectAll => self.select_all(cx),
             TerminalAction::Clear => self.clear(),
             TerminalAction::ScrollPageUp => self.scroll(Scroll::PageUp),
@@ -531,6 +568,75 @@ impl TerminalView {
         // 보이는 글자가 바뀌었을 수 있으니 밑줄 자리도 다시 정한다.
         self.refresh_link(cx);
         cx.notify();
+    }
+
+    /// 우클릭 메뉴를 닫는다.
+    fn close_menu(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu_at.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// 우클릭 메뉴 판: `Copy`·`Paste`·`Select All`·`Clear`와 같은 일의 키. 모양은 Work 목록 메뉴와 같다.
+    /// 판 바깥을 누르면(오른쪽 단추 포함) 닫히고, 꺼진 항목(복사할 글자가 없을 때의 `Copy`)은 흐리게 보이고 눌리지 않는다.
+    fn menu_panel(
+        &self,
+        at: gpui_kit::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let palette = crate::look::colors();
+        let items = terminal_menu_items(self.copy_source().is_some(), ShortcutScheme::NATIVE);
+        let mut panel = div()
+            .id("terminal-menu")
+            .min_w(zpx(menu_size::MIN_WIDTH))
+            .p(zpx(menu_size::PADDING))
+            .flex()
+            .flex_col()
+            .rounded(zpx(menu_size::RADIUS))
+            .border_1()
+            .border_color(hsla(palette.popup_border))
+            .bg(hsla(palette.popup_bg))
+            .text_size(zpx(menu_size::FONT_SIZE))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, _window, cx| this.close_menu(cx)));
+        for (index, item) in items.into_iter().enumerate() {
+            let action = item.action;
+            let color = if item.enabled { palette.fg_strong } else { palette.fg_muted };
+            let mut row = div()
+                .id(("terminal-menu-item", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(zpx(menu_size::ITEM_GAP))
+                .px(zpx(menu_size::ITEM_PADDING_X))
+                .py(zpx(menu_size::ITEM_PADDING_Y))
+                .rounded(zpx(menu_size::ITEM_RADIUS))
+                .text_color(hsla(color))
+                .child(div().flex_1().min_w_0().truncate().child(item.label))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(zpx(menu_size::ITEM_META_SIZE))
+                        .text_color(hsla(palette.fg_muted))
+                        .child(item.keys),
+                );
+            if item.enabled {
+                row = row.cursor_pointer().hover(move |style| style.bg(hsla(palette.selected_bg))).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.menu_at = None;
+                        this.run_action(action, cx);
+                    }),
+                );
+            }
+            panel = panel.child(row);
+        }
+        deferred(anchored().position(at).snap_to_window().child(panel)).into_any_element()
     }
 
     /// 스크롤백을 움직인다.
@@ -810,6 +916,7 @@ impl Render for TerminalView {
             link: self.link.as_ref().map(|link| (link.row, link.columns.clone())),
         };
         let over_link = self.link.is_some();
+        let menu = self.menu_at.map(|at| self.menu_panel(at, cx));
         let view = cx.entity();
         let focus = self.focus.clone();
         let area = div()
@@ -945,7 +1052,8 @@ impl Render for TerminalView {
                     },
                 )
                 .size_full(),
-            );
+            )
+            .children(menu);
         if over_link { area.cursor_pointer() } else { area }
     }
 }
