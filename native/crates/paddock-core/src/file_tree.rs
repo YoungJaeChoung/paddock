@@ -66,6 +66,22 @@ pub fn hidden_names(settings: &SettingValues) -> HashSet<String> {
         .collect()
 }
 
+/// 저장이 만드는 임시 파일 이름의 표지: `.<이름>.paddock-save-<프로세스>-<번호>`. 저장이 끝나면 곧 원래 이름으로 바뀌거나 지워진다.
+pub const SAVE_TEMP_MARK: &str = ".paddock-save-";
+
+/// 저장 중에만 잠깐 있는 임시 파일 이름인지. 파일 목록·폴더 감시·git 표시가 이 이름의 사건과 항목을 무시해 저장 때마다 목록이 깜빡이거나 다시 읽히지 않게 한다.
+///
+/// Examples
+/// --------
+/// | 이름                          | 결과  |
+/// |-------------------------------|-------|
+/// | `.a.rs.paddock-save-12-0`     | true  |
+/// | `a.rs.paddock-save-12-0`      | false |
+/// | `.paddock-save`·`.a.rs`       | false |
+pub fn is_save_temp_name(name: &str) -> bool {
+    name.starts_with('.') && name.contains(SAVE_TEMP_MARK)
+}
+
 /// ASCII 문장부호의 순서(기존 앱이 쓰던 로케일 비교와 같다): 공백이 가장 앞이고 그다음 `_` `-` `,` … `$` 순이며, 숫자와 글자는 모두 이들 뒤다.
 const PUNCTUATION_ORDER: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
@@ -397,6 +413,15 @@ fn push_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_save_temp_names_are_dot_files_with_the_save_mark() {
+        use super::is_save_temp_name;
+        assert!(is_save_temp_name(".a.rs.paddock-save-12-0"));
+        assert!(!is_save_temp_name("a.rs.paddock-save-12-0"));
+        assert!(!is_save_temp_name(".paddock-save"));
+        assert!(!is_save_temp_name(".a.rs"));
+    }
+
     use std::collections::HashSet;
 
     use super::*;

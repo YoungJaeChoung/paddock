@@ -167,6 +167,8 @@ pub struct FileBodyModel {
     untracked: bool,
     /// 고친 내용이 있는데 디스크가 바뀌었다(`Reload`·`Keep mine` 띠).
     changed_on_disk: bool,
+    /// `changed_on_disk`인 파일이 디스크에서 사라졌다(띠 글자가 "삭제됨"으로 바뀐다).
+    deleted_on_disk: bool,
 }
 
 /// 파일 내용의 종류별 사본.
@@ -212,6 +214,9 @@ impl FileBodyModel {
             content,
             untracked: tab.is_some_and(|tab| window_view.git.is_untracked(&tab.path)),
             changed_on_disk: tab.is_some_and(|tab| window_view.disk_changed.contains(&tab.path)),
+            deleted_on_disk: tab.is_some_and(|tab| {
+                window_view.disk_changed.contains(&tab.path) && crate::files::open::file_stamp(&tab.path).is_none()
+            }),
         }
     }
 }
@@ -302,8 +307,15 @@ pub fn file_body_element<T: 'static>(
     };
     // 고친 내용이 있는데 디스크가 바뀐 파일은 내용 위에 `Reload`·`Keep mine` 띠를 붙인다.
     if model.changed_on_disk {
-        crate::files::editing_view::with_changed_bar(body, &path, cx, &handlers.on_reload, &handlers.on_keep)
-            .into_any_element()
+        crate::files::editing_view::with_changed_bar(
+            body,
+            &path,
+            model.deleted_on_disk,
+            cx,
+            &handlers.on_reload,
+            &handlers.on_keep,
+        )
+        .into_any_element()
     } else {
         body
     }

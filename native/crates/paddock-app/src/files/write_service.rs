@@ -28,8 +28,9 @@ pub enum WriteCommand {
     /// `from` 항목의 이름을 같은 폴더 안에서 `new_name`으로 바꾼다. `watch`는 바꾼 뒤의 열린 파일 경로들이고, 바뀐 뒤 그 파일들의 쓴 시각·크기를 쓰기 스레드가 재어 결과에 싣는다.
     Rename { from: String, new_name: String, watch: Vec<String> },
     /// 열어 둔 파일의 편집 내용 `bytes`를 `path`에 쓴다. 디스크가 열었을 때(`expected`)와 달라졌으면 `force`가 아닌 한 쓰지 않는다.
+    /// `automatic`(자동 저장)이면 파일이 그 사이 지워졌을 때도 다시 만들지 않고 쓰지 않는다.
     /// `text`는 쓴 글자로, 결과에 실려 돌아와 Markdown 미리보기를 저장본으로 바꾸는 데 쓴다.
-    Save { path: String, bytes: Vec<u8>, text: String, expected: Option<FileStamp>, force: bool },
+    Save { path: String, bytes: Vec<u8>, text: String, expected: Option<FileStamp>, force: bool, automatic: bool },
     /// 폴더 검색 결과의 파일들에서 같은 질의로 일치를 다시 찾아 `replacement`로 바꿔 쓴다(Replace in Files).
     Replace(ReplaceJob),
 }
@@ -68,8 +69,8 @@ fn run(command: WriteCommand) -> WriteResult {
             };
             WriteResult::Renamed { result, from, stamps }
         }
-        WriteCommand::Save { path, bytes, text, expected, force } => {
-            WriteResult::Saved { outcome: save_file(&path, &bytes, expected, force), path, text }
+        WriteCommand::Save { path, bytes, text, expected, force, automatic } => {
+            WriteResult::Saved { outcome: save_file(&path, &bytes, expected, force, automatic), path, text }
         }
         WriteCommand::Replace(job) => WriteResult::Replaced { outcome: replace_in_files(&job) },
     }
@@ -208,6 +209,7 @@ mod tests {
             text: "hi\r\n".to_string(),
             expected: None,
             force: false,
+            automatic: false,
         });
         match wait_one(&service) {
             WriteResult::Saved { path, text, outcome } => {

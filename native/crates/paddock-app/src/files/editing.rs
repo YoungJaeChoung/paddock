@@ -109,8 +109,8 @@ impl WorkWindow {
         let waiting_for_choice = self.disk_changed.contains(path)
             || self.overwrite_queue.iter().any(|queued| queued == path)
             || self.overlay == Overlay::OverwriteFile(path.to_string());
-        if self.unsaved.contains(path) && !waiting_for_choice && self.save_file_path(path, false, cx) {
-            self.auto_saving.insert(path.to_string());
+        if self.unsaved.contains(path) && !waiting_for_choice {
+            self.send_save(path, false, true, cx);
         }
     }
 
@@ -192,6 +192,17 @@ impl WorkWindow {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.send_save(path, force, false, cx)
+    }
+
+    /// `save_file_path`의 본체. `automatic`은 자동 저장이 보낸 저장이라는 뜻이다(지워진 파일을 되살리지 않고, 충돌이어도 묻기 창을 띄우지 않는다).
+    fn send_save(
+        &mut self,
+        path: &str,
+        force: bool,
+        automatic: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let renaming = self.renaming.iter().any(|from| paddock_core::paths::rebased(from, from, path).is_some());
         if renaming {
             self.status = Some(RENAME_PENDING_TEXT.to_string());
@@ -209,7 +220,10 @@ impl WorkWindow {
         if let Some((bytes, text)) = prepared {
             let expected = self.file_stamps.get(path).copied().flatten();
             self.saving.insert(path.to_string());
-            self.writes.submit(WriteCommand::Save { path: path.to_string(), bytes, text, expected, force });
+            if automatic {
+                self.auto_saving.insert(path.to_string());
+            }
+            self.writes.submit(WriteCommand::Save { path: path.to_string(), bytes, text, expected, force, automatic });
         }
         started
     }

@@ -5,7 +5,7 @@ use gpui_kit::{
     Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, Window, div,
 };
 use paddock_core::theme::{editor, text};
-use paddock_core::unsaved::{DISK_CHANGED_BAR, STATUS_SAVED, STATUS_UNSAVED, SaveStatus};
+use paddock_core::unsaved::{DISK_CHANGED_BAR, DISK_DELETED_BAR, STATUS_SAVED, STATUS_UNSAVED, SaveStatus};
 
 use crate::chrome::zpx;
 use crate::look::colors;
@@ -58,11 +58,12 @@ pub fn save_status_view(
 /// 디스크 변경 띠 단추를 눌렀을 때 부를 동작: (그리는 보기, 파일 경로, 창, 컨텍스트).
 pub type ChangedHandler<T> = Rc<dyn Fn(&mut T, &str, &mut Window, &mut Context<T>)>;
 
-/// 디스크가 바뀐 파일 `path`의 내용 위에 띠를 붙인다: `This file changed on disk.` + `Reload`(고친 내용을 버리고 다시 읽기) + `Keep mine`.
+/// 디스크가 바뀐 파일 `path`의 내용 위에 띠를 붙인다(`deleted`이면 `This file was deleted on disk.`): `This file changed on disk.` + `Reload`(고친 내용을 버리고 다시 읽기) + `Keep mine`.
 /// 알림은 전체 테두리가 아니라 바탕색(경고색 연하게)으로 한다. 단추를 누르면 `on_reload`·`on_keep`을 부른다.
 pub fn with_changed_bar<T: 'static>(
     content: impl IntoElement,
     path: &str,
+    deleted: bool,
     cx: &mut Context<T>,
     on_reload: &ChangedHandler<T>,
     on_keep: &ChangedHandler<T>,
@@ -86,7 +87,11 @@ pub fn with_changed_bar<T: 'static>(
                 .bg(hsla(palette.warning).opacity(0.18))
                 .text_size(zpx(text::SMALL))
                 .text_color(hsla(palette.fg))
-                .child(div().flex_1().min_w_0().truncate().child(DISK_CHANGED_BAR))
+                .child(div().flex_1().min_w_0().truncate().child(if deleted {
+                    DISK_DELETED_BAR
+                } else {
+                    DISK_CHANGED_BAR
+                }))
                 .child(small_button("changed-reload", "Reload").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
-use paddock_core::file_tree::{Directory, Entry, child_path, sort_entries};
+use paddock_core::file_tree::{Directory, Entry, child_path, is_save_temp_name, sort_entries};
 
 /// 폴더를 읽은 시각과 그 폴더의 수정 시각 차이가 이보다 작으면 읽은 목록을 믿지 않는다.
 /// 파일 시스템 시각의 해상도가 거칠어서, 같은 시각에 일어난 다음 변경이 수정 시각을 바꾸지 못할 수 있기 때문이다.
@@ -64,7 +64,11 @@ fn list_names(path: &str) -> Option<Vec<(String, bool)>> {
             Ok(kind) => kind.is_dir(),
             Err(_) => false,
         };
-        names.push((entry.file_name().to_string_lossy().to_string(), is_dir));
+        let name = entry.file_name().to_string_lossy().to_string();
+        // 저장 중에만 있는 임시 파일은 목록에 보이지 않게 한다.
+        if !is_save_temp_name(&name) {
+            names.push((name, is_dir));
+        }
     }
     Some(names)
 }

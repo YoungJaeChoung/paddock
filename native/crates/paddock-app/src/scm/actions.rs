@@ -109,7 +109,7 @@ impl WorkWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let started = self.git.checkout(name);
+        let started = self.files_settled_for_git(cx).and_then(|()| self.git.checkout(name));
         self.note_start(started, cx);
     }
 
@@ -158,11 +158,22 @@ impl WorkWindow {
             let typed = input.read(cx).value().to_string();
             // 입력 방식이 마지막 글자의 확정을 창이 닫힌 뒤 터미널에 뒤늦게 알려도 PTY로 가지 않게 기억한다.
             self.already_sent.note_commit_elsewhere(&typed);
-            let started = self.git.create_branch(&normalize_branch_name(&typed));
+            let started =
+                self.files_settled_for_git(cx).and_then(|()| self.git.create_branch(&normalize_branch_name(&typed)));
             self.cancel_overlay(window, cx);
             self.note_start(started, cx);
         }
         cx.notify();
+    }
+
+    /// 작업 폴더를 바꾸는 git 쓰기(가지 전환·pull·stash) 앞 조건: 대기 중인 자동 저장을 모두 보내 두고, 저장이 진행 중이면 이유와 함께 거절한다.
+    /// 확인→쓰기 사이에 git이 파일을 바꾸면 편집기의 저장이 그 변경을 덮을 수 있어서다. 거절되면 저장이 끝난 뒤 다시 누르면 된다.
+    fn files_settled_for_git(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.flush_auto_save(cx);
+        if self.saving.is_empty() { Ok(()) } else { Err("Saving open files first. Try again in a moment.".to_string()) }
     }
 
     /// 원격 일·전환·stash를 시작하지 못했을 때(다른 일이 진행 중 등) 이유를 상태 줄에 보인다.
@@ -191,7 +202,7 @@ impl WorkWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let started = self.git.pull();
+        let started = self.files_settled_for_git(cx).and_then(|()| self.git.pull());
         self.note_start(started, cx);
     }
 
@@ -217,7 +228,7 @@ impl WorkWindow {
         if n_tracked == 0 {
             self.status = Some("Git: There are no tracked changes to stash.".to_string());
         } else {
-            let started = self.git.stash_push();
+            let started = self.files_settled_for_git(cx).and_then(|()| self.git.stash_push());
             self.note_start(started, cx);
         }
         cx.notify();
@@ -230,7 +241,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         if self.git.n_stashes() > 0 {
-            let started = self.git.stash_pop();
+            let started = self.files_settled_for_git(cx).and_then(|()| self.git.stash_pop());
             self.note_start(started, cx);
         }
         cx.notify();

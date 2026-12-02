@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use paddock_core::entry_name::copy_entry_name;
-use paddock_core::file_tree::{is_case_only_rename, renamed};
+use paddock_core::file_tree::{SAVE_TEMP_MARK, is_case_only_rename, renamed};
 use paddock_core::incoming::CopyStep;
 use paddock_core::paste_paths::{ImageKind, pasted_image_name};
 use paddock_core::paths::{child_path, file_name_of, parent_of};
@@ -318,7 +318,8 @@ pub enum SaveOutcome {
 }
 
 /// 열어 둔 파일의 편집 내용 `bytes`를 `path`에 쓴다. 디스크의 파일이 열었을 때(`expected`)와 달라졌으면 `force`가 아닌 한 쓰지 않고 `Conflict`다.
-/// 파일이 그 사이 지워졌으면 충돌이 아니라 다시 만든다. 그 자리에 쓰므로(임시 파일로 바꿔치지 않음) 권한·심볼릭 링크·하드 링크가 그대로다.
+/// 파일이 그 사이 지워졌으면 명시적 저장(`automatic`이 거짓)은 충돌이 아니라 다시 만든다. 자동 저장은 지워진 파일을 되살리지 않고 `Conflict`로 돌려준다
+/// (가지 전환·밖의 삭제로 사라진 파일이 사용자 모르게 다시 생기지 않게 한다). 그 자리에 쓰므로(임시 파일로 바꿔치지 않음) 권한·심볼릭 링크·하드 링크가 그대로다.
 ///
 /// Examples
 /// --------
@@ -327,16 +328,19 @@ pub enum SaveOutcome {
 /// | 같다                  | Some(A)  | false | `Written`     |
 /// | 다르다                | Some(A)  | false | `Conflict`    |
 /// | 다르다                | Some(A)  | true  | `Written`     |
-/// | 파일이 없다           | Some(A)  | false | `Written`(다시 만듦) |
+/// | 파일이 없다           | Some(A)  | false | `Written`(다시 만듦, 자동 저장이면 `Conflict`) |
 /// | 쓸 수 없다(권한 등)   | 무엇이든 | true  | `Failed`      |
 pub fn save_file(
     path: &str,
     bytes: &[u8],
     expected: Option<FileStamp>,
     force: bool,
+    automatic: bool,
 ) -> SaveOutcome {
     let now = file_stamp(path);
-    let conflict = !force && expected.is_some() && now.is_some() && now != expected;
+    let changed = now.is_some() && now != expected;
+    let vanished = automatic && now.is_none();
+    let conflict = !force && expected.is_some() && (changed || vanished);
     if conflict {
         SaveOutcome::Conflict
     } else {
@@ -421,7 +425,7 @@ fn write_by_replacing(
 ) -> ReplaceAttempt {
     let sequence = TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temp = path.with_file_name(format!(
-        ".{}.paddock-save-{}-{sequence}",
+        ".{}{SAVE_TEMP_MARK}{}-{sequence}",
         file_name_of(&path.to_string_lossy()),
         std::process::id()
     ));
@@ -519,7 +523,7 @@ fn replace_in_file(
             Ok(0)
         } else {
             let written = encode_for_save(&apply_edits(&text, &edits), &encoded);
-            match save_file(path, &written, stamp, false) {
+            match save_file(path, &written, stamp, false, false) {
                 SaveOutcome::Written(_) => Ok(edits.len()),
                 SaveOutcome::Conflict => Err("the file changed while replacing.".to_string()),
                 SaveOutcome::Failed(reason) => Err(reason),
@@ -757,22 +761,32 @@ mod tests {
         std::fs::write(&path, "one").unwrap();
         let opened = file_stamp(&path);
         // 열었을 때와 같으면 쓴다.
-        let SaveOutcome::Written(stamp) = save_file(&path, b"two", opened, false) else { panic!("expected a write") };
+        let SaveOutcome::Written(stamp) = save_file(&path, b"two", opened, false, false) else {
+            panic!("expected a write")
+        };
         assert_eq!(text(Path::new(&path)), "two");
         assert_eq!(stamp, file_stamp(&path));
         // 다른 프로그램이 고쳤으면(크기가 다르다) 쓰지 않고, 덮어쓰기를 고르면 쓴다.
         std::fs::write(&path, "changed elsewhere").unwrap();
-        assert_eq!(save_file(&path, b"three", opened, false), SaveOutcome::Conflict);
+        assert_eq!(save_file(&path, b"three", opened, false, false), SaveOutcome::Conflict);
         assert_eq!(text(Path::new(&path)), "changed elsewhere");
-        assert!(matches!(save_file(&path, b"three", opened, true), SaveOutcome::Written(_)));
+        assert!(matches!(save_file(&path, b"three", opened, true, false), SaveOutcome::Written(_)));
         assert_eq!(text(Path::new(&path)), "three");
         // 지워졌으면 충돌이 아니라 다시 만든다.
         std::fs::remove_file(&path).unwrap();
-        assert!(matches!(save_file(&path, b"four", opened, false), SaveOutcome::Written(_)));
+        assert!(matches!(save_file(&path, b"four", opened, false, false), SaveOutcome::Written(_)));
         assert_eq!(text(Path::new(&path)), "four");
+        // 자동 저장은 지워진 파일을 되살리지 않고 충돌로 돌려준다(명시적 강제 저장은 다시 만든다).
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(save_file(&path, b"five", opened, false, true), SaveOutcome::Conflict);
+        assert!(!Path::new(&path).exists());
+        assert!(matches!(save_file(&path, b"five", opened, true, false), SaveOutcome::Written(_)));
+        // 열 때 디스크에 없던 새 파일(expected 없음)은 자동 저장도 쓴다.
+        let fresh = child_path(&dir.path().to_string_lossy(), "fresh.txt");
+        assert!(matches!(save_file(&fresh, b"x", None, false, true), SaveOutcome::Written(_)));
         // 쓸 수 없는 자리는 안내 문장 조각으로 실패한다.
         let missing = child_path(&dir.path().to_string_lossy(), "no-such-folder/b.txt");
-        assert!(matches!(save_file(&missing, b"x", None, true), SaveOutcome::Failed(_)));
+        assert!(matches!(save_file(&missing, b"x", None, true, false), SaveOutcome::Failed(_)));
     }
 
     #[cfg(unix)]
@@ -785,7 +799,7 @@ mod tests {
         std::fs::write(&plain, "old").unwrap();
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o640)).unwrap();
         assert!(can_replace_in_folder(Path::new(&plain)));
-        assert!(matches!(save_file(&plain, b"new", None, true), SaveOutcome::Written(_)));
+        assert!(matches!(save_file(&plain, b"new", None, true, false), SaveOutcome::Written(_)));
         assert_eq!(text(Path::new(&plain)), "new");
         assert_eq!(std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777, 0o640);
         // 임시 파일이 남지 않는다.
@@ -794,7 +808,7 @@ mod tests {
         let linked = child_path(&folder, "linked.txt");
         std::fs::hard_link(&plain, &linked).unwrap();
         assert!(!can_replace_in_folder(Path::new(&plain)));
-        assert!(matches!(save_file(&plain, b"third", None, true), SaveOutcome::Written(_)));
+        assert!(matches!(save_file(&plain, b"third", None, true, false), SaveOutcome::Written(_)));
         assert_eq!(text(Path::new(&linked)), "third");
     }
 
@@ -812,7 +826,7 @@ mod tests {
                 libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
                 libc::setrlimit(libc::RLIMIT_FSIZE, &limit);
             }
-            let outcome = save_file(&target, &vec![b'x'; 4096], None, true);
+            let outcome = save_file(&target, &vec![b'x'; 4096], None, true, false);
             assert!(matches!(outcome, SaveOutcome::Failed(_)), "{outcome:?}");
             let kept = std::fs::read(&target).unwrap();
             assert_eq!(kept, b"original content", "the original must not be truncated");
@@ -843,7 +857,7 @@ mod tests {
         std::fs::write(&path, "old").unwrap();
         // 폴더에는 쓸 수 없지만 파일은 쓸 수 있다: 임시 파일을 만들지 못하므로 제자리에 쓴다(관리자 권한이면 바꿔 넣기가 되고 결과는 같다).
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let outcome = save_file(&path, b"new", None, true);
+        let outcome = save_file(&path, b"new", None, true, false);
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(outcome, SaveOutcome::Written(_)), "{outcome:?}");
         assert_eq!(text(Path::new(&path)), "new");
@@ -866,13 +880,13 @@ mod tests {
         {
             let link = child_path(&folder, "link.txt");
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            assert!(matches!(save_file(&link, b"\xef\xbb\xbfa\r\n", None, true), SaveOutcome::Written(_)));
+            assert!(matches!(save_file(&link, b"\xef\xbb\xbfa\r\n", None, true, false), SaveOutcome::Written(_)));
             assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
             assert_eq!(std::fs::read(&real).unwrap(), b"\xef\xbb\xbfa\r\n");
         }
         #[cfg(not(unix))]
         {
-            assert!(matches!(save_file(&real, b"\xef\xbb\xbfa\r\n", None, true), SaveOutcome::Written(_)));
+            assert!(matches!(save_file(&real, b"\xef\xbb\xbfa\r\n", None, true, false), SaveOutcome::Written(_)));
             assert_eq!(std::fs::read(&real).unwrap(), b"\xef\xbb\xbfa\r\n");
         }
     }

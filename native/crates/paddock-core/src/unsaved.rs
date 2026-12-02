@@ -110,6 +110,9 @@ pub const LOSE_CHANGES_DETAIL: &str = "Your changes will be lost if you don't sa
 /// 열린 파일이 디스크에서 바뀌었음을 알리는 띠의 글자.
 pub const DISK_CHANGED_BAR: &str = "This file changed on disk.";
 
+/// 열린 파일이 디스크에서 사라졌음을 알리는 띠의 글자(브랜치 전환·밖의 삭제). `Keep mine`으로 저장하면 파일을 다시 만든다.
+pub const DISK_DELETED_BAR: &str = "This file was deleted on disk.";
+
 /// 디스크에서 바뀐 파일을 저장하려 할 때 덮어써도 되는지 묻는 문장.
 pub fn overwrite_prompt(name: &str) -> String {
     format!("{name} changed on disk since you opened it. Overwrite?")

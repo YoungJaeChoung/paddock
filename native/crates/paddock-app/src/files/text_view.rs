@@ -15,7 +15,6 @@ use paddock_core::word_occurrence::OccurrenceTrail;
 use serde_json::json;
 
 use crate::chrome::zpx;
-use crate::settings::Settings;
 use crate::window_view::WorkWindow;
 
 /// 구문 강조 언어가 없는 파일의 언어 이름(강조 없는 일반 글자).
@@ -140,18 +139,18 @@ pub fn highlight_theme(
 }
 
 /// 읽은 텍스트로 편집기를 만든다. 확장자에 맞는 문법이 있고 파일이 `HIGHLIGHT_LIMIT` 이하이면 강조하고, 줄 번호와 코드 접기 단추(문법이 있는 언어만)를 보인다.
-/// 긴 줄은 설정(`editor.wordWrap`, 기본 켬)에 따라 창 폭에서 줄 바꿈하거나, 끄면 줄 바꿈 없이 가로로 스크롤한다.
+/// `word_wrap`이 참이면 긴 줄을 창 폭에서 줄 바꿈하고, 거짓이면 줄 바꿈 없이 가로로 스크롤한다(창이 쥔 `editor_settings.word_wrap`을 넘긴다).
 /// `editable`이 참이면 글자를 고칠 수 있고, 고치면 창에 그 파일이 저장되지 않은 상태가 됐다고 알린다. 찾기·바꾸기 패널은 항상 쓸 수 있다.
 pub fn build_text(
     file: TextFile,
     path: &str,
+    word_wrap: bool,
     window: &mut Window,
     cx: &mut Context<WorkWindow>,
 ) -> TextBody {
     let TextFile { text, size, encoded, editable } = file;
     let language = highlight_language_of(&extension_of(path), size).unwrap_or(PLAIN_LANGUAGE);
     let n_lines = text.lines().count().max(1);
-    let word_wrap = Settings::load().values().word_wrap();
     let editor = cx.new(|cx| {
         EditorState::new(window, cx)
             .language(language)

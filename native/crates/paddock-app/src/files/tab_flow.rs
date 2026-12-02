@@ -138,6 +138,7 @@ impl WorkWindow {
         let paths: Vec<String> = self.pending_lines.keys().cloned().collect();
         for path in paths {
             let line = self.pending_lines.get(&path).copied().unwrap_or(1);
+            let word_wrap = self.editor_settings.word_wrap;
             let done = match self.file_views.get_mut(&path) {
                 Some(FileContent::Text(body)) => scroll_to_line(body, line, window, cx),
                 Some(FileContent::Markdown(body)) => {
@@ -146,7 +147,7 @@ impl WorkWindow {
                         body.view = View::Source;
                         self.markdown_views.set(&path, View::Source);
                     }
-                    body.ensure_source(window, cx);
+                    body.ensure_source(word_wrap, window, cx);
                     body.source.as_ref().is_some_and(|source| scroll_to_line(source, line, window, cx))
                 }
                 Some(FileContent::Loading) => false,
@@ -302,6 +303,7 @@ impl WorkWindow {
             let root = self.work_folder_of_file(&path);
             let graveyard = self.graveyard.clone();
             let view = self.markdown_views.get(&path);
+            let word_wrap = self.editor_settings.word_wrap;
             let replaced = match (self.file_views.get_mut(&path), loaded) {
                 (Some(FileContent::Text(body)), Loaded::Text { text, size, encoded }) if kind != FileKind::Markdown => {
                     body.replace(text_file(text, size, encoded, kind, forced), window, cx);
@@ -333,13 +335,18 @@ impl WorkWindow {
                             &path,
                             DocumentImages::new(graveyard, root),
                             view,
+                            word_wrap,
                             window,
                             cx,
                         ))
                     }
-                    Loaded::Text { text, size, encoded } => {
-                        FileContent::Text(build_text(text_file(text, size, encoded, kind, forced), &path, window, cx))
-                    }
+                    Loaded::Text { text, size, encoded } => FileContent::Text(build_text(
+                        text_file(text, size, encoded, kind, forced),
+                        &path,
+                        word_wrap,
+                        window,
+                        cx,
+                    )),
                     Loaded::Image { pixels, original, size } => match render_image(pixels) {
                         Some(image) => FileContent::Image(
                             cx.new(|_| ImageView::new(path.clone(), image, original, size, graveyard)),
@@ -417,7 +424,9 @@ impl WorkWindow {
                             open.into_iter()
                                 .filter(|(path, _)| {
                                     let now = file_stamp(path);
-                                    now.is_some() && known.get(path).is_some_and(|before| *before != now)
+                                    // 사라진 파일(가지 전환·밖의 삭제)도 알린다. 열 때 디스크에 없던 파일(기준 시각 없음)은 아니다.
+                                    let vanished = now.is_none() && known.get(path).is_some_and(Option::is_some);
+                                    vanished || (now.is_some() && known.get(path).is_some_and(|before| *before != now))
                                 })
                                 .collect()
                         })
@@ -457,6 +466,8 @@ impl WorkWindow {
                 // 고친 내용을 읽은 내용으로 덮지 않는다: 띠가 `Reload`·`Keep mine`을 묻는다.
                 self.disk_changed.insert(path);
                 cx.notify();
+            } else if file_stamp(&path).is_none() {
+                // 저장하지 않은 내용이 없는 파일이 사라졌다: 탭의 내용은 그대로 두고 띠도 세우지 않는다.
             } else if visible {
                 let ignore_nul = self.forced_text.contains(&path);
                 self.start_file_load(path, kind, ignore_nul, window, cx);
@@ -608,10 +619,11 @@ impl WorkWindow {
             && self.selected_file_kind() == Some(FileKind::Markdown)
         {
             self.markdown_views.set(&path, view);
+            let word_wrap = self.editor_settings.word_wrap;
             if let Some(FileContent::Markdown(body)) = self.file_views.get_mut(&key) {
                 body.view = view;
                 if view != View::Preview {
-                    body.ensure_source(window, cx);
+                    body.ensure_source(word_wrap, window, cx);
                 }
             }
             self.activate_file(window, cx);

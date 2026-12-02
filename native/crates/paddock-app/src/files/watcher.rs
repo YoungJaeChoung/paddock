@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use paddock_core::file_tree::is_save_temp_name;
 
 /// 경로가 WSL 배포판의 파일 공유(`\\wsl.localhost\…`·`\\wsl$\…`)인지. 슬래시 철자와 대소문자 차이는 같은 공유다.
 ///
@@ -69,19 +70,24 @@ pub fn is_git_noise(
     path: &Path,
     hidden: &HashSet<String>,
 ) -> bool {
-    bases.iter().filter_map(|base| path.strip_prefix(base).ok()).any(|relative| {
-        let names: Vec<String> = relative
-            .components()
-            .filter_map(|part| match part {
-                Component::Normal(name) => Some(name.to_string_lossy().to_string()),
-                _ => None,
-            })
-            .collect();
-        match names.iter().position(|name| name == ".git") {
-            Some(at) => names.get(at + 1).is_none_or(|next| next != "index" && next != "HEAD") || names.len() > at + 2,
-            None => names.iter().any(|name| hidden.contains(name)),
-        }
-    })
+    // 저장이 잠깐 만드는 임시 파일의 사건은 git 표시를 바꾸지 않는다(바뀐 파일 자신의 사건은 따로 온다).
+    let is_save_temp = path.file_name().is_some_and(|name| is_save_temp_name(&name.to_string_lossy()));
+    is_save_temp
+        || bases.iter().filter_map(|base| path.strip_prefix(base).ok()).any(|relative| {
+            let names: Vec<String> = relative
+                .components()
+                .filter_map(|part| match part {
+                    Component::Normal(name) => Some(name.to_string_lossy().to_string()),
+                    _ => None,
+                })
+                .collect();
+            match names.iter().position(|name| name == ".git") {
+                Some(at) => {
+                    names.get(at + 1).is_none_or(|next| next != "index" && next != "HEAD") || names.len() > at + 2
+                }
+                None => names.iter().any(|name| hidden.contains(name)),
+            }
+        })
 }
 
 /// `path`가 `bases` 중 어느 폴더 아래에서 숨긴 이름을 지나는지.
@@ -90,11 +96,13 @@ fn is_hidden_path(
     path: &Path,
     hidden: &HashSet<String>,
 ) -> bool {
-    bases.iter().filter_map(|base| path.strip_prefix(base).ok()).any(|relative| {
-        relative
-            .components()
-            .any(|part| matches!(part, Component::Normal(name) if hidden.contains(name.to_string_lossy().as_ref())))
-    })
+    let is_save_temp = path.file_name().is_some_and(|name| is_save_temp_name(&name.to_string_lossy()));
+    is_save_temp
+        || bases.iter().filter_map(|base| path.strip_prefix(base).ok()).any(|relative| {
+            relative
+                .components()
+                .any(|part| matches!(part, Component::Normal(name) if hidden.contains(name.to_string_lossy().as_ref())))
+        })
 }
 
 #[cfg(test)]
@@ -112,6 +120,8 @@ mod tests {
         assert!(is_git_noise(&bases, Path::new("/r/.git/logs/HEAD"), &hidden));
         assert!(is_git_noise(&bases, Path::new("/r/node_modules/x/y.js"), &hidden));
         assert!(!is_git_noise(&bases, Path::new("/r/src/a.rs"), &hidden));
+        assert!(is_git_noise(&bases, Path::new("/r/src/.a.rs.paddock-save-1-0"), &hidden));
+        assert!(is_hidden_path(&bases, Path::new("/r/src/.a.rs.paddock-save-1-0"), &hidden));
     }
 
     #[test]

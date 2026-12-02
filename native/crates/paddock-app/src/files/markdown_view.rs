@@ -244,6 +244,7 @@ impl MarkdownBody {
     /// 원문 보기가 없으면 만든다. 원문을 보여 주는 방식(`File`·`Both`)으로 바꾸기 직전에 부른다.
     pub fn ensure_source(
         &mut self,
+        word_wrap: bool,
         window: &mut Window,
         cx: &mut Context<WorkWindow>,
     ) {
@@ -251,7 +252,7 @@ impl MarkdownBody {
             && let Some(text) = self.pending_text.take()
         {
             let file = TextFile { text, size: self.file_size, encoded: self.encoded, editable: self.editable };
-            self.source = Some(build_text(file, &self.path, window, cx));
+            self.source = Some(build_text(file, &self.path, word_wrap, window, cx));
         }
     }
 
@@ -325,6 +326,7 @@ pub fn build_markdown(
     path: &str,
     images: Arc<DocumentImages>,
     view: View,
+    word_wrap: bool,
     window: &mut Window,
     cx: &mut Context<WorkWindow>,
 ) -> MarkdownBody {
@@ -337,7 +339,7 @@ pub fn build_markdown(
     let (source, pending_text) = match view {
         View::Preview => (None, Some(text)),
         View::Source | View::Both => {
-            (Some(build_text(TextFile { text, size, encoded, editable }, path, window, cx)), None)
+            (Some(build_text(TextFile { text, size, encoded, editable }, path, word_wrap, window, cx)), None)
         }
     };
     let base_dir = parent_of(path);
