@@ -486,6 +486,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         self.tab_bar_focused = false;
+        self.flush_auto_save(cx);
         self.activate_tab(TabRef::File(index));
         self.focus_selected(window, cx);
         self.persist();

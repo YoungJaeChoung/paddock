@@ -6,7 +6,7 @@ use gpui_kit::{
     Styled, div, uniform_list,
 };
 use paddock_core::file_tree::ListFocusEvent;
-use paddock_core::theme::{drop_target, file_row, files_header as size, text};
+use paddock_core::theme::{drop_target, file_row, files_header as size, folder_row, text};
 use paddock_core::work_model::folder_name;
 
 use super::row::{MarkLook, file_row};
@@ -108,7 +108,11 @@ pub fn files_section(
                 .text_size(zpx(text::TINY))
                 .font_weight(FontWeight::BOLD)
                 .text_color(hsla(palette.fg_muted))
-                .child(div().flex_none().child(if expanded { "\u{25be}" } else { "\u{25b8}" }))
+                .child(icon(
+                    if expanded { Icon::ChevronDown } else { Icon::ChevronRight },
+                    folder_row::CHEVRON_SIZE,
+                    palette.fg_muted,
+                ))
                 .child(div().min_w_0().truncate().child(title))
                 .on_mouse_down(
                     MouseButton::Left,

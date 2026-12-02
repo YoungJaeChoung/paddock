@@ -12,6 +12,7 @@ use paddock_core::work_model::{DropPosition, drop_position};
 use super::menu_model::{MenuKind, count_label};
 use crate::agent_view::Status;
 use crate::chrome::{agent_status, unseen_dot, zpx};
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -134,7 +135,7 @@ pub fn terminal_row(
         .text_color(hsla(foreground))
         .text_size(zpx(text::UI))
         .hover(move |style| if selected { style } else { style.bg(hsla(colors().hover_bg)) })
-        .child(div().flex_none().font_family(crate::look::terminal_family()).text_size(zpx(text::TINY)).child(">_"))
+        .child(icon(Icon::Terminal, folder_row::TERMINAL_ICON_SIZE, foreground))
         .child(
             div()
                 .flex_1()

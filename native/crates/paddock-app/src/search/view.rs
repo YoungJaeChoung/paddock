@@ -12,6 +12,7 @@ use paddock_core::work_model::folder_name;
 
 use crate::chrome::zpx;
 use crate::files::row::file_glyph;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -189,11 +190,11 @@ fn file_row(
         .text_size(zpx(text::UI))
         .text_color(hsla(palette.fg))
         .hover(|style| style.bg(hsla(colors().hover_bg)))
-        .child(div().flex_none().w(zpx(size::CHEVRON_WIDTH)).text_size(zpx(text::SMALL)).child(if collapsed {
-            "\u{25b8}"
-        } else {
-            "\u{25be}"
-        }))
+        .child(div().flex_none().w(zpx(size::CHEVRON_WIDTH)).child(icon(
+            if collapsed { Icon::ChevronRight } else { Icon::ChevronDown },
+            size::CHEVRON_WIDTH,
+            palette.fg,
+        )))
         .child(file_glyph(palette.file_row_fg))
         .child(div().flex_none().max_w_full().truncate().child(name.to_string()))
         .child(

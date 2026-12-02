@@ -417,12 +417,12 @@ pub mod folder_row {
     pub const ICON_BOX: f32 = 16.0;
     /// 그림 상자와 이름 사이.
     pub const GAP: f32 = 5.0;
-    /// 폴더 그림의 몸통 크기.
-    pub const FOLDER_WIDTH: f32 = 14.0;
-    pub const FOLDER_HEIGHT: f32 = 10.0;
-    pub const FOLDER_TAB_WIDTH: f32 = 6.0;
-    pub const FOLDER_TAB_HEIGHT: f32 = 3.0;
-    pub const FOLDER_RADIUS: f32 = 2.0;
+    /// 폴더·파일 그림(16×16 선 그림)을 그리는 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
+    /// 펼침 표지(셰브론)를 그리는 한 변. 상자(`ICON_BOX`) 안 가운데에 놓인다.
+    pub const CHEVRON_SIZE: f32 = 14.0;
+    /// 터미널 행 앞의 `>_` 표지를 그리는 한 변.
+    pub const TERMINAL_ICON_SIZE: f32 = 14.0;
     /// 호버 때 보이는 ＋·⋯ 단추.
     pub const ACTION_SIZE: f32 = 20.0;
     pub const ACTION_MARGIN_LEFT: f32 = 4.0;
@@ -460,10 +460,6 @@ pub mod file_row {
     /// 폴더 한 단계 안쪽의 들여쓰기는 상수가 아니라 설정 값이다(사이드바 들여쓰기, 기본 12).
     /// 파일 행의 파일 그림 앞 빈 칸(폴더 행의 펼침 표지 자리).
     pub const FILE_ICON_MARGIN_LEFT: f32 = 18.0;
-    /// 파일 그림(쪽 모양)의 크기.
-    pub const FILE_WIDTH: f32 = 10.0;
-    pub const FILE_HEIGHT: f32 = 13.0;
-    pub const FILE_RADIUS: f32 = 2.0;
     /// Git 변경 표시 글자 칸.
     pub const MARK_WIDTH: f32 = 14.0;
     pub const MARK_SIZE: f32 = 11.0;
@@ -906,6 +902,18 @@ pub mod detached_window {
     /// 끌어 놓을 때 놓은 지점에서 창 왼쪽 위까지의 거리(왼쪽·위로 이만큼).
     pub const DROP_OFFSET_X: f32 = 60.0;
     pub const DROP_OFFSET_Y: f32 = 16.0;
+}
+
+/// 본 창 위치·크기를 다음 시작에 되살릴 때의 한계. 저장한 위치에서 창 위쪽 띠(끌어서 옮기는 자리)가 화면에 이만큼 보여야 그 자리에 연다.
+pub mod window_restore {
+    pub const MIN_WIDTH: f32 = 400.0;
+    pub const MIN_HEIGHT: f32 = 300.0;
+    /// 창 위쪽 띠의 높이. 이 띠가 통째로 화면 안에 있어야 사용자가 창을 끌어 옮길 수 있다.
+    pub const TITLE_STRIP_HEIGHT: f32 = 40.0;
+    /// 띠가 한 화면과 겹쳐야 하는 가로 길이(창이 더 좁으면 창 폭).
+    pub const MIN_VISIBLE_WIDTH: f32 = 120.0;
+    /// 창을 옮기거나 키운 뒤 이만큼 조용해지면 위치를 저장한다(밀리초).
+    pub const SAVE_QUIET_MILLIS: u64 = 500;
 }
 
 /// 사이드바 터미널 행을 끌어 순서를 바꿀 때 놓을 자리를 알리는 선: 행 위 또는 아래의 가로 전체 선이다(한쪽 띠가 아니다).

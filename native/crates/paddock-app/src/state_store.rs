@@ -6,6 +6,7 @@ use std::io;
 use std::path::PathBuf;
 
 use paddock_core::session_state::SessionState;
+use paddock_core::window_placement::{self, WindowPlacement};
 use paddock_protocol::daemon_info::{ensure_private_dir, native_dir, write_private_file};
 
 fn state_path() -> PathBuf {
@@ -31,6 +32,22 @@ pub fn load_saved() -> SessionState {
 pub fn save(state: &SessionState) -> io::Result<()> {
     ensure_private_dir(&native_dir())?;
     write_private_file(&state_path(), state.serialize().as_bytes())
+}
+
+fn window_path() -> PathBuf {
+    native_dir().join("window.json")
+}
+
+/// 지난번에 저장한 본 창의 위치·크기·최대화 여부. 파일이 없거나 깨졌으면 None이라 창이 기본 자리·크기로 열린다.
+pub fn load_window() -> Option<WindowPlacement> {
+    std::fs::read_to_string(window_path()).ok().and_then(|text| window_placement::parse(&text))
+}
+
+/// 본 창의 위치·크기를 저장한다. `save`와 같이 임시 파일에 다 쓴 뒤 바꿔치운다. 터미널 상태(`state.json`)와 따로 둔다:
+/// 창 모양은 데몬이 바뀌어도 남아야 하고, 창을 끌 때마다 터미널 상태 전체를 다시 쓰지 않으려는 것이다.
+pub fn save_window(placement: &WindowPlacement) -> io::Result<()> {
+    ensure_private_dir(&native_dir())?;
+    write_private_file(&window_path(), window_placement::serialize(placement).as_bytes())
 }
 
 #[cfg(test)]
@@ -92,6 +109,25 @@ mod tests {
         save(&SessionState::default()).unwrap();
         assert_eq!(load(&live(&[1]), DAEMON), SessionState::default());
         assert!(!state_path().with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn test_window_placement_is_saved_apart_from_the_terminal_state_and_a_broken_file_reads_as_nothing() {
+        use paddock_core::window_placement::Rect;
+        let _home = TempHome::new();
+        assert_eq!(load_window(), None);
+        let placement =
+            WindowPlacement { bounds: Rect { left: -20.0, top: 30.0, width: 900.0, height: 600.0 }, maximized: true };
+        save_window(&placement).unwrap();
+        assert_eq!(load_window(), Some(placement));
+        // 터미널 상태를 저장해도 창 상태는 그대로다.
+        save(&SessionState::default()).unwrap();
+        assert_eq!(load_window(), Some(placement));
+        std::fs::write(window_path(), "{oops").unwrap();
+        assert_eq!(load_window(), None);
+        save_window(&placement).unwrap();
+        assert_eq!(load_window(), Some(placement));
+        assert!(!window_path().with_extension("json.tmp").exists());
     }
 
     #[cfg(unix)]
