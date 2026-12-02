@@ -28,7 +28,8 @@ pub struct UrlSpan {
 }
 
 /// 한 줄에서 웹 주소(`http://`·`https://`로 시작하는 글자)를 모두 찾는다. 공백과 따옴표로 글자를 끊고, 글자 안에서 주소가 시작하는 곳부터 주소로 본다.
-/// 끝의 문장부호(`.`·`,`·`;`·`:`·`!`·`?`)와 짝이 맞지 않는 닫는 괄호는 뗀다 — 주소 안에 여는 괄호가 있으면 닫는 괄호는 주소의 일부다.
+/// 주소는 ASCII 주소 글자(영숫자와 `-._~:/?#[]@!$&'()*+,;=%`)로만 이루어지므로, 처음으로 이를 벗어나는 글자(한글·굽은 따옴표 등)에서 끊는다.
+/// 그 뒤 끝의 문장부호(`.`·`,`·`;`·`:`·`!`·`?`·`*`)와 짝이 맞지 않는 닫는 괄호를 뗀다 — 주소 안에 여는 괄호가 있으면 닫는 괄호는 주소의 일부다.
 /// `://` 뒤에 영숫자가 없으면 주소가 아니다. 다른 방식(`ftp://`·`file://`)은 찾지 않는다.
 ///
 /// Examples
@@ -39,6 +40,8 @@ pub struct UrlSpan {
 /// | `(docs: https://x.dev/p?q=1)`            | `https://x.dev/p?q=1`                 |
 /// | `https://en.wikipedia.org/wiki/A_(b)`    | `https://en.wikipedia.org/wiki/A_(b)` |
 /// | `url=http://h:8080/x,`                   | `http://h:8080/x`                     |
+/// | `주소는 https://a.io/x입니다.`           | `https://a.io/x`                      |
+/// | `**https://a.io/b**`                     | `https://a.io/b`                      |
 /// | `https://` · `ftp://h/x`                 | (없음)                                |
 pub fn find_urls(line: &str) -> Vec<UrlSpan> {
     let chars: Vec<char> = line.chars().collect();
@@ -71,7 +74,8 @@ fn url_in(
     scheme_at.and_then(|(byte_at, scheme_len)| {
         let start = begin + word[..byte_at].chars().count();
         let host_at = start + scheme_len;
-        let mut stop = end;
+        // 주소 글자가 아닌 첫 글자에서 끊는다(`링크(https://x.dev/p)를`의 `를`, `“https://a.io/q”`의 `”`).
+        let mut stop = (host_at..end).find(|&at| !is_url_char(chars[at])).unwrap_or(end);
         loop {
             let last = chars[stop - 1];
             let opened = |open: char| chars[start..stop].iter().filter(|&&c| c == open).count();
@@ -80,7 +84,7 @@ fn url_in(
                 ']' => opened('[') < opened(']'),
                 '}' => opened('{') < opened('}'),
                 '>' => opened('<') < opened('>'),
-                '.' | ',' | ';' | ':' | '!' | '?' => true,
+                '.' | ',' | ';' | ':' | '!' | '?' | '*' => true,
                 _ => false,
             };
             if unmatched && stop > host_at {
@@ -89,9 +93,14 @@ fn url_in(
                 break;
             }
         }
-        let has_host = chars.get(host_at).is_some_and(|c| c.is_alphanumeric()) && stop > host_at;
+        let has_host = chars.get(host_at).is_some_and(char::is_ascii_alphanumeric) && stop > host_at;
         has_host.then(|| UrlSpan { start, len: stop - start, url: chars[start..stop].iter().collect() })
     })
+}
+
+/// 웹 주소에 쓰이는 ASCII 글자인지(RFC 3986의 예약·비예약 글자와 `%`).
+fn is_url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
 }
 
 /// 글자가 경로 표시(`.`·`..`·`~`)뿐인지. 뒤에 줄·칸 번호(`:12`)가 붙어도 같다.
@@ -427,6 +436,10 @@ mod tests {
             ("<https://x.dev/a>", "https://x.dev/a"),
             ("\"https://x.dev/q\" done", "https://x.dev/q"),
             ("HTTPS://X.DEV/Up", "HTTPS://X.DEV/Up"),
+            ("링크(https://x.dev/p)를 열어", "https://x.dev/p"),
+            ("주소는 https://a.io/x입니다.", "https://a.io/x"),
+            ("\u{201c}https://a.io/q\u{201d}", "https://a.io/q"),
+            ("**https://a.io/b**", "https://a.io/b"),
         ];
         for (line, expected) in table {
             assert_eq!(urls(line), [expected], "{line}");

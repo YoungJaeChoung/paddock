@@ -34,14 +34,16 @@ pub enum TerminalAction {
 
 /// 키 누름이 터미널 보기가 처리할 조작이면 그 조작을, 아니면 None을 돌려준다. None인 키는 지금까지처럼 셸·프로그램으로 간다.
 ///
-/// 스크롤백 이동 키(Shift+PageUp·PageDown·Home·End)는 대체 화면(`alt_screen`, vim·less 등)에서는 None이다 — 그 화면에는 스크롤백이 없고 프로그램이 키를 쓴다.
+/// 스크롤백 이동 키(Shift+PageUp·PageDown·Home·End)와 지우기 키는 대체 화면(`alt_screen`, vim·less 등)에서는 None이다 — 그 화면에는 스크롤백이 없고
+/// 화면은 프로그램이 그리므로, 키를 삼키지 않고 지금까지처럼 프로그램 쪽 길로 보낸다.
 ///
 /// Examples
 /// --------
 /// | 체계    | 키                 | 대체 화면 | 결과            |
 /// |---------|--------------------|-----------|-----------------|
 /// | Ctrl    | Ctrl+Shift+A       | -         | `SelectAll`     |
-/// | Ctrl    | Ctrl+Shift+K       | -         | `Clear`         |
+/// | Ctrl    | Ctrl+Shift+K       | 아니오    | `Clear`         |
+/// | 둘 다   | 지우기 키          | 예        | None(프로그램으로) |
 /// | Ctrl    | Ctrl+A · Ctrl+K    | -         | None(셸의 키)   |
 /// | Command | Cmd+A · Cmd+K      | -         | `SelectAll` · `Clear` |
 /// | Command | Ctrl+A             | -         | None(셸의 키)   |
@@ -66,7 +68,7 @@ pub fn terminal_action(
     if app_key {
         result = match input.key {
             "a" => Some(TerminalAction::SelectAll),
-            "k" => Some(TerminalAction::Clear),
+            "k" if !alt_screen => Some(TerminalAction::Clear),
             _ => None,
         };
     } else if shift_only && !alt_screen {
@@ -181,7 +183,10 @@ mod tests {
         let ctrl_shift = |name| KeyInput { control: true, shift: true, ..key(name) };
         let ctrl = |name| KeyInput { control: true, ..key(name) };
         assert_eq!(terminal_action(&ctrl_shift("a"), false, CTRL), Some(TerminalAction::SelectAll));
-        assert_eq!(terminal_action(&ctrl_shift("k"), true, CTRL), Some(TerminalAction::Clear));
+        assert_eq!(terminal_action(&ctrl_shift("k"), false, CTRL), Some(TerminalAction::Clear));
+        // 대체 화면에서 지우기 키는 삼키지 않고 프로그램으로 보낸다. 전체 선택은 대체 화면에서도 된다.
+        assert_eq!(terminal_action(&ctrl_shift("k"), true, CTRL), None);
+        assert_eq!(terminal_action(&ctrl_shift("a"), true, CTRL), Some(TerminalAction::SelectAll));
         // 평 Ctrl+A·Ctrl+K는 셸의 줄 처음·줄 끝까지 지우기다.
         assert_eq!(terminal_action(&ctrl("a"), false, CTRL), None);
         assert_eq!(terminal_action(&ctrl("k"), false, CTRL), None);
@@ -197,6 +202,7 @@ mod tests {
         let cmd = |name| KeyInput { command: true, ..key(name) };
         assert_eq!(terminal_action(&cmd("a"), false, MAC), Some(TerminalAction::SelectAll));
         assert_eq!(terminal_action(&cmd("k"), false, MAC), Some(TerminalAction::Clear));
+        assert_eq!(terminal_action(&cmd("k"), true, MAC), None);
         assert_eq!(terminal_action(&KeyInput { shift: true, ..cmd("a") }, false, MAC), None);
         assert_eq!(terminal_action(&KeyInput { control: true, ..key("a") }, false, MAC), None);
         assert_eq!(terminal_action(&KeyInput { control: true, shift: true, ..key("k") }, false, MAC), None);

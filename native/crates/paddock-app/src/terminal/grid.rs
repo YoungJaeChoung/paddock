@@ -248,6 +248,10 @@ impl Grid {
     /// 스크롤백과 화면을 비운다. 커서가 있는 줄(셸의 프롬프트)은 화면 맨 위로 올려 남긴다(기존 앱의 xterm.js `clear`와 같다).
     /// 셸에는 아무것도 보내지 않으므로 프로그램이 도는 중에도 입력이 끼어들지 않는다. 선택과 고른 글자는 풀린다.
     /// 대체 화면(vim·less 등)은 프로그램이 그리는 화면이라 건드리지 않는다 — 대체 화면에는 스크롤백도 없다.
+    /// 저장된 커서(`ESC 7`)도 지운 줄 수만큼 위로 옮긴다(화면 위로 벗어나면 0행). 스크롤 영역(`ESC [ r`)은 그대로 둔다.
+    ///
+    /// 한계: 지우기는 앱이 쥔 격자에서만 일어나고 데몬에는 알리지 않는다. 데몬이 가진 화면은 그대로라,
+    /// 이 터미널에 다시 붙으면(다른 창으로 옮기기·앱 재시작) 지운 내용이 재생으로 되살아난다.
     pub fn clear(&self) {
         {
             let mut term = self.term.lock();
@@ -261,6 +265,8 @@ impl Grid {
                 if cursor_line > 0 {
                     grid.scroll_up(&(Line(0)..Line(n_lines as i32)), cursor_line);
                     grid.cursor.point.line = Line(0);
+                    let saved = grid.saved_cursor.point.line.0;
+                    grid.saved_cursor.point.line = Line((saved - cursor_line as i32).max(0));
                 }
                 grid.reset_region(Line(1)..);
                 grid.clear_history();
@@ -696,6 +702,20 @@ mod tests {
         // 셸이 이어 쓰는 글자는 남긴 프롬프트 줄 뒤에 붙는다.
         feed(&grid, "\r\nout");
         assert_eq!(grid.visible_text()[..2], ["$ ls".to_string(), "out".to_string()]);
+    }
+
+    #[test]
+    fn test_clear_moves_the_saved_cursor_up_by_the_cleared_lines() {
+        let grid = Grid::new(10, 5, |_| {}, |_, _| {});
+        // 3행에 커서를 저장(ESC 7)하고 4행에서 지운다: 저장된 커서는 4줄 올라가 화면 밖이므로 0행이 된다.
+        feed(&grid, "a\r\nb\r\nc\r\nd\x1b7\r\n$ ");
+        grid.clear();
+        assert_eq!(grid.term.lock().grid().saved_cursor.point.line, Line(0));
+        let grid = Grid::new(10, 5, |_| {}, |_, _| {});
+        feed(&grid, "\x1b[5;1Hx\x1b7\x1b[2;1H$ ");
+        grid.clear();
+        // 저장된 커서(4행)는 지운 1줄만큼 올라가 3행이 된다.
+        assert_eq!(grid.term.lock().grid().saved_cursor.point.line, Line(3));
     }
 
     #[test]
