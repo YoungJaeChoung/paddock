@@ -50,6 +50,7 @@ pub mod shared_environment;
 pub mod shell_catalog;
 pub mod tab_drop;
 pub mod tab_focus;
+pub mod terminal_action;
 pub mod terminal_find;
 pub mod terminal_history;
 pub mod terminal_link;

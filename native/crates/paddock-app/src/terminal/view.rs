@@ -27,6 +27,7 @@ use paddock_core::mouse_report::{
     MouseModes, MouseReport, ReportAction, ReportButton, alternate_scroll_bytes, forces_selection, mouse_report_bytes,
 };
 use paddock_core::paste_paths::{ImageKind, PastePlace, paste_path_text};
+use paddock_core::terminal_action::{SelectionUnit, selection_unit};
 use paddock_core::theme::terminal as terminal_size;
 
 use crate::chrome::zpx;
@@ -299,6 +300,7 @@ impl TerminalView {
     }
 
     /// 마우스 단추를 눌렀다. 마우스 보고 모드인 프로그램이면 누름을 알리고, 아니면 왼쪽 단추일 때 글자 선택을 시작한다.
+    /// 선택 단위는 연달아 누른 횟수가 정한다: 한 번은 글자, 두 번은 단어, 세 번은 줄이다(끌면 그 단위로 늘어난다).
     fn press_mouse(
         &mut self,
         button: MouseButton,
@@ -321,7 +323,12 @@ impl TerminalView {
             self.reported_button = reported;
         } else if button == MouseButton::Left {
             let (point, side) = self.cell_at(event.position.x, event.position.y);
-            let selection = Selection::new(SelectionType::Simple, point, side);
+            let kind = match selection_unit(event.click_count) {
+                SelectionUnit::Character => SelectionType::Simple,
+                SelectionUnit::Word => SelectionType::Semantic,
+                SelectionUnit::Line => SelectionType::Lines,
+            };
+            let selection = Selection::new(kind, point, side);
             self.grid.select(selection.clone());
             self.dragging = Some(selection);
         }

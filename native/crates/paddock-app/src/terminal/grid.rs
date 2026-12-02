@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::Selection;
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
@@ -219,7 +219,7 @@ impl Grid {
         let text = {
             let mut term = self.term.lock();
             term.selection.get_or_insert(kept);
-            term.selection_to_string().filter(|text| !text.is_empty())
+            selection_text(&term).filter(|text| !text.is_empty())
         };
         *self.picked.lock().unwrap() = text.clone();
         text
@@ -228,7 +228,7 @@ impl Grid {
     /// 화면에 강조된 선택(끌어 고른 범위·찾기 일치)의 글자. 강조가 없으면 None이다.
     /// Windows·Linux의 Ctrl+C는 이것이 있을 때만 복사다 — 보이지 않는 글자 때문에 셸의 ^C가 막히면 안 된다.
     pub fn shown_text(&self) -> Option<String> {
-        self.term.lock().selection_to_string()
+        selection_text(&self.term.lock())
     }
 
     /// macOS Cmd+C가 복사할 글자. 화면에 강조된 선택이 있으면 그 글자이고,
@@ -355,6 +355,16 @@ impl Grid {
     pub fn history_text(&self) -> Vec<String> {
         let term = self.term.lock();
         (1..=term.history_size()).rev().map(|back| line_text(&term, Line(-(back as i32)))).collect()
+    }
+}
+
+/// 격자에 놓인 선택의 글자. 선택이 없으면 None이다.
+/// 줄 단위 선택(세 번 누름)은 격자가 끝에 줄바꿈을 붙이지만 떼어 낸다 — 붙여 넣는 순간 셸이 그 줄을 실행하면 안 된다(xterm.js와 같다).
+fn selection_text<T>(term: &Term<T>) -> Option<String> {
+    let text = term.selection_to_string();
+    match term.selection.as_ref().map(|selection| selection.ty) {
+        Some(SelectionType::Lines) => text.map(|text| text.strip_suffix('\n').map(str::to_string).unwrap_or(text)),
+        _ => text,
     }
 }
 
@@ -587,6 +597,30 @@ mod tests {
         let answered = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
         assert!(answered.contains("\x1b]4;1;rgb:1212/3434/5656\x07"), "{answered:?}");
         assert!(answered.contains("\x1b]11;rgb:abab/cdcd/efef\x07"), "{answered:?}");
+    }
+
+    #[test]
+    fn test_word_and_line_selections_pick_the_whole_word_and_the_whole_wrapped_line() {
+        let grid = Grid::new(10, 4, |_| {}, |_, _| {});
+        // 10칸에 넘치는 첫 줄은 자동 줄바꿈으로 둘째 줄에 이어진다.
+        feed(&grid, "ls src/a.js(x)\r\nnext");
+        let at = |line, column| GridPoint::new(Line(line), Column(column));
+        // 두 번 누름: 누른 자리의 단어. 경로의 `/`·`.`은 단어에 들고 괄호·공백에서 끊긴다.
+        // 보기처럼 누를 때 격자에 선택을 놓고(`select`) 뗄 때 고른다(`pick`).
+        let pick = |selection: Selection| {
+            grid.select(selection.clone());
+            grid.pick(selection)
+        };
+        let word = Selection::new(SelectionType::Semantic, at(0, 5), Side::Left);
+        assert_eq!(pick(word).as_deref(), Some("src/a.js"));
+        // 세 번 누름: 자동 줄바꿈으로 이어진 줄 전체.
+        let line = Selection::new(SelectionType::Lines, at(1, 1), Side::Left);
+        // 끝의 줄바꿈은 떼어 붙여 넣어도 바로 실행되지 않는다.
+        assert_eq!(pick(line).as_deref(), Some("ls src/a.js(x)"));
+        // 단어 선택을 끌면 끝도 단어 단위로 늘어난다.
+        let mut dragged = Selection::new(SelectionType::Semantic, at(0, 0), Side::Left);
+        dragged.update(at(0, 4), Side::Left);
+        assert_eq!(pick(dragged).as_deref(), Some("ls src/a.js"));
     }
 
     #[test]

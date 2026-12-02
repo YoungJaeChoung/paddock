@@ -1,0 +1,45 @@
+//! 터미널 보기 안에서만 받는 조작의 규칙: 연달아 누른 횟수에 따른 선택 단위.
+//!
+//! 창 도구와 터미널 에뮬레이터의 타입을 모르는 순수 규칙이라 창 없이 시험한다.
+
+/// 같은 자리를 연달아 누른 횟수가 정하는 글자 선택 단위.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionUnit {
+    /// 한 번 누름: 끄는 만큼 글자 단위로 고른다.
+    Character,
+    /// 두 번 누름: 누른 자리의 단어를 고르고, 끌면 단어 단위로 늘린다.
+    Word,
+    /// 세 번 이상 누름: 누른 줄 전체(자동 줄바꿈으로 이어진 줄 포함)를 고르고, 끌면 줄 단위로 늘린다.
+    Line,
+}
+
+/// 연달아 누른 횟수(`click_count`)의 선택 단위. 세 번을 넘으면 줄 단위 그대로다(alacritty·xterm.js와 같다).
+///
+/// Examples
+/// --------
+/// | click_count | 결과        |
+/// |-------------|-------------|
+/// | 0·1         | `Character` |
+/// | 2           | `Word`      |
+/// | 3·4         | `Line`      |
+pub fn selection_unit(click_count: usize) -> SelectionUnit {
+    match click_count {
+        0 | 1 => SelectionUnit::Character,
+        2 => SelectionUnit::Word,
+        _ => SelectionUnit::Line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_double_click_selects_a_word_and_triple_click_a_line() {
+        assert_eq!(selection_unit(0), SelectionUnit::Character);
+        assert_eq!(selection_unit(1), SelectionUnit::Character);
+        assert_eq!(selection_unit(2), SelectionUnit::Word);
+        assert_eq!(selection_unit(3), SelectionUnit::Line);
+        assert_eq!(selection_unit(4), SelectionUnit::Line, "a fourth click keeps the line");
+    }
+}
