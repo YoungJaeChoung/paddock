@@ -60,6 +60,7 @@ pub fn tab_key(
 ) -> String {
     match kind {
         FileKind::Diff { staged } => format!("{}\u{1f}{path}", if staged { "diff-staged" } else { "diff" }),
+        FileKind::Commit => format!("commit\u{1f}{path}"),
         _ => path.to_string(),
     }
 }

@@ -212,7 +212,7 @@ impl WorkWindow {
         started
     }
 
-    /// 탭 종류에 맞는 읽기를 시작한다: 변경 비교 탭은 git에게, 나머지는 파일을 읽는 작업 스레드에게 시킨다.
+    /// 탭 종류에 맞는 읽기를 시작한다: 변경 비교 탭·커밋 탭은 git에게, 나머지는 파일을 읽는 작업 스레드에게 시킨다.
     pub(crate) fn load_tab(
         &mut self,
         path: String,
@@ -223,6 +223,7 @@ impl WorkWindow {
     ) {
         match kind {
             FileKind::Diff { staged } => self.start_diff_load(path, staged),
+            FileKind::Commit => self.start_commit_load(path),
             _ => self.start_file_load(path, kind, ignore_nul, window, cx),
         }
     }
@@ -392,7 +393,7 @@ impl WorkWindow {
             let open: Vec<(String, FileKind)> = self
                 .workspace
                 .file_tabs()
-                .filter(|tab| !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Media | FileKind::Binary))
+                .filter(|tab| !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit | FileKind::Media | FileKind::Binary))
                 // 저장 중인 파일(자기 쓰기를 변경으로 오인하지 않게)과 이미 띠로 알린 파일은 다시 확인하지 않는다.
                 .filter(|tab| !self.saving.contains(&tab.path) && !self.disk_changed.contains(&tab.path))
                 .filter(|tab| matches!(self.file_views.get(&tab.key()), Some(content) if !matches!(content, FileContent::Loading)))

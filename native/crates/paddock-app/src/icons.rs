@@ -18,11 +18,27 @@ pub enum Icon {
     FolderPlus,
     Refresh,
     Search,
+    Fetch,
+    Pull,
+    Push,
+    Stash,
+    StashPop,
 }
 
 impl Icon {
     /// 모든 아이콘. 자산 목록과 시험이 쓴다.
-    pub const ALL: [Self; 5] = [Self::Settings, Self::FilePlus, Self::FolderPlus, Self::Refresh, Self::Search];
+    pub const ALL: [Self; 10] = [
+        Self::Settings,
+        Self::FilePlus,
+        Self::FolderPlus,
+        Self::Refresh,
+        Self::Search,
+        Self::Fetch,
+        Self::Pull,
+        Self::Push,
+        Self::Stash,
+        Self::StashPop,
+    ];
 
     /// 자산 경로.
     pub fn path(self) -> &'static str {
@@ -32,6 +48,11 @@ impl Icon {
             Self::FolderPlus => "paddock-icons/folder-plus.svg",
             Self::Refresh => "paddock-icons/refresh.svg",
             Self::Search => "paddock-icons/search.svg",
+            Self::Fetch => "paddock-icons/fetch.svg",
+            Self::Pull => "paddock-icons/pull.svg",
+            Self::Push => "paddock-icons/push.svg",
+            Self::Stash => "paddock-icons/stash.svg",
+            Self::StashPop => "paddock-icons/stash-pop.svg",
         }
     }
 
@@ -43,6 +64,11 @@ impl Icon {
             Self::FolderPlus => include_bytes!("../assets/icons/folder-plus.svg"),
             Self::Refresh => include_bytes!("../assets/icons/refresh.svg"),
             Self::Search => include_bytes!("../assets/icons/search.svg"),
+            Self::Fetch => include_bytes!("../assets/icons/fetch.svg"),
+            Self::Pull => include_bytes!("../assets/icons/pull.svg"),
+            Self::Push => include_bytes!("../assets/icons/push.svg"),
+            Self::Stash => include_bytes!("../assets/icons/stash.svg"),
+            Self::StashPop => include_bytes!("../assets/icons/stash-pop.svg"),
         }
     }
 }

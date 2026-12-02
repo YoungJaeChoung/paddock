@@ -16,6 +16,9 @@ use crate::app_log;
 /// 한도를 넘기면 프로세스를 끝낸다. WSL이면 끝나는 것은 Windows 쪽 `wsl.exe`이고 배포판 안의 git은 스스로 끝나기를 기다린다(감수).
 pub const TIME_LIMIT: Duration = Duration::from_secs(20);
 
+/// fetch·pull·push처럼 원격과 주고받는 일의 최대 시간. 느린 네트워크를 기다리되, 응답 없는 원격이 작업 스레드를 영영 붙잡지 않게 끊는다.
+pub const NETWORK_TIME_LIMIT: Duration = Duration::from_secs(120);
+
 static N_LOCAL_RUNS: AtomicUsize = AtomicUsize::new(0);
 static N_WSL_RUNS: AtomicUsize = AtomicUsize::new(0);
 

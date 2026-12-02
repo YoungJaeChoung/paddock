@@ -71,6 +71,8 @@ pub enum Overlay {
     GoToLine {
         n_lines: usize,
     },
+    /// 새 가지 이름을 받아 지금 커밋에서 가지를 만들고 전환한다.
+    NewBranch,
     /// WSL 터미널에도 Claude 사용량을 보이도록 `~/.bashrc`에 줄을 넣어도 되는지 묻는다(Windows + WSL, 설정이 `ask`일 때 시작 때 한 번).
     WslLauncher,
 }
@@ -97,6 +99,7 @@ impl Overlay {
             Overlay::QuickOpen => "quick-open",
             Overlay::ReplaceAll { .. } => "replace-all",
             Overlay::WslLauncher => "wsl-launcher",
+            Overlay::NewBranch => "new-branch",
         }
     }
 }
@@ -128,6 +131,7 @@ impl WorkWindow {
         self.goto_input = None;
         self.note_input = None;
         self.quick_open = None;
+        self.scm.branch_input = None;
         self.quit_unsaved_resolved = false;
         // 덮어쓰기 묻기를 취소하면 그 저장에 딸린 탭 닫기·종료는 멈추고 기다리던 묻기도 접는다(띠는 남아 있다).
         if was_overwrite {
@@ -183,6 +187,7 @@ impl WorkWindow {
             Overlay::ReviewNote { .. } => self.commit_review_note(window, cx),
             Overlay::QuickOpen => self.quick_open_choose(window, cx),
             Overlay::ReplaceAll { .. } => self.replace_all(window, cx),
+            Overlay::NewBranch => self.scm_commit_new_branch(window, cx),
             // 사용자 파일을 고치는 선택이 Enter 한 번으로 되지 않게, 기본 선택은 "나중에"(그대로 두고 다음 시작에 다시 묻기)다.
             Overlay::WslLauncher => self.cancel_overlay(window, cx),
             Overlay::None => {}
@@ -356,6 +361,25 @@ impl WorkWindow {
                     &self.overlay_focus,
                     cx,
                 ));
+            }
+            Overlay::NewBranch => {
+                if let Some(input) = self.scm.branch_input.clone() {
+                    let check = self.new_branch_name_check(cx);
+                    let reason = match check {
+                        paddock_core::git_branch::BranchNameCheck::Invalid(reason) => Some(reason),
+                        _ => None,
+                    };
+                    let from = self.git.branch_label().map_or(String::new(), |label| format!(" from {label}"));
+                    root = root.child(name_dialog(
+                        format!("Create new branch{from}"),
+                        &input,
+                        reason,
+                        check == paddock_core::git_branch::BranchNameCheck::Valid,
+                        &self.overlay_focus,
+                        WorkWindow::scm_commit_new_branch,
+                        cx,
+                    ));
+                }
             }
             Overlay::WslLauncher => {
                 root = root.child(crate::usage::launcher_dialog::wsl_launcher_dialog(&self.overlay_focus, cx));

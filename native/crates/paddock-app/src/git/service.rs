@@ -11,7 +11,9 @@ use std::time::{Duration, SystemTime};
 
 use paddock_core::git_status::Change;
 
-use super::status::{RepoError, RepoStatus, read_diff, read_repo, write};
+use super::status::{
+    Refs, RepoError, RepoStatus, read_commit_diff, read_diff, read_refs, read_repo, write, write_network,
+};
 use crate::files::watcher::{FolderWatcher, is_git_noise, is_wsl_share};
 
 /// 파일 사건 감시를 걸지 못했을 때 저장소 루트를 주기로 살피는 간격(파일 목록의 주기 비교와 같다).
@@ -35,6 +37,36 @@ pub enum WriteKind {
     Unstage,
     Commit,
     Discard,
+    /// 가지 전환.
+    Checkout,
+    /// 새 가지를 만들고 전환.
+    CreateBranch,
+    Fetch,
+    /// 3분마다 저절로 하는 fetch. 실패해도 사용자에게 알리지 않고 기록만 한다.
+    AutoFetch,
+    Pull,
+    Push,
+    StashPush,
+    StashPop,
+}
+
+impl WriteKind {
+    /// 원격과 주고받는 일인지. 네트워크를 기다리므로 시간 한도가 길고, 자격 증명 실패를 따로 알아본다.
+    pub fn is_network(self) -> bool {
+        matches!(self, Self::Fetch | Self::AutoFetch | Self::Pull | Self::Push)
+    }
+
+    /// 진행 중일 때 보일 글자(`Pulling…`). 화면에 진행을 보이지 않는 일은 None이다.
+    pub fn progress_label(self) -> Option<&'static str> {
+        match self {
+            Self::Fetch => Some("Fetching\u{2026}"),
+            Self::Pull => Some("Pulling\u{2026}"),
+            Self::Push => Some("Pushing\u{2026}"),
+            Self::Checkout | Self::CreateBranch => Some("Switching\u{2026}"),
+            Self::StashPush | Self::StashPop => Some("Stashing\u{2026}"),
+            Self::Stage | Self::Unstage | Self::Commit | Self::Discard | Self::AutoFetch => None,
+        }
+    }
 }
 
 /// 창이 작업 스레드에 보내는 일.
@@ -54,6 +86,16 @@ pub enum Job {
         root: String,
         change: Change,
     },
+    /// 커밋 하나의 변경 전체를 읽는다. 결과는 `Event::Diff`로 `key`와 함께 온다.
+    CommitDiff {
+        key: String,
+        root: String,
+        hash: String,
+    },
+    /// 가지·원격·stash 수·최근 커밋을 읽는다.
+    Refs {
+        root: String,
+    },
     /// 저장소 루트의 변경 감시를 바꾼다. None이면 끈다. WSL 폴더는 파일 사건이 오지 않아 감시하지 않는다.
     Watch {
         root: Option<String>,
@@ -67,7 +109,8 @@ impl Job {
         match self {
             Job::Status { folder, .. } => FailedJob::Status { folder: folder.clone() },
             Job::Write { kind, .. } => FailedJob::Write { kind: *kind },
-            Job::Diff { key, .. } => FailedJob::Diff { key: key.clone() },
+            Job::Diff { key, .. } | Job::CommitDiff { key, .. } => FailedJob::Diff { key: key.clone() },
+            Job::Refs { root } => FailedJob::Refs { root: root.clone() },
             Job::Watch { .. } => FailedJob::Watch,
         }
     }
@@ -79,6 +122,7 @@ pub enum FailedJob {
     Status { folder: String },
     Write { kind: WriteKind },
     Diff { key: String },
+    Refs { root: String },
     Watch,
 }
 
@@ -95,6 +139,10 @@ pub enum Event {
     Diff {
         key: String,
         result: Result<String, String>,
+    },
+    Refs {
+        root: String,
+        result: Result<Refs, String>,
     },
     /// 감시 중인 저장소 안에서 표시에 영향을 주는 변경이 있었다.
     FsChanged,
@@ -192,14 +240,26 @@ fn handle(
             let _ = outbox.send(Event::Status { folder, result });
         }
         Job::Write { kind, root, args } => {
-            // 커밋은 훅·서명 입력을 기다릴 수 있어 시간 한도를 두지 않는다.
-            let limit = (kind != WriteKind::Commit).then_some(super::runner::TIME_LIMIT);
-            let result = write(&root, &args, limit);
+            // 커밋은 훅·서명 입력을 기다릴 수 있어 시간 한도를 두지 않는다. 원격 일은 네트워크를 기다리는 긴 한도를 쓴다.
+            let result = if kind.is_network() {
+                write_network(&root, &args)
+            } else {
+                let limit = (kind != WriteKind::Commit).then_some(super::runner::TIME_LIMIT);
+                write(&root, &args, limit)
+            };
             let _ = outbox.send(Event::Written { kind, result });
         }
         Job::Diff { key, root, change } => {
             let result = read_diff(&root, &change);
             let _ = outbox.send(Event::Diff { key, result });
+        }
+        Job::CommitDiff { key, root, hash } => {
+            let result = read_commit_diff(&root, &hash);
+            let _ = outbox.send(Event::Diff { key, result });
+        }
+        Job::Refs { root } => {
+            let result = read_refs(&root);
+            let _ = outbox.send(Event::Refs { root, result });
         }
         Job::Watch { root, hidden } => {
             let wake = outbox.clone();

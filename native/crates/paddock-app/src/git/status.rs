@@ -2,8 +2,11 @@
 //!
 //! 모두 작업 스레드에서 부르는 동기 함수다. 실행 위치와 경로 표기는 `git_paths`가, 인자는 `git_args`가 정한다.
 use paddock_core::git_args;
+use paddock_core::git_branch::parse_lines;
+use paddock_core::git_log::{Commit, parse_log};
 use paddock_core::git_paths::{GitTarget, target_of, to_windows_output};
 use paddock_core::git_status::{Change, Status, parse_porcelain_v2_z};
+use paddock_core::git_sync::{needs_credentials, network_error_line};
 use paddock_core::work_model::folder_key;
 
 use super::runner::{self, Output};
@@ -111,6 +114,74 @@ pub fn write(
             let line = output.first_error_line();
             Err(if line.is_empty() { "git failed".to_string() } else { line })
         }
+    }
+}
+
+/// 원격과 주고받는 git 명령(fetch·pull·push) 하나를 실행한다. 실패하면 사용자에게 보일 한 줄을 돌려준다.
+///
+/// 자격 증명을 물어야 하는 원격은 묻기 창 없이 실패하므로(`GIT_TERMINAL_PROMPT=0`, 표준 입력 닫힘) 그때는 같은 명령을
+/// 터미널에서 실행하라고 안내한다.
+pub fn write_network(
+    root: &str,
+    args: &[String],
+) -> Result<(), String> {
+    let target = target_of(root);
+    let verb = args.first().map_or("", String::as_str);
+    match runner::run(&target, root, args, Some(runner::NETWORK_TIME_LIMIT)) {
+        Err(error) => Err(error.to_string()),
+        Ok(output) if output.code == Some(0) => Ok(()),
+        Ok(output) if output.timed_out => Err(format!("git {verb} did not finish in time")),
+        Ok(output) if is_missing(&output) => Err(missing_text(&target)),
+        Ok(output) if needs_credentials(&output.stderr) => {
+            Err(format!("git {verb} needs your credentials. Run `git {}` in a terminal once.", args.join(" ")))
+        }
+        Ok(output) => Err(network_error_line(&output.stderr)),
+    }
+}
+
+/// 가지·원격·stash처럼 상태 줄 밖의 저장소 정보.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refs {
+    /// 로컬 가지(최근 커밋 순).
+    pub branches: Vec<String>,
+    pub remotes: Vec<String>,
+    pub n_stashes: usize,
+    /// 최근 커밋(새 것부터).
+    pub commits: Vec<Commit>,
+}
+
+/// 저장소의 가지·원격·stash 수·최근 커밋을 읽는다. 하나라도 실패하면 그 첫 줄을 돌려준다(아직 커밋이 없는 저장소의 이력은 빈 목록이다).
+pub fn read_refs(root: &str) -> Result<Refs, String> {
+    let target = target_of(root);
+    let text = |args: Vec<String>| -> Result<String, String> {
+        match runner::run(&target, root, &args, Some(runner::TIME_LIMIT)) {
+            Err(error) => Err(error.to_string()),
+            Ok(output) if output.code == Some(0) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+            Ok(output) => Err(output.first_error_line()),
+        }
+    };
+    let branches = parse_lines(&text(git_args::branches())?);
+    let remotes = parse_lines(&text(git_args::remotes())?);
+    let n_stashes = parse_lines(&text(git_args::stash_list())?).len();
+    // 커밋이 없는 새 저장소의 `git log`는 실패하므로 빈 이력으로 본다.
+    let commits =
+        text(git_args::log(paddock_core::git_log::LIMIT)).map(|log| parse_log(log.as_bytes())).unwrap_or_default();
+    Ok(Refs { branches, remotes, n_stashes, commits })
+}
+
+/// 커밋 하나의 변경 전체 글자. 너무 크면 안내 문장을 오류로 돌려준다.
+pub fn read_commit_diff(
+    root: &str,
+    hash: &str,
+) -> Result<String, String> {
+    let target = target_of(root);
+    match runner::run(&target, root, &git_args::show_commit(hash), Some(runner::TIME_LIMIT)) {
+        Err(error) => Err(error.to_string()),
+        Ok(output) if output.code == Some(0) && output.stdout.len() > DIFF_LIMIT => {
+            Err("This commit is too large to show here.".to_string())
+        }
+        Ok(output) if output.code == Some(0) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Ok(output) => Err(output.first_error_line()),
     }
 }
 

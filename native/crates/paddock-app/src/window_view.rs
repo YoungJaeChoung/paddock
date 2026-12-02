@@ -1958,6 +1958,8 @@ impl WorkWindow {
                 }
             }
             MenuAction::CloseFileTab(index) => self.close_file_tab(index, window, cx),
+            MenuAction::Checkout(name) => self.scm_checkout(&name, window, cx),
+            MenuAction::NewBranch => self.begin_new_branch(window, cx),
         }
         cx.notify();
     }
@@ -2722,6 +2724,7 @@ impl WorkWindow {
                     Some(MenuKind::Editor { .. }) => "editor",
                     Some(MenuKind::PickAgent(_)) => "pick-agent",
                     Some(MenuKind::FileTab(_)) => "file-tab",
+                    Some(MenuKind::Branches { .. }) => "branches",
                 },
                 rows: self.sidebar_rows(),
                 accounts: self.accounts_rows(),

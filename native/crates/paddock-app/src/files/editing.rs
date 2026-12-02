@@ -67,9 +67,11 @@ impl WorkWindow {
         }
     }
 
-    /// 지금 키를 받는 파일 탭의 경로(파일 탭이 활성일 때만). 변경 비교 탭은 파일 내용이 아니라 `git diff`라서 경로가 없다(같은 파일의 본문 탭과 헷갈리지 않게).
+    /// 지금 키를 받는 파일 탭의 경로(파일 탭이 활성일 때만). 변경 비교·커밋 탭은 파일 내용이 아니라 git 결과라서 경로가 없다(같은 파일의 본문 탭과 헷갈리지 않게).
     pub(crate) fn active_file_path(&self) -> Option<String> {
-        self.active_file_tab().filter(|tab| !matches!(tab.kind, FileKind::Diff { .. })).map(|tab| tab.path.clone())
+        self.active_file_tab()
+            .filter(|tab| !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit))
+            .map(|tab| tab.path.clone())
     }
 
     /// 분리 창의 파일 단축키가 연 묻기 창이 끝났다: 그 맥락을 거두고, 있었으면 그 분리 창을 앞으로 가져와 키 입력을 돌려준다.
@@ -223,7 +225,9 @@ impl WorkWindow {
             if self.unsaved.contains(path) {
                 // 저장하는 동안 더 고쳤다: 그 편집을 잃지 않게 닫기 묻기를 다시 띄운다.
                 let index = self.workspace.files().get(&group).and_then(|pane| {
-                    pane.tabs.iter().position(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. }))
+                    pane.tabs.iter().position(|tab| {
+                        tab.path == path && !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit)
+                    })
                 });
                 if let (Some(index), true) = (index, self.workspace.view_key().as_ref() == Some(&group)) {
                     self.open_overlay(Overlay::CloseFile(index), window, cx);
@@ -259,7 +263,9 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         let index = self.workspace.files().get(group).and_then(|pane| {
-            pane.tabs.iter().position(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. }))
+            pane.tabs
+                .iter()
+                .position(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit))
         });
         if let Some(index) = index {
             self.close_file_tab_in(group.clone(), index, window, cx);
@@ -277,7 +283,9 @@ impl WorkWindow {
         self.workspace
             .detached_files()
             .iter()
-            .find(|detached| detached.tab.path == path && !matches!(detached.tab.kind, FileKind::Diff { .. }))
+            .find(|detached| {
+                detached.tab.path == path && !matches!(detached.tab.kind, FileKind::Diff { .. } | FileKind::Commit)
+            })
             .map(|detached| detached.tab.key())
     }
 
@@ -286,7 +294,10 @@ impl WorkWindow {
         &self,
         path: &str,
     ) -> usize {
-        self.workspace.file_tabs().filter(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. })).count()
+        self.workspace
+            .file_tabs()
+            .filter(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit))
+            .count()
     }
 
     /// 파일 탭이 활성일 때만 앱이 가져가는 키(Ctrl+S 저장·Ctrl+G 줄로 가기)를 실행한다. 가져갔으면 true다.
@@ -393,7 +404,7 @@ impl WorkWindow {
                 .iter()
                 .filter(|(other, _)| other != key)
                 .flat_map(|(_, pane)| pane.tabs.iter())
-                .any(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. }))
+                .any(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit))
         };
         self.workspace.files().get(key).map_or(0, |pane| {
             pane.tabs.iter().filter(|tab| self.unsaved.contains(&tab.key()) && !open_elsewhere(&tab.path)).count()
@@ -586,7 +597,7 @@ impl WorkWindow {
     ) -> Option<FileKind> {
         self.workspace
             .file_tabs()
-            .find(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. }))
+            .find(|tab| tab.path == path && !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit))
             .map(|tab| tab.kind)
     }
 

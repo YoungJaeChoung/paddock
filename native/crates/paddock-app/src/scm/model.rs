@@ -1,15 +1,17 @@
 //! Source control 보기의 순수 규칙: 구획 이름, 화면에 그릴 행 목록, 경로 나누기, 배지 글자, 커밋 단추 상태, 되돌리기 확인 문구.
 use std::collections::HashSet;
 
+use paddock_core::git_log::Commit;
 use paddock_core::git_status::{Change, Section, Status};
 use paddock_core::theme::view_badge;
 
-/// 화면 구획. 추적하지 않는 파일은 `Changes`에 함께 보인다.
+/// 화면 구획. 추적하지 않는 파일은 `Changes`에 함께 보인다. `History`는 변경이 아니라 최근 커밋 목록이다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
     Merge,
     Staged,
     Changes,
+    History,
 }
 
 impl Group {
@@ -19,6 +21,7 @@ impl Group {
             Self::Merge => "Merge Changes",
             Self::Staged => "Staged Changes",
             Self::Changes => "Changes",
+            Self::History => "Commits",
         }
     }
 
@@ -28,6 +31,7 @@ impl Group {
             Self::Merge => "merge",
             Self::Staged => "staged",
             Self::Changes => "changes",
+            Self::History => "history",
         }
     }
 
@@ -39,18 +43,27 @@ impl Group {
             Self::Merge => section == Section::Merge,
             Self::Staged => section == Section::Staged,
             Self::Changes => matches!(section, Section::Changes | Section::Untracked),
+            Self::History => false,
         }
     }
 }
 
-/// 보이는 구획 순서.
+/// 보이는 변경 구획 순서. 이력(`History`)은 늘 이 구획들 뒤에 온다.
 pub const GROUPS: [Group; 3] = [Group::Merge, Group::Staged, Group::Changes];
 
 /// 목록의 한 줄.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
-    Header { group: Group, n_rows: usize },
-    Row { group: Group, change: Change },
+    Header {
+        group: Group,
+        n_rows: usize,
+    },
+    Row {
+        group: Group,
+        change: Change,
+    },
+    /// 이력 구획의 커밋 한 줄.
+    Commit(Commit),
 }
 
 /// 한 구획의 변경들(`Changes`는 추적 중인 변경 뒤에 추적하지 않는 파일).
@@ -63,10 +76,11 @@ pub fn rows_of(
     rows
 }
 
-/// 화면에 그릴 줄 목록: 변경이 있는 구획마다 머리 한 줄과(접히지 않았으면) 변경 행들.
+/// 화면에 그릴 줄 목록: 변경이 있는 구획마다 머리 한 줄과(접히지 않았으면) 변경 행들, 그 뒤에 커밋이 있으면 이력 머리와 커밋 줄들.
 pub fn items(
     status: &Status,
     collapsed: &HashSet<Group>,
+    commits: &[Commit],
 ) -> Vec<Item> {
     let mut items = Vec::new();
     for group in GROUPS {
@@ -76,6 +90,12 @@ pub fn items(
             if !collapsed.contains(&group) {
                 items.extend(rows.into_iter().map(|change| Item::Row { group, change: change.clone() }));
             }
+        }
+    }
+    if !commits.is_empty() {
+        items.push(Item::Header { group: Group::History, n_rows: commits.len() });
+        if !collapsed.contains(&Group::History) {
+            items.extend(commits.iter().cloned().map(Item::Commit));
         }
     }
     items
@@ -102,7 +122,7 @@ pub fn paths_to_stage(
         (Group::Merge, _) | (Group::Changes, true) => {
             Some(rows_of(status, group).into_iter().map(|change| change.path.clone()).collect())
         }
-        (Group::Changes, false) | (Group::Staged, _) => None,
+        (Group::Changes, false) | (Group::Staged, _) | (Group::History, _) => None,
     }
 }
 
@@ -136,6 +156,33 @@ pub fn badge_text(n_changes: usize) -> Option<String> {
         n if n > view_badge::MAX_COUNT => Some(format!("{}+", view_badge::MAX_COUNT)),
         n => Some(n.to_string()),
     }
+}
+
+/// 커밋 탭의 경로: 저장소 루트 아래 줄임 해시 이름(디스크에 그런 파일은 없다). 탭 이름이 해시로 보이고, 해시는 경로의 마지막 이름에서 되찾는다.
+///
+/// Examples
+/// --------
+/// | 루트       | 해시      | 결과              |
+/// |------------|-----------|-------------------|
+/// | `/p`       | `abc1234` | `/p/abc1234`      |
+pub fn commit_tab_path(
+    root: &str,
+    hash: &str,
+) -> String {
+    paddock_core::file_tree::child_path(root, hash)
+}
+
+/// 커밋 탭 경로에서 해시를 되찾는다(`commit_tab_path`의 반대).
+pub fn commit_hash_of(path: &str) -> String {
+    paddock_core::paths::file_name_of(path)
+}
+
+/// 이력 줄의 흐린 보조 글자: `작성자 · 3 hours ago`. `now`는 지금 시각(유닉스 초)이다.
+pub fn commit_meta(
+    commit: &Commit,
+    now: i64,
+) -> String {
+    format!("{} \u{b7} {}", commit.author, paddock_core::git_log::relative_time(now, commit.time))
 }
 
 /// 커밋 단추 자리의 상태.
@@ -213,12 +260,13 @@ mod tests {
         let status = status(&format!(
             "? new.txt;1 .M {HEX} src/a.rs;1 M. {HEX} s.rs;u UU N... 100644 100644 100644 100644 1 2 3 c.rs;"
         ));
-        let items = items(&status, &HashSet::new());
+        let items = items(&status, &HashSet::new(), &[]);
         let shape: Vec<String> = items
             .iter()
             .map(|item| match item {
                 Item::Header { group, n_rows } => format!("# {} {n_rows}", group.name()),
                 Item::Row { group, change } => format!("{} {}", group.name(), change.path),
+                Item::Commit(commit) => format!("commit {}", commit.hash),
             })
             .collect();
         assert_eq!(
@@ -240,8 +288,28 @@ mod tests {
     fn test_c_d53_a_collapsed_group_keeps_only_its_header_and_an_empty_group_has_none() {
         let status = status(&format!("1 .M {HEX} a.rs;"));
         let collapsed: HashSet<Group> = [Group::Changes].into_iter().collect();
-        assert_eq!(items(&status, &collapsed), [Item::Header { group: Group::Changes, n_rows: 1 }]);
-        assert!(items(&Status::default(), &HashSet::new()).is_empty());
+        assert_eq!(items(&status, &collapsed, &[]), [Item::Header { group: Group::Changes, n_rows: 1 }]);
+        assert!(items(&Status::default(), &HashSet::new(), &[]).is_empty());
+    }
+
+    #[test]
+    fn test_commits_follow_the_change_groups_and_collapse_to_their_header() {
+        let status = status(&format!("1 .M {HEX} a.rs;"));
+        let commit = |hash: &str| Commit { hash: hash.into(), subject: "s".into(), author: "a".into(), time: 0 };
+        let commits = [commit("abc1234"), commit("def5678")];
+        let open = items(&status, &HashSet::new(), &commits);
+        assert_eq!(open[2], Item::Header { group: Group::History, n_rows: 2 });
+        assert_eq!(&open[3..], [Item::Commit(commits[0].clone()), Item::Commit(commits[1].clone())]);
+        let collapsed: HashSet<Group> = [Group::History].into_iter().collect();
+        assert_eq!(
+            items(&status, &collapsed, &commits).last(),
+            Some(&Item::Header { group: Group::History, n_rows: 2 })
+        );
+        assert_eq!(
+            items(&Status::default(), &HashSet::new(), &commits).len(),
+            3,
+            "a clean tree still shows the history"
+        );
     }
 
     #[test]
@@ -256,6 +324,15 @@ mod tests {
         );
         let without = status(&format!("1 .M {HEX} a.rs;"));
         assert_eq!(paths_to_stage(&without, Group::Changes), None);
+    }
+
+    #[test]
+    fn test_a_commit_tab_path_gives_its_hash_back_and_the_meta_names_author_and_age() {
+        let path = commit_tab_path("/p", "abc1234");
+        assert_eq!(path, "/p/abc1234");
+        assert_eq!(commit_hash_of(&path), "abc1234");
+        let commit = Commit { hash: "abc1234".into(), subject: "s".into(), author: "Kim".into(), time: 1_000 };
+        assert_eq!(commit_meta(&commit, 1_000 + 2 * 3600), "Kim \u{b7} 2 hours ago");
     }
 
     #[test]

@@ -272,10 +272,14 @@ fn restore_usage_selection(parsed: &Value) -> UsageSelection {
 
 /// 파일 칸을 저장 값으로 만든다.
 ///
-/// 변경 비교 탭은 저장하지 않는다 — 다시 켰을 때의 변경은 그때의 git 상태가 정하므로 낡은 비교를 되살리지 않는다.
+/// 변경 비교 탭·커밋 탭은 저장하지 않는다 — 다시 켰을 때의 변경은 그때의 git 상태가 정하므로 낡은 비교를 되살리지 않는다.
 fn serialize_pane(pane: &FilePane) -> Value {
-    let kept: Vec<(usize, &FileTab)> =
-        pane.tabs.iter().enumerate().filter(|(_, tab)| !matches!(tab.kind, FileKind::Diff { .. })).collect();
+    let kept: Vec<(usize, &FileTab)> = pane
+        .tabs
+        .iter()
+        .enumerate()
+        .filter(|(_, tab)| !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit))
+        .collect();
     let tabs: Vec<Value> = kept.iter().map(|(_, tab)| json!({"path": tab.path})).collect();
     let selected = kept.iter().position(|(index, _)| *index >= pane.selected).unwrap_or(kept.len().saturating_sub(1));
     json!({"tabs": tabs, "selected": selected, "ratio": pane.ratio})

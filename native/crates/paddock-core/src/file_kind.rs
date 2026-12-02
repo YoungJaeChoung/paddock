@@ -46,6 +46,8 @@ pub enum FileKind {
     Diff {
         staged: bool,
     },
+    /// 커밋 하나의 변경 전체. 탭 경로는 저장소 루트 아래 커밋 줄임 해시 이름이고(디스크에 그런 파일은 없다) `git show` 결과를 보여 준다.
+    Commit,
 }
 
 impl FileKind {
@@ -61,6 +63,7 @@ impl FileKind {
             Self::Binary => "binary",
             Self::Diff { staged: false } => "diff",
             Self::Diff { staged: true } => "diff-staged",
+            Self::Commit => "commit",
         }
     }
 
