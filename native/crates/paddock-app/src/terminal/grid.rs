@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::Selection;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
@@ -70,6 +71,9 @@ pub struct Shared {
     /// 아직 처리하지 않은 완료 알림 수. 창이 꺼내 가며(0으로 되돌리며) 미확인 표시·소리를 정한다.
     pub finished_pending: AtomicU32,
     pub title: Mutex<String>,
+    /// 프로그램이 클립보드에 쓰라고 보낸 글자(OSC 52, `ESC ] 52 ; c ; base64`). 아직 클립보드에 옮기지 않았으면 Some이다.
+    /// Claude Code처럼 마우스를 직접 받는 프로그램은 화면 안에서 끌어 고른 글자를 이 요청으로 보낸다. 읽기 요청에는 답하지 않는다(격자 기본값).
+    pub clipboard: Mutex<Option<String>>,
     /// 데몬에서 출력(재생 포함)을 마지막으로 받은 시각. 아직 받지 않았으면 None이다. 되살린 터미널이 프롬프트를 낸 때를 가리는 데 쓴다.
     pub last_output_at: Mutex<Option<std::time::Instant>>,
     input: Mutex<Option<InputFn>>,
@@ -126,6 +130,13 @@ impl EventListener for Proxy {
                     }
                 }
             }
+            Event::ClipboardStore(_, text) => {
+                // 재생 중의 요청은 지난 일이라 클립보드를 덮지 않는다.
+                if !shared.replaying.load(Ordering::Relaxed) && !text.is_empty() {
+                    *shared.clipboard.lock().unwrap() = Some(text);
+                    shared.dirty.store(true, Ordering::Relaxed);
+                }
+            }
             Event::Exit | Event::ChildExit(_) => {
                 shared.exited.store(true, Ordering::Relaxed);
                 shared.dirty.store(true, Ordering::Relaxed);
@@ -139,6 +150,9 @@ impl EventListener for Proxy {
 pub struct Grid {
     pub term: Arc<FairMutex<Term<Proxy>>>,
     pub shared: Arc<Shared>,
+    /// 마지막 끌기를 끝낸 순간에 고른 글자. 입력하면 지운다.
+    /// 격자의 선택(`term.selection`)은 화면 프로그램이 그 줄을 지우면(ESC[2K 등) 사라지므로, 고른 글자는 따로 쥐어야 다시 그려진 뒤에도 복사할 수 있다.
+    picked: Mutex<Option<String>>,
     resize_pty: Box<dyn Fn(u16, u16) + Send + Sync>,
 }
 
@@ -155,7 +169,82 @@ impl Grid {
         *shared.input.lock().unwrap() = Some(Arc::new(input));
         let config = Config { scrolling_history: SCROLLBACK_LINES, ..Config::default() };
         let term = Term::new(config, &GridSize { cols: cols as usize, rows: rows as usize }, Proxy(shared.clone()));
-        Self { term: Arc::new(FairMutex::new(term)), shared, resize_pty: Box::new(resize_pty) }
+        Self {
+            term: Arc::new(FairMutex::new(term)),
+            shared,
+            picked: Mutex::new(None),
+            resize_pty: Box::new(resize_pty),
+        }
+    }
+
+    /// 사용자가 새로 고르기 시작한 선택을 격자에 놓는다. 지난 끌기에서 고른 글자는 버린다.
+    pub fn select(
+        &self,
+        selection: Selection,
+    ) {
+        *self.picked.lock().unwrap() = None;
+        self.term.lock().selection = Some(selection);
+    }
+
+    /// 끄는 중인 선택을 격자에 살려 두고 돌려준다. 보기는 돌려받은 선택을 사본으로 쥔다.
+    ///
+    /// 격자에 선택이 살아 있으면 그대로 쓴다 — 출력이 화면을 밀면 격자가 선택도 같은 글자 쪽으로 옮겨 두었다.
+    /// 화면 프로그램이 줄을 지워(ESC[2K 등) 격자가 선택을 버렸을 때만 보기가 쥔 사본(`kept`)을 다시 놓는다.
+    pub fn hold_selection(
+        &self,
+        kept: Selection,
+    ) -> Selection {
+        self.term.lock().selection.get_or_insert(kept).clone()
+    }
+
+    /// 끄는 중인 선택의 끝을 `point`로 옮기고 돌려준다. 선택은 `hold_selection`처럼 격자에 살아 있는 쪽을 늘린다.
+    pub fn drag_selection(
+        &self,
+        kept: Selection,
+        point: Point,
+        side: Side,
+    ) -> Selection {
+        let mut term = self.term.lock();
+        let selection = term.selection.get_or_insert(kept);
+        selection.update(point, side);
+        selection.clone()
+    }
+
+    /// 끌기를 끝낸다: 끈 범위가 덮는 지금 글자를 고른 글자로 쥐고 돌려준다. 고른 글자가 없으면(그냥 클릭) None이다.
+    /// 범위는 `hold_selection`처럼 격자에 살아 있는 선택이고, 버려졌으면 사본(`kept`)이다.
+    pub fn pick(
+        &self,
+        kept: Selection,
+    ) -> Option<String> {
+        let text = {
+            let mut term = self.term.lock();
+            term.selection.get_or_insert(kept);
+            term.selection_to_string().filter(|text| !text.is_empty())
+        };
+        *self.picked.lock().unwrap() = text.clone();
+        text
+    }
+
+    /// 화면에 강조된 선택(끌어 고른 범위·찾기 일치)의 글자. 강조가 없으면 None이다.
+    /// Windows·Linux의 Ctrl+C는 이것이 있을 때만 복사다 — 보이지 않는 글자 때문에 셸의 ^C가 막히면 안 된다.
+    pub fn shown_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+
+    /// macOS Cmd+C가 복사할 글자. 화면에 강조된 선택이 있으면 그 글자이고,
+    /// 화면 프로그램이 다시 그려 강조가 사라졌으면 마지막 끌기를 끝낸 순간에 고른 글자다. 둘 다 없으면 None이다.
+    pub fn copy_text(&self) -> Option<String> {
+        self.shown_text().or_else(|| self.picked.lock().unwrap().clone())
+    }
+
+    /// 마우스 보고(프로그램에 알리는 클릭·끌기·휠)를 데몬으로 보낸다. 글자 입력이 아니므로 선택과 고른 글자는 그대로 둔다.
+    pub fn report_mouse(
+        &self,
+        bytes: Vec<u8>,
+    ) {
+        if let Some(input) = self.shared.input.lock().unwrap().as_ref() {
+            input(bytes);
+        }
     }
 
     /// 사용자 입력을 데몬으로 보낸다. 입력이 있으면 재생 뒤 안내(`replay_notice`)와 선택은 사라진다.
@@ -166,6 +255,7 @@ impl Grid {
         self.shared.replay_notice.store(false, Ordering::Relaxed);
         // 입력하면 선택은 풀린다(xterm.js와 같다). 그래야 선택이 남은 채로 명령을 실행해도 다음 Ctrl+C가 복사가 아닌 셸의 ^C가 된다.
         self.term.lock().selection = None;
+        *self.picked.lock().unwrap() = None;
         if let Some(input) = self.shared.input.lock().unwrap().as_ref() {
             input(bytes);
         }
@@ -310,6 +400,81 @@ mod tests {
         // 글자를 치거나 붙여넣거나 IME로 확정한 입력은 모두 `input`을 지나 선택을 푼다 — 그래야 다음 Ctrl+C가 셸의 ^C가 된다.
         grid.input(b"x".to_vec());
         assert!(grid.term.lock().selection.is_none());
+    }
+
+    #[test]
+    fn test_text_picked_by_a_drag_survives_a_full_screen_program_redrawing_the_line() {
+        let grid = Grid::new(20, 4, |_| {}, |_, _| {});
+        feed(&grid, "hello world\r\nprompt> ");
+        let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(Line(0), Column(0)), Side::Left);
+        selection.update(GridPoint::new(Line(0), Column(4)), Side::Right);
+        assert_eq!(grid.pick(selection).as_deref(), Some("hello"));
+        assert_eq!(grid.copy_text().as_deref(), Some("hello"));
+        // Claude Code·Codex 같은 화면 프로그램은 같은 줄을 지우고(ESC[2K) 다시 쓴다. 격자는 지워진 줄과 겹치는 선택을 버린다.
+        feed(&grid, "\x1b[1;1H\x1b[2Khello world");
+        assert!(grid.term.lock().selection.is_none(), "alacritty drops a selection on an erased line");
+        // 그래도 끌기를 끝낸 순간 고른 글자는 복사할 수 있어야 한다.
+        assert_eq!(grid.copy_text().as_deref(), Some("hello"));
+        // 강조는 사라졌으므로 Windows·Linux의 Ctrl+C가 보는 글자는 없다(셸의 ^C가 된다).
+        assert_eq!(grid.shown_text(), None);
+        // 마우스 보고는 글자 입력이 아니라 고른 글자를 지우지 않는다.
+        grid.report_mouse(b"\x1b[<35;1;1M".to_vec());
+        assert_eq!(grid.copy_text().as_deref(), Some("hello"));
+        // 입력하면 고른 글자도 풀려 다음 Ctrl+C가 셸의 ^C가 된다.
+        grid.input(b"x".to_vec());
+        assert_eq!(grid.copy_text(), None);
+    }
+
+    #[test]
+    fn test_a_drag_follows_its_text_when_output_pushes_the_screen_up() {
+        let grid = Grid::new(20, 4, |_| {}, |_, _| {});
+        feed(&grid, "a\r\nb\r\nc\r\n");
+        // "b"(줄 1)에서 끌기 시작.
+        let kept = Selection::new(SelectionType::Simple, GridPoint::new(Line(1), Column(0)), Side::Left);
+        grid.select(kept.clone());
+        // 끄는 중에 출력이 두 줄을 더해 화면이 한 줄 밀린다. "b"는 이제 줄 0이다.
+        feed(&grid, "d\r\ne");
+        // 보기의 사본을 그대로 늘리면 밀리기 전 좌표라 다른 글자가 잡힌다.
+        let mut stale = kept.clone();
+        stale.update(GridPoint::new(Line(0), Column(0)), Side::Right);
+        let stale_text = {
+            let mut term = grid.term.lock();
+            let live = term.selection.replace(stale);
+            let text = term.selection_to_string();
+            term.selection = live;
+            text
+        };
+        assert_ne!(stale_text.as_deref(), Some("b"));
+        let kept = grid.drag_selection(kept, GridPoint::new(Line(0), Column(0)), Side::Right);
+        assert_eq!(grid.pick(kept).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn test_a_new_selection_forgets_the_text_picked_before() {
+        let grid = Grid::new(20, 4, |_| {}, |_, _| {});
+        feed(&grid, "hello");
+        let at = |column| GridPoint::new(Line(0), Column(column));
+        let mut selection = Selection::new(SelectionType::Simple, at(0), Side::Left);
+        selection.update(at(4), Side::Right);
+        grid.pick(selection);
+        feed(&grid, "\x1b[2K");
+        // 그냥 클릭은 빈 선택을 놓아 지난 글자를 버린다.
+        grid.select(Selection::new(SelectionType::Simple, at(1), Side::Left));
+        assert_eq!(grid.copy_text(), None);
+    }
+
+    #[test]
+    fn test_program_clipboard_write_osc52_is_kept_for_the_clipboard_but_not_while_replaying() {
+        let grid = Grid::new(20, 4, |_| {}, |_, _| {});
+        // "hello"를 base64로 보낸 쓰기 요청.
+        feed(&grid, "\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(grid.shared.clipboard.lock().unwrap().take().as_deref(), Some("hello"));
+        // 읽기 요청('?')에는 아무것도 하지 않는다(답도 보내지 않는다).
+        feed(&grid, "\x1b]52;c;?\x07");
+        assert_eq!(grid.shared.clipboard.lock().unwrap().take(), None);
+        grid.shared.replaying.store(true, Ordering::Relaxed);
+        feed(&grid, "\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(grid.shared.clipboard.lock().unwrap().take(), None);
     }
 
     #[test]

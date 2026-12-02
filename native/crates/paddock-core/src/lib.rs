@@ -31,6 +31,7 @@ pub mod mac_processes;
 pub mod markdown_view;
 pub mod memory_guard;
 pub mod menu_nav;
+pub mod mouse_report;
 pub mod osc_scan;
 pub mod pane_columns;
 pub mod paste_paths;

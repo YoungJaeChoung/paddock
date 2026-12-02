@@ -23,6 +23,9 @@ use paddock_core::incoming::{Incoming, incoming_of};
 use paddock_core::key_encoding::{
     ClipboardKey, KeyInput, ShortcutScheme, clipboard_key, copy_on_selection_text, paste_bytes,
 };
+use paddock_core::mouse_report::{
+    MouseModes, MouseReport, ReportAction, ReportButton, alternate_scroll_bytes, forces_selection, mouse_report_bytes,
+};
 use paddock_core::paste_paths::{ImageKind, PastePlace, paste_path_text};
 use paddock_core::theme::terminal as terminal_size;
 
@@ -66,7 +69,12 @@ pub struct TerminalView {
     focus: FocusHandle,
     cache: Rc<RefCell<GlyphCache>>,
     info: Rc<RefCell<PaintInfo>>,
-    selecting: bool,
+    /// 끌어 고르는 중인 범위. 끄는 동안의 기준은 보기가 쥐고 격자에 다시 놓는다.
+    /// 격자의 선택(`term.selection`)은 화면 프로그램이 그 줄을 지우면(ESC[2K 등) 사라져, 격자에만 두면 끌기가 중간에 끊긴다.
+    dragging: Option<Selection>,
+    /// 마우스 보고 모드인 프로그램에 누름을 알린 단추와 마지막으로 알린 칸(열, 줄). 같은 칸 안의 움직임은 다시 알리지 않는다.
+    reported_button: Option<ReportButton>,
+    reported_cell: Option<(usize, usize)>,
     /// 한글 조합 상태. 조합 중 글자는 확정될 때까지 PTY에 보내지 않는다.
     ime: ImeState,
     /// 링크 키(Windows·Linux는 Ctrl, macOS는 Cmd)를 누른 채 올린 글자가 실제 파일을 가리킬 때의 링크. 밑줄이 그어지고 링크 키+클릭이 이 파일을 연다.
@@ -119,7 +127,9 @@ impl TerminalView {
             focus,
             cache,
             info: Rc::new(RefCell::new(PaintInfo::default())),
-            selecting: false,
+            dragging: None,
+            reported_button: None,
+            reported_cell: None,
             ime: ImeState::new(already_sent),
             link: None,
             pointer: None,
@@ -137,6 +147,11 @@ impl TerminalView {
                 let dirty = grid.shared.dirty.swap(false, Ordering::Relaxed);
                 if view
                     .update(cx, |view, cx| {
+                        // 프로그램이 OSC 52로 보낸 글자를 클립보드에 옮긴다.
+                        let requested = view.grid.shared.clipboard.lock().unwrap().take();
+                        if let Some(text) = requested {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
                         if dirty {
                             // 출력이 글자를 바꿨으면 밑줄 자리도 다시 정한다.
                             view.refresh_link(cx);
@@ -184,9 +199,25 @@ impl TerminalView {
         self.flush_composition(cx);
         self.cache = cache;
         self.ime = ImeState::new(already_sent);
-        self.selecting = false;
+        self.dragging = None;
+        self.reported_button = None;
         self._subscriptions = self.window_subscriptions(window, cx);
         cx.notify();
+    }
+
+    /// 창 좌표를 보이는 화면의 (열, 줄, 칸의 왼쪽/오른쪽 절반)으로 바꾼다. 화면 밖 좌표는 가장자리 칸으로 붙인다.
+    fn screen_cell(
+        &self,
+        x: Pixels,
+        y: Pixels,
+    ) -> (usize, i32, Side) {
+        let info = *self.info.borrow();
+        let dx = f32::from(x) - info.origin_x;
+        let dy = f32::from(y) - info.origin_y;
+        let col = ((dx / info.cell_w).floor().max(0.0) as usize).min(info.cols.saturating_sub(1) as usize);
+        let row = ((dy / info.cell_h).floor().max(0.0) as i32).min(info.rows as i32 - 1).max(0);
+        let side = if (dx - col as f32 * info.cell_w) < info.cell_w / 2.0 { Side::Left } else { Side::Right };
+        (col, row, side)
     }
 
     /// 창 좌표를 (격자 칸, 칸의 왼쪽/오른쪽 절반)으로 바꾼다. 스크롤한 만큼 보정한다.
@@ -195,14 +226,122 @@ impl TerminalView {
         x: Pixels,
         y: Pixels,
     ) -> (GridPoint, Side) {
-        let info = *self.info.borrow();
-        let dx = f32::from(x) - info.origin_x;
-        let dy = f32::from(y) - info.origin_y;
-        let col = ((dx / info.cell_w).floor().max(0.0) as usize).min(info.cols.saturating_sub(1) as usize);
-        let row = ((dy / info.cell_h).floor().max(0.0) as i32).min(info.rows as i32 - 1).max(0);
-        let side = if (dx - col as f32 * info.cell_w) < info.cell_w / 2.0 { Side::Left } else { Side::Right };
+        let (col, row, side) = self.screen_cell(x, y);
         let display_offset = self.grid.term.lock().grid().display_offset() as i32;
         (GridPoint::new(Line(row - display_offset), Column(col)), side)
+    }
+
+    /// 프로그램이 켠 마우스 보고 모드 그대로. 프로그램에 누름을 알린 단추의 끌기·뗌은 수정키와 무관하게 이 모드로 보낸다.
+    fn program_mouse_modes(&self) -> MouseModes {
+        let mode = *self.grid.term.lock().mode();
+        MouseModes {
+            click: mode.contains(TermMode::MOUSE_REPORT_CLICK),
+            drag: mode.contains(TermMode::MOUSE_DRAG),
+            motion: mode.contains(TermMode::MOUSE_MOTION),
+            sgr: mode.contains(TermMode::SGR_MOUSE),
+            utf8: mode.contains(TermMode::UTF8_MOUSE),
+        }
+    }
+
+    /// 새 조작(누름·휠·단추 없는 움직임)에 쓸 마우스 보고 모드. 다음 경우는 터미널 자체의 선택·스크롤로 쓰므로 모두 꺼진 것으로 본다.
+    /// - Shift·Option(Alt)을 누른 조작.
+    /// - 스크롤백을 올려 보는 중. 보이는 글자가 프로그램의 화면이 아니라서, 휠은 스크롤백을 움직이고 맨 아래로 돌아오면 다시 프로그램에 간다.
+    fn mouse_modes(
+        &self,
+        modifiers: &gpui_kit::Modifiers,
+    ) -> MouseModes {
+        let scrolled_back = self.grid.term.lock().grid().display_offset() > 0;
+        let mut modes = self.program_mouse_modes();
+        if forces_selection(modifiers.shift, modifiers.alt) || scrolled_back {
+            modes = MouseModes::default();
+        }
+        modes
+    }
+
+    /// 마우스 조작 하나를 `modes`에 따라 프로그램에 알린다. 그 모드가 알리지 않는 조작이면 아무것도 보내지 않고 false다.
+    /// 보고는 글자 입력이 아니므로 선택과 고른 글자를 지우지 않는다.
+    fn report_mouse(
+        &mut self,
+        button: ReportButton,
+        action: ReportAction,
+        x: Pixels,
+        y: Pixels,
+        modifiers: &gpui_kit::Modifiers,
+        modes: MouseModes,
+    ) -> bool {
+        let (column, row, _) = self.screen_cell(x, y);
+        let report = MouseReport {
+            button,
+            action,
+            column,
+            line: row as usize,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            control: modifiers.control,
+        };
+        let bytes = mouse_report_bytes(&report, modes);
+        let sent = bytes.is_some();
+        if let Some(bytes) = bytes {
+            self.reported_cell = Some((column, row as usize));
+            self.grid.report_mouse(bytes);
+        }
+        sent
+    }
+
+    /// 마우스 단추를 눌렀다. 마우스 보고 모드인 프로그램이면 누름을 알리고, 아니면 왼쪽 단추일 때 글자 선택을 시작한다.
+    fn press_mouse(
+        &mut self,
+        button: MouseButton,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        // Shift·Option으로 터미널 선택을 강제할지는 누를 때만 정한다. 누름을 알렸으면 그 단추의 끌기·뗌은 끝까지 프로그램에 간다.
+        let modes = self.mouse_modes(&event.modifiers);
+        let reported = report_button(button).filter(|reported| {
+            self.report_mouse(
+                *reported,
+                ReportAction::Press,
+                event.position.x,
+                event.position.y,
+                &event.modifiers,
+                modes,
+            )
+        });
+        if reported.is_some() {
+            self.reported_button = reported;
+        } else if button == MouseButton::Left {
+            let (point, side) = self.cell_at(event.position.x, event.position.y);
+            let selection = Selection::new(SelectionType::Simple, point, side);
+            self.grid.select(selection.clone());
+            self.dragging = Some(selection);
+        }
+        cx.notify();
+    }
+
+    /// 마우스 단추를 뗐다(터미널 밖에서 떼도 온다). 프로그램에 누름을 알렸던 단추면 뗌을 알리고, 왼쪽 단추면 끌어 고르던 선택을 끝낸다.
+    fn release_mouse(
+        &mut self,
+        event: &MouseUpEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let button = report_button(event.button);
+        if button.is_some() && button == self.reported_button {
+            self.reported_button = None;
+            if let Some(button) = button {
+                let modes = self.program_mouse_modes();
+                self.report_mouse(
+                    button,
+                    ReportAction::Release,
+                    event.position.x,
+                    event.position.y,
+                    &event.modifiers,
+                    modes,
+                );
+            }
+        }
+        if event.button == MouseButton::Left {
+            self.finish_selection(cx);
+        }
     }
 
     /// 마우스 아래 글자가 실제 파일을 가리키는 경로이고 링크 키가 눌려 있으면 링크로 정하고, 아니면 링크를 지운다.
@@ -306,7 +445,12 @@ impl TerminalView {
         let scheme = ShortcutScheme::NATIVE;
         // Windows·Linux: Ctrl+C는 선택한 글자가 있을 때만 복사이고 없으면 셸의 ^C다. Ctrl+V는 붙여넣기다. Ctrl+Shift+C는 분할 키라 복사가 아니다.
         // macOS: Cmd+C는 선택한 글자가 있을 때만 복사(없으면 아무 일 없음)이고 Cmd+V는 붙여넣기다. Ctrl+C는 항상 셸의 ^C다.
-        let selected = self.grid.term.lock().selection_to_string();
+        // 복사할 글자는 화면에 강조된 선택이다. macOS는 화면 프로그램이 다시 그려 강조가 사라졌으면 마지막 끌기를 끝낸 순간에 고른 글자도 복사한다.
+        // Windows·Linux는 보이는 강조가 있을 때만 Ctrl+C가 복사다 — 보이지 않는 글자 때문에 셸의 ^C가 막히면 안 된다.
+        let selected = match scheme {
+            ShortcutScheme::Command => self.grid.copy_text(),
+            ShortcutScheme::Ctrl => self.grid.shown_text(),
+        };
         let clipboard = clipboard_key(&input, selected.is_some(), scheme);
         if clipboard == Some(ClipboardKey::Copy) {
             if let Some(text) = selected {
@@ -398,8 +542,10 @@ impl TerminalView {
         &mut self,
         cx: &mut Context<Self>,
     ) {
-        let was_selecting = std::mem::take(&mut self.selecting);
-        let selected = if was_selecting { self.grid.term.lock().selection_to_string() } else { None };
+        let dragged = self.dragging.take();
+        let was_selecting = dragged.is_some();
+        // 끈 범위의 지금 글자를 고른 글자로 쥔다. 이후 다시 그리기로 강조가 사라져도 macOS Cmd+C가 이 글자를 복사한다.
+        let selected = dragged.and_then(|selection| self.grid.pick(selection));
         if let Some(text) = copy_on_selection_text(crate::look::copy_on_selection(), was_selecting, selected) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -429,6 +575,16 @@ impl TerminalView {
             self.send(bytes, cx);
         }
         cx.notify();
+    }
+}
+
+/// 프로그램에 알릴 수 있는 마우스 단추. 뒤로·앞으로 같은 단추는 알리지 않는다.
+fn report_button(button: MouseButton) -> Option<ReportButton> {
+    match button {
+        MouseButton::Left => Some(ReportButton::Left),
+        MouseButton::Middle => Some(ReportButton::Middle),
+        MouseButton::Right => Some(ReportButton::Right),
+        _ => None,
     }
 }
 
@@ -567,6 +723,11 @@ impl Render for TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // 끄는 중에 화면 프로그램이 줄을 지워 격자의 선택이 사라졌으면 끈 범위를 다시 놓아 강조가 깜박이지 않게 한다.
+        // 격자에 살아 있으면 출력에 밀려 옮겨진 그 선택을 사본으로 받는다.
+        if let Some(kept) = self.dragging.take() {
+            self.dragging = Some(self.grid.hold_selection(kept));
+        }
         let inputs = PaintInputs {
             grid: self.grid.clone(),
             cache: self.cache.clone(),
@@ -600,23 +761,51 @@ impl Render for TerminalView {
                     // 링크 키(Windows·Linux Ctrl, macOS Cmd)+클릭이 파일 경로 위면 그 파일을 열고, 그 밖의 클릭은 글자 선택을 시작한다.
                     let opened =
                         this.link.as_ref().filter(|_| link_key(&event.modifiers)).map(|link| link.target.clone());
+                    // 마우스 보고 모드인 프로그램(Claude Code·vim 등)에는 누름을 알린다. Shift·Option을 누르면 그래도 글자 선택이다.
                     if let Some(target) = opened {
                         cx.emit(OpenLink { target });
+                        cx.notify();
                     } else {
-                        let (point, side) = this.cell_at(event.position.x, event.position.y);
-                        this.grid.term.lock().selection = Some(Selection::new(SelectionType::Simple, point, side));
-                        this.selecting = true;
+                        this.press_mouse(MouseButton::Left, event, cx);
                     }
-                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    this.press_mouse(MouseButton::Middle, event, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    this.press_mouse(MouseButton::Right, event, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if this.selecting {
+                if let Some(kept) = this.dragging.take() {
                     let (point, side) = this.cell_at(event.position.x, event.position.y);
-                    if let Some(selection) = this.grid.term.lock().selection.as_mut() {
-                        selection.update(point, side);
-                    }
+                    // 격자에 살아 있는 선택(출력에 밀리면 함께 옮겨짐)을 늘리고, 화면 프로그램이 줄을 지워 버렸으면 사본을 다시 놓고 늘린다.
+                    this.dragging = Some(this.grid.drag_selection(kept, point, side));
                     cx.notify();
+                } else {
+                    // 프로그램에 누름을 알린 단추를 끄는 중이면 끌기를, 단추 없이 움직이면 움직임을 알린다(모드가 알리는 것만). 같은 칸 안의 움직임은 건너뛴다.
+                    let (column, row, _) = this.screen_cell(event.position.x, event.position.y);
+                    if this.reported_cell != Some((column, row as usize)) {
+                        // 누름을 알린 단추의 끌기는 수정키와 무관하게 보내고, 단추 없는 움직임은 새 조작처럼 수정키·스크롤백 보기를 따진다.
+                        let (button, modes) = match this.reported_button {
+                            Some(button) => (button, this.program_mouse_modes()),
+                            None => (ReportButton::None, this.mouse_modes(&event.modifiers)),
+                        };
+                        this.report_mouse(
+                            button,
+                            ReportAction::Motion,
+                            event.position.x,
+                            event.position.y,
+                            &event.modifiers,
+                            modes,
+                        );
+                    }
                 }
                 this.pointer = Some((event.position.x, event.position.y));
                 this.link_key_down = link_key(&event.modifiers);
@@ -637,7 +826,26 @@ impl Render for TerminalView {
                 let cell_h = this.info.borrow().cell_h.max(1.0);
                 let dy = f32::from(event.delta.pixel_delta(px(cell_h)).y);
                 let n_lines = (dy / cell_h).round() as i32;
-                if n_lines != 0 {
+                // 휠은 마우스 보고 모드인 프로그램에는 휠 단추로 알리고, 마우스를 받지 않는 대체 화면 프로그램(less 등)에는 화살표 키로 보내고,
+                // 그 밖에는 스크롤백을 움직인다(alacritty와 같다). Shift·Option을 누르거나 스크롤백을 올려 보는 중이면 스크롤백이다.
+                let mode = *this.grid.term.lock().mode();
+                let modes = this.mouse_modes(&event.modifiers);
+                let forced = forces_selection(event.modifiers.shift, event.modifiers.alt);
+                if n_lines != 0 && modes.reporting() {
+                    let button = if n_lines > 0 { ReportButton::WheelUp } else { ReportButton::WheelDown };
+                    for _ in 0..n_lines.unsigned_abs() {
+                        this.report_mouse(
+                            button,
+                            ReportAction::Press,
+                            event.position.x,
+                            event.position.y,
+                            &event.modifiers,
+                            modes,
+                        );
+                    }
+                } else if n_lines != 0 && !forced && mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+                    this.grid.input(alternate_scroll_bytes(n_lines, mode.contains(TermMode::APP_CURSOR)));
+                } else if n_lines != 0 {
                     this.grid.term.lock().scroll_display(Scroll::Delta(n_lines));
                     this.refresh_link(cx);
                     cx.notify();
@@ -649,11 +857,11 @@ impl Render for TerminalView {
                     move |_bounds, bounds: Bounds<Pixels>, window, cx| {
                         // 그리는 사이에 입력 방식 경로를 이 보기에 연결한다(포커스가 있을 때만 글자를 받는다).
                         window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
-                        // 버튼을 어디서 떼든(터미널 밖 포함) 끌어 고르던 선택이 끝난다.
+                        // 버튼을 어디서 떼든(터미널 밖 포함) 끌어 고르던 선택이 끝난다. 프로그램에 누름을 알린 단추면 뗌을 알린다.
                         let ending = view.clone();
                         window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-                            if phase == gpui_kit::DispatchPhase::Bubble && event.button == MouseButton::Left {
-                                ending.update(cx, |this, cx| this.finish_selection(cx));
+                            if phase == gpui_kit::DispatchPhase::Bubble {
+                                ending.update(cx, |this, cx| this.release_mouse(event, cx));
                             }
                         });
                         paint_grid(&inputs, bounds, window, cx);
