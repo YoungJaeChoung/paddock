@@ -18,11 +18,29 @@ pub enum Icon {
     FolderPlus,
     Refresh,
     Search,
+    Folder,
+    FolderOpen,
+    File,
+    ChevronRight,
+    ChevronDown,
+    Terminal,
 }
 
 impl Icon {
     /// 모든 아이콘. 자산 목록과 시험이 쓴다.
-    pub const ALL: [Self; 5] = [Self::Settings, Self::FilePlus, Self::FolderPlus, Self::Refresh, Self::Search];
+    pub const ALL: [Self; 11] = [
+        Self::Settings,
+        Self::FilePlus,
+        Self::FolderPlus,
+        Self::Refresh,
+        Self::Search,
+        Self::Folder,
+        Self::FolderOpen,
+        Self::File,
+        Self::ChevronRight,
+        Self::ChevronDown,
+        Self::Terminal,
+    ];
 
     /// 자산 경로.
     pub fn path(self) -> &'static str {
@@ -32,6 +50,12 @@ impl Icon {
             Self::FolderPlus => "paddock-icons/folder-plus.svg",
             Self::Refresh => "paddock-icons/refresh.svg",
             Self::Search => "paddock-icons/search.svg",
+            Self::Folder => "paddock-icons/folder.svg",
+            Self::FolderOpen => "paddock-icons/folder-open.svg",
+            Self::File => "paddock-icons/file.svg",
+            Self::ChevronRight => "paddock-icons/chevron-right.svg",
+            Self::ChevronDown => "paddock-icons/chevron-down.svg",
+            Self::Terminal => "paddock-icons/terminal.svg",
         }
     }
 
@@ -43,6 +67,12 @@ impl Icon {
             Self::FolderPlus => include_bytes!("../assets/icons/folder-plus.svg"),
             Self::Refresh => include_bytes!("../assets/icons/refresh.svg"),
             Self::Search => include_bytes!("../assets/icons/search.svg"),
+            Self::Folder => include_bytes!("../assets/icons/folder.svg"),
+            Self::FolderOpen => include_bytes!("../assets/icons/folder-open.svg"),
+            Self::File => include_bytes!("../assets/icons/file.svg"),
+            Self::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
+            Self::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
+            Self::Terminal => include_bytes!("../assets/icons/terminal.svg"),
         }
     }
 }

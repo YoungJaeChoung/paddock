@@ -44,7 +44,6 @@ pub fn repo_row(
         (palette.sidebar_bg, palette.fg, FontWeight::NORMAL)
     };
     let toggle_key = spec.key.clone();
-    let chevron = if spec.expanded { "\u{25be}" } else { "\u{25b8}" };
     div()
         .id(("work-repo-row", spec.index))
         .h(zpx(sidebar::ROW_HEIGHT))
@@ -61,16 +60,7 @@ pub fn repo_row(
         .font_weight(weight)
         .hover(move |style| if spec.current { style } else { style.bg(hsla(colors().hover_bg)) })
         .tooltip(crate::usage::bar::tooltip(spec.tip))
-        .child(
-            div()
-                .flex_none()
-                .w(zpx(size::ICON_BOX))
-                .flex()
-                .justify_center()
-                .text_size(zpx(text::SMALL))
-                .text_color(hsla(palette.fg))
-                .child(chevron),
-        )
+        .child(super::folder_row::chevron_glyph(spec.expanded, palette.fg))
         .child(
             div()
                 .flex_1()

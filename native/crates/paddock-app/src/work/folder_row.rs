@@ -8,6 +8,7 @@ use paddock_core::work_model::NewPlace;
 
 use super::menu_model::{MenuKind, count_label};
 use crate::chrome::{unseen_dot, zpx};
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -29,32 +30,30 @@ pub struct FolderRowSpec {
     pub nested: bool,
 }
 
-/// 몸통과 귀를 가진 작은 폴더 그림. 아이콘 글꼴을 싣지 않으므로 도형으로 그린다.
-pub(crate) fn folder_glyph(color: u32) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(zpx(size::ICON_BOX))
-        .h(zpx(size::ICON_BOX))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(
-            div().w(zpx(size::FOLDER_WIDTH)).flex().flex_row().child(
-                div()
-                    .w(zpx(size::FOLDER_TAB_WIDTH))
-                    .h(zpx(size::FOLDER_TAB_HEIGHT))
-                    .bg(hsla(color))
-                    .rounded_t(zpx(size::FOLDER_RADIUS)),
-            ),
-        )
-        .child(
-            div()
-                .w(zpx(size::FOLDER_WIDTH))
-                .h(zpx(size::FOLDER_HEIGHT))
-                .bg(hsla(color))
-                .rounded_b(zpx(size::FOLDER_RADIUS)),
-        )
+/// 닫힌(또는 열린) 폴더 선 그림을 `ICON_BOX` 상자 가운데에 놓는다. 색은 `color`다.
+pub(crate) fn folder_glyph(
+    color: u32,
+    open: bool,
+) -> impl IntoElement {
+    let kind = if open { Icon::FolderOpen } else { Icon::Folder };
+    div().flex_none().w(zpx(size::ICON_BOX)).h(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(icon(
+        kind,
+        size::ICON_SIZE,
+        color,
+    ))
+}
+
+/// 접힘이면 오른쪽, 펼침이면 아래를 가리키는 셰브론을 `ICON_BOX` 폭 상자 가운데에 놓는다. 색은 `color`다.
+pub(crate) fn chevron_glyph(
+    expanded: bool,
+    color: u32,
+) -> impl IntoElement {
+    let kind = if expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+    div().flex_none().w(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(icon(
+        kind,
+        size::CHEVRON_SIZE,
+        color,
+    ))
 }
 
 /// 호버 때 보이는 20×20 단추.
@@ -87,7 +86,6 @@ pub fn folder_row(
     };
     let (toggle_key, menu_key, add_key, more_key) =
         (spec.key.clone(), spec.key.clone(), spec.key.clone(), spec.key.clone());
-    let chevron = if spec.expanded { "\u{25be}" } else { "\u{25b8}" };
     div()
         .id(("work-folder-row", spec.index))
         .group("work-folder-row")
@@ -105,17 +103,8 @@ pub fn folder_row(
         .font_weight(weight)
         .hover(move |style| if spec.current { style } else { style.bg(hsla(colors().hover_bg)) })
         .tooltip(crate::usage::bar::tooltip(spec.tip))
-        .child(
-            div()
-                .flex_none()
-                .w(zpx(size::ICON_BOX))
-                .flex()
-                .justify_center()
-                .text_size(zpx(text::SMALL))
-                .text_color(hsla(palette.fg))
-                .child(chevron),
-        )
-        .child(folder_glyph(foreground))
+        .child(chevron_glyph(spec.expanded, palette.fg))
+        .child(folder_glyph(foreground, spec.expanded))
         .child(
             div()
                 .flex_1()

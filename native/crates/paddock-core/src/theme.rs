@@ -417,12 +417,12 @@ pub mod folder_row {
     pub const ICON_BOX: f32 = 16.0;
     /// 그림 상자와 이름 사이.
     pub const GAP: f32 = 5.0;
-    /// 폴더 그림의 몸통 크기.
-    pub const FOLDER_WIDTH: f32 = 14.0;
-    pub const FOLDER_HEIGHT: f32 = 10.0;
-    pub const FOLDER_TAB_WIDTH: f32 = 6.0;
-    pub const FOLDER_TAB_HEIGHT: f32 = 3.0;
-    pub const FOLDER_RADIUS: f32 = 2.0;
+    /// 폴더·파일 그림(16×16 선 그림)을 그리는 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
+    /// 펼침 표지(셰브론)를 그리는 한 변. 상자(`ICON_BOX`) 안 가운데에 놓인다.
+    pub const CHEVRON_SIZE: f32 = 14.0;
+    /// 터미널 행 앞의 `>_` 표지를 그리는 한 변.
+    pub const TERMINAL_ICON_SIZE: f32 = 14.0;
     /// 호버 때 보이는 ＋·⋯ 단추.
     pub const ACTION_SIZE: f32 = 20.0;
     pub const ACTION_MARGIN_LEFT: f32 = 4.0;
@@ -460,10 +460,6 @@ pub mod file_row {
     /// 폴더 한 단계 안쪽의 들여쓰기는 상수가 아니라 설정 값이다(사이드바 들여쓰기, 기본 12).
     /// 파일 행의 파일 그림 앞 빈 칸(폴더 행의 펼침 표지 자리).
     pub const FILE_ICON_MARGIN_LEFT: f32 = 18.0;
-    /// 파일 그림(쪽 모양)의 크기.
-    pub const FILE_WIDTH: f32 = 10.0;
-    pub const FILE_HEIGHT: f32 = 13.0;
-    pub const FILE_RADIUS: f32 = 2.0;
     /// Git 변경 표시 글자 칸.
     pub const MARK_WIDTH: f32 = 14.0;
     pub const MARK_SIZE: f32 = 11.0;

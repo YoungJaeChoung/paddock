@@ -6,12 +6,13 @@ use paddock_core::file_tree::FileRow;
 use paddock_core::theme::{drop_target, file_row as size, folder_row, text};
 
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
-use crate::work::folder_row::folder_glyph;
+use crate::work::folder_row::{chevron_glyph, folder_glyph};
 
-/// 쪽 모양의 작은 파일 그림. 아이콘 글꼴을 싣지 않으므로 도형으로 그린다.
+/// 쪽 모양의 작은 파일 선 그림. 폴더 그림과 같은 `ICON_BOX` 상자 가운데에 놓는다.
 pub fn file_glyph(color: u32) -> impl IntoElement {
     div()
         .flex_none()
@@ -20,14 +21,7 @@ pub fn file_glyph(color: u32) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .w(zpx(size::FILE_WIDTH))
-                .h(zpx(size::FILE_HEIGHT))
-                .border_1()
-                .border_color(hsla(color))
-                .rounded(zpx(size::FILE_RADIUS)),
-        )
+        .child(icon(Icon::File, folder_row::ICON_SIZE, color))
 }
 
 /// 행에 붙는 Git 변경 표시: 이름 색(바뀐 파일·바뀐 파일을 품은 폴더)과 파일 행 오른쪽 상태 글자.
@@ -94,16 +88,8 @@ fn entry_row(
             .flex_row()
             .items_center()
             .gap(zpx(size::GAP))
-            .child(
-                div()
-                    .flex_none()
-                    .w(zpx(folder_row::ICON_BOX))
-                    .flex()
-                    .justify_center()
-                    .text_size(zpx(text::SMALL))
-                    .child(if row.expanded { "\u{25be}" } else { "\u{25b8}" }),
-            )
-            .child(folder_glyph(palette.file_row_fg))
+            .child(chevron_glyph(row.expanded, text_color))
+            .child(folder_glyph(palette.file_row_fg, row.expanded))
     } else {
         div().flex_none().ml(zpx(size::FILE_ICON_MARGIN_LEFT)).child(file_glyph(palette.file_row_fg))
     };
