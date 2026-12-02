@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position};
-use gpui_kit::{AppContext, Context, Window};
+use gpui_kit::{AppContext, Context, Entity, Window};
 use paddock_core::file_kind::{FileKind, file_name_of};
 use paddock_core::file_pane::FileTab;
 use paddock_core::markdown_view::View;
@@ -15,12 +15,14 @@ use paddock_core::unsaved::{
     saved_before_close_text, stays_unsaved_after_save,
 };
 use paddock_core::word_occurrence::{OccurrenceTrail, line_of, next_occurrence, word_at};
+use serde_json::Value;
 
 use crate::files::open::file_stamp;
 use crate::files::ops::SaveOutcome;
 use crate::files::pane::FileContent;
 use crate::files::text_view::{TextBody, scroll_to_line};
 use crate::files::write_service::WriteCommand;
+use crate::settings::{Settings, key};
 use crate::window_view::{Overlay, WorkWindow};
 
 /// 상태 줄이 `Saved`를 보이는 시간.
@@ -306,6 +308,10 @@ impl WorkWindow {
             }
             Some(FileShortcut::GoToLine) if has_editor => self.begin_go_to_line(window, cx),
             Some(FileShortcut::SelectNextOccurrence) => self.select_next_occurrence(Some(window), cx),
+            Some(FileShortcut::ToggleWordWrap) if has_editor => {
+                self.toggle_word_wrap(window, cx);
+                true
+            }
             // 파일 탭이 활성이면(편집기든 변경 비교든) 이 키는 앱이 가져간다. 고른 곳이 없으면 상태 줄에 알린다.
             Some(FileShortcut::AddReviewNote) if self.file_active() || self.detached_file_context.is_some() => {
                 self.begin_review_note(window, cx);
@@ -313,6 +319,23 @@ impl WorkWindow {
             }
             _ => false,
         }
+    }
+
+    /// 줄 바꿈을 켜고 끈다(Alt+Z, macOS는 Option+Z): 설정(`editor.wordWrap`)을 뒤집어 저장하고, 열려 있는 모든 편집기에 바로 적용한다.
+    /// 설정을 쓰지 못해도(상태 줄에 알린다) 이번 실행의 편집기는 바뀐다.
+    pub(crate) fn toggle_word_wrap(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wrap = !Settings::load().values().word_wrap();
+        self.apply_setting(key::EDITOR_WORD_WRAP, Value::from(if wrap { "on" } else { "off" }), cx);
+        let editors: Vec<Entity<EditorState>> =
+            self.file_views.keys().filter_map(|path| self.text_body_of(path)).map(|body| body.editor.clone()).collect();
+        for editor in editors {
+            editor.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        }
+        cx.notify();
     }
 
     /// 보이는 편집기가 있는 텍스트 본문: 텍스트 파일, 그리고 Markdown을 File·Both로 보는 동안의 원문. Preview로 보는 Markdown의 숨은 편집기는 없는 것으로 본다.

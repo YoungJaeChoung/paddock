@@ -2373,7 +2373,7 @@ impl WorkWindow {
 
     /// 설정 하나를 네이티브 설정 파일에 쓰고, 화면 모양(테마·배율·글꼴)을 다시 읽어 모든 보기에 바로 적용한다.
     /// 터미널 칸 수는 다음 그리기에서 새 글꼴 크기로 다시 계산되고 데몬에 알려진다. 쓰지 못하면 상태 줄에 알린다.
-    fn apply_setting(
+    pub(crate) fn apply_setting(
         &mut self,
         key: &str,
         value: Value,

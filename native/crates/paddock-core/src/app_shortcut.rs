@@ -159,10 +159,12 @@ pub enum FileShortcut {
     SelectNextOccurrence,
     /// 고른 줄에 검토 메모를 남긴다(Ctrl+Alt+M). Windows·Linux에서 Alt가 든 앱 키는 이것 하나뿐이다.
     AddReviewNote,
+    /// 편집기의 긴 줄 바꿈을 켜고 끈다(Alt+Z, macOS는 Option+Z). VS Code와 같은 키다.
+    ToggleWordWrap,
 }
 
 /// 키 누름이 파일 탭용 단축키이면 그 일을, 아니면 None을 돌려준다. Shift가 더해진 키는 아니고, Alt는 Windows·Linux의 Ctrl+Alt+M(검토 메모)에서만 허용한다.
-/// macOS는 Cmd+S·Cmd+G·Cmd+Shift+M이고 Alt(Option)가 든 키는 없다.
+/// macOS는 Cmd+S·Cmd+G·Cmd+Shift+M이고 Alt(Option)가 든 키는 Option+Z(줄 바꿈) 하나뿐이다.
 ///
 /// Examples
 /// --------
@@ -174,11 +176,15 @@ pub enum FileShortcut {
 /// | Ctrl    | Ctrl+Alt+M | `AddReviewNote`  |
 /// | Ctrl    | Ctrl+Alt+S | `None`           |
 /// | Ctrl    | Ctrl+Shift+S | `None`         |
+/// | Ctrl    | Alt+Z    | `ToggleWordWrap`   |
+/// | Ctrl    | Ctrl+Alt+Z | `None`           |
 /// | Ctrl    | Ctrl+F   | `None`(편집기 부품이 받음) |
 /// | Command | Cmd+S    | `Save`             |
 /// | Command | Cmd+G    | `GoToLine`         |
 /// | Command | Cmd+D    | `SelectNextOccurrence` |
 /// | Command | Cmd+Shift+M | `AddReviewNote` |
+/// | Command | Option+Z | `ToggleWordWrap`   |
+/// | Command | Cmd+Option+Z | `None`         |
 /// | Command | Ctrl+S   | `None`(터미널로)   |
 pub fn file_shortcut(
     input: &KeyInput<'_>,
@@ -193,6 +199,10 @@ pub fn file_shortcut(
                 (true, false, "d") => Some(FileShortcut::SelectNextOccurrence),
                 // AltGr(= Ctrl+Alt)로 글자를 만드는 배열에서 Ctrl+Alt+M은 글자 입력이다: 글자가 들어 있으면 단축키로 보지 않는다.
                 (true, true, "m") if input.key_char.is_none_or(str::is_empty) => Some(FileShortcut::AddReviewNote),
+                // Alt+Z는 Ctrl 없이 Alt만 든 키다(AltGr 배열은 Ctrl도 함께 눌려 이 갈래에 오지 않는다).
+                (false, true, "z") if !input.control && !input.shift && !input.command => {
+                    Some(FileShortcut::ToggleWordWrap)
+                }
                 _ => None,
             };
         }
@@ -205,6 +215,9 @@ pub fn file_shortcut(
                     ("m", true) => Some(FileShortcut::AddReviewNote),
                     _ => None,
                 };
+            } else if input.alt && !input.control && !input.shift && !input.command && input.key == "z" {
+                // Option+Z는 Cmd가 없는 유일한 파일 키다. 앱이 먼저 받지 않으면 편집기에 `Ω`가 들어간다.
+                result = Some(FileShortcut::ToggleWordWrap);
             }
         }
     }
@@ -620,6 +633,27 @@ mod tests {
         assert_eq!(file_shortcut(&KeyInput { alt: true, ..cmd("s", false) }, MAC), None);
         // Windows·Linux 체계에서 Cmd+S는 파일 키가 아니다.
         assert_eq!(file_shortcut(&cmd("s", false), ShortcutScheme::Ctrl), None);
+    }
+
+    #[test]
+    fn test_alt_z_toggles_word_wrap_on_both_schemes_and_never_with_ctrl_shift_or_cmd() {
+        let key = |control, shift, alt, command| KeyInput { key: "z", key_char: None, control, shift, alt, command };
+        assert_eq!(
+            file_shortcut(&key(false, false, true, false), ShortcutScheme::Ctrl),
+            Some(FileShortcut::ToggleWordWrap)
+        );
+        assert_eq!(file_shortcut(&key(false, false, true, false), MAC), Some(FileShortcut::ToggleWordWrap));
+        // Option+Z가 `Ω`를 만드는 macOS에서도 키 이름으로 판정한다.
+        let omega = KeyInput { key_char: Some("\u{3a9}"), ..key(false, false, true, false) };
+        assert_eq!(file_shortcut(&omega, MAC), Some(FileShortcut::ToggleWordWrap));
+        for (control, shift, command) in [(true, false, false), (false, true, false), (false, false, true)] {
+            for scheme in [ShortcutScheme::Ctrl, MAC] {
+                assert_eq!(file_shortcut(&key(control, shift, true, command), scheme), None);
+            }
+        }
+        // Alt 없는 Z는 파일 키가 아니다(터미널·편집기로 간다).
+        assert_eq!(file_shortcut(&key(false, false, false, false), ShortcutScheme::Ctrl), None);
+        assert_eq!(file_shortcut(&key(false, false, false, false), MAC), None);
     }
 
     #[test]
