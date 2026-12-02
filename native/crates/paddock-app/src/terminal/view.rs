@@ -27,7 +27,7 @@ use paddock_core::mouse_report::{
     MouseModes, MouseReport, ReportAction, ReportButton, alternate_scroll_bytes, forces_selection, mouse_report_bytes,
 };
 use paddock_core::paste_paths::{ImageKind, PastePlace, paste_path_text};
-use paddock_core::terminal_action::{SelectionUnit, selection_unit};
+use paddock_core::terminal_action::{SelectionUnit, TerminalAction, selection_unit, terminal_action};
 use paddock_core::theme::terminal as terminal_size;
 
 use crate::chrome::zpx;
@@ -473,7 +473,13 @@ impl TerminalView {
             ShortcutScheme::Ctrl => self.grid.shown_text(),
         };
         let clipboard = clipboard_key(&input, selected.is_some(), scheme);
-        if clipboard == Some(ClipboardKey::Copy) {
+        // 스크롤백 이동 키처럼 터미널 보기가 스스로 처리하는 키는 셸·프로그램에 보내지 않는다.
+        let alt_screen = self.grid.term.lock().mode().contains(TermMode::ALT_SCREEN);
+        let action = terminal_action(&input, alt_screen);
+        if let Some(action) = action {
+            self.run_action(action, cx);
+            cx.stop_propagation();
+        } else if clipboard == Some(ClipboardKey::Copy) {
             if let Some(text) = selected {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -505,6 +511,24 @@ impl TerminalView {
                 }
             }
         }
+    }
+
+    /// 터미널 보기가 스스로 처리하는 조작(키에서 온 것)을 한다.
+    fn run_action(
+        &mut self,
+        action: TerminalAction,
+        cx: &mut Context<Self>,
+    ) {
+        let scroll = match action {
+            TerminalAction::ScrollPageUp => Scroll::PageUp,
+            TerminalAction::ScrollPageDown => Scroll::PageDown,
+            TerminalAction::ScrollToTop => Scroll::Top,
+            TerminalAction::ScrollToBottom => Scroll::Bottom,
+        };
+        self.grid.term.lock().scroll_display(scroll);
+        // 보이는 글자가 바뀌었으니 밑줄 자리도 다시 정한다.
+        self.refresh_link(cx);
+        cx.notify();
     }
 
     /// 글자를 터미널에 붙여 넣는다(프로그램이 붙여넣기 감싸기를 켰으면 감싼다). 입력이 있었으니 선택은 풀리고 화면은 맨 아래로 돌아온다.
