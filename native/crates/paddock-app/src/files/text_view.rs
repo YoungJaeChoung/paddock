@@ -15,6 +15,7 @@ use paddock_core::word_occurrence::OccurrenceTrail;
 use serde_json::json;
 
 use crate::chrome::zpx;
+use crate::settings::Settings;
 use crate::window_view::WorkWindow;
 
 /// 구문 강조 언어가 없는 파일의 언어 이름(강조 없는 일반 글자).
@@ -138,7 +139,8 @@ pub fn highlight_theme(
     serde_json::from_value::<HighlightTheme>(theme).ok().map(Arc::new)
 }
 
-/// 읽은 텍스트로 편집기를 만든다. 확장자에 맞는 문법이 있고 파일이 `HIGHLIGHT_LIMIT` 이하이면 강조하고, 줄 번호와 코드 접기 단추(문법이 있는 언어만)를 보이며, 긴 줄은 줄바꿈 없이 가로로 스크롤한다.
+/// 읽은 텍스트로 편집기를 만든다. 확장자에 맞는 문법이 있고 파일이 `HIGHLIGHT_LIMIT` 이하이면 강조하고, 줄 번호와 코드 접기 단추(문법이 있는 언어만)를 보인다.
+/// 긴 줄은 설정(`editor.wordWrap`, 기본 켬)에 따라 창 폭에서 줄 바꿈하거나, 끄면 줄 바꿈 없이 가로로 스크롤한다.
 /// `editable`이 참이면 글자를 고칠 수 있고, 고치면 창에 그 파일이 저장되지 않은 상태가 됐다고 알린다. 찾기·바꾸기 패널은 항상 쓸 수 있다.
 pub fn build_text(
     file: TextFile,
@@ -149,11 +151,12 @@ pub fn build_text(
     let TextFile { text, size, encoded, editable } = file;
     let language = highlight_language_of(&extension_of(path), size).unwrap_or(PLAIN_LANGUAGE);
     let n_lines = text.lines().count().max(1);
+    let word_wrap = Settings::load().values().word_wrap();
     let editor = cx.new(|cx| {
         EditorState::new(window, cx)
             .language(language)
             .line_number(true)
-            .soft_wrap(false)
+            .soft_wrap(word_wrap)
             .folding(true)
             .auto_close(false)
             .smart_indent(false)
@@ -163,13 +166,14 @@ pub fn build_text(
     // 변경 알림은 편집기 자신으로 파일을 찾는다: 이름이 바뀐 파일의 편집기는 새 경로 밑으로 옮겨 가므로 만들 때의 경로를 쥐고 있으면 안 된다.
     let occurrence_trail = Rc::new(RefCell::new(None));
     let trail_for_changes = occurrence_trail.clone();
-    let _changes = cx.subscribe_in(&editor, window, move |this: &mut WorkWindow, editor, event: &InputEvent, _, cx| {
-        if matches!(event, InputEvent::Change) {
-            // 글이 고쳐지면 "다음 같은 글자" 기록의 위치가 낡는다(같은 길이로 고쳐도).
-            trail_for_changes.borrow_mut().take();
-            this.note_edited(editor.entity_id(), cx);
-        }
-    });
+    let _changes =
+        cx.subscribe_in(&editor, window, move |this: &mut WorkWindow, editor, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                // 글이 고쳐지면 "다음 같은 글자" 기록의 위치가 낡는다(같은 길이로 고쳐도).
+                trail_for_changes.borrow_mut().take();
+                this.note_edited(editor.entity_id(), window, cx);
+            }
+        });
     let seen_search_revision = Cell::new(0_u64);
     let _unfold_on_search = cx.observe(&editor, move |_this: &mut WorkWindow, editor, cx| {
         let revision = editor.read(cx).search_activation_revision();

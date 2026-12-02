@@ -904,6 +904,18 @@ pub mod detached_window {
     pub const DROP_OFFSET_Y: f32 = 16.0;
 }
 
+/// 본 창 위치·크기를 다음 시작에 되살릴 때의 한계. 저장한 위치에서 창 위쪽 띠(끌어서 옮기는 자리)가 화면에 이만큼 보여야 그 자리에 연다.
+pub mod window_restore {
+    pub const MIN_WIDTH: f32 = 400.0;
+    pub const MIN_HEIGHT: f32 = 300.0;
+    /// 창 위쪽 띠의 높이. 이 띠가 통째로 화면 안에 있어야 사용자가 창을 끌어 옮길 수 있다.
+    pub const TITLE_STRIP_HEIGHT: f32 = 40.0;
+    /// 띠가 한 화면과 겹쳐야 하는 가로 길이(창이 더 좁으면 창 폭).
+    pub const MIN_VISIBLE_WIDTH: f32 = 120.0;
+    /// 창을 옮기거나 키운 뒤 이만큼 조용해지면 위치를 저장한다(밀리초).
+    pub const SAVE_QUIET_MILLIS: u64 = 500;
+}
+
 /// 사이드바 터미널 행을 끌어 순서를 바꿀 때 놓을 자리를 알리는 선: 행 위 또는 아래의 가로 전체 선이다(한쪽 띠가 아니다).
 pub mod drop_marker {
     pub const LINE_WIDTH: f32 = 2.0;

@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position};
-use gpui_kit::{AppContext, Context, Window};
+use gpui_kit::{AppContext, Context, Entity, Window};
 use paddock_core::file_kind::{FileKind, file_name_of};
 use paddock_core::file_pane::FileTab;
 use paddock_core::markdown_view::View;
@@ -15,22 +15,50 @@ use paddock_core::unsaved::{
     saved_before_close_text, stays_unsaved_after_save,
 };
 use paddock_core::word_occurrence::{OccurrenceTrail, line_of, next_occurrence, word_at};
+use serde_json::Value;
 
 use crate::files::open::file_stamp;
 use crate::files::ops::SaveOutcome;
 use crate::files::pane::FileContent;
 use crate::files::text_view::{TextBody, scroll_to_line};
 use crate::files::write_service::WriteCommand;
+use crate::settings::{Settings, key};
 use crate::window_view::{Overlay, WorkWindow};
+
+/// 창이 쥐는 편집 설정: 편집할 때마다 설정 파일을 읽지 않도록 시작할 때와 설정을 바꿀 때만 읽어 둔다.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EditorSettings {
+    /// 자동 저장을 쓸지(`files.autoSave`).
+    pub auto_save: bool,
+    /// 자동 저장 대기 시간(`files.autoSaveDelay`).
+    pub auto_save_delay: Duration,
+    /// 긴 줄을 줄 바꿈할지(`editor.wordWrap`). 줄 바꿈 토글이 뒤집는 현재 상태이기도 하다.
+    pub word_wrap: bool,
+}
+
+impl EditorSettings {
+    /// 설정 파일을 읽어 만든다.
+    pub(crate) fn load() -> Self {
+        let settings = Settings::load();
+        let values = settings.values();
+        Self {
+            auto_save: values.auto_save(),
+            auto_save_delay: Duration::from_millis(values.auto_save_delay_ms()),
+            word_wrap: values.word_wrap(),
+        }
+    }
+}
 
 /// 상태 줄이 `Saved`를 보이는 시간.
 const SAVED_SHOWN: Duration = Duration::from_secs(SAVED_SHOWN_SECONDS);
 
 impl WorkWindow {
-    /// 편집기(`editor`)의 글자가 바뀌었다(사용자가 고쳤다). 그 편집기를 쥔 파일을 저장하지 않은 상태로 둔다. 되돌리기로 글자가 같아져도 저장하기 전에는 그대로다.
+    /// 편집기(`editor`)의 글자가 바뀌었다(사용자가 고쳤다). 그 편집기를 쥔 파일을 저장하지 않은 상태로 두고, 자동 저장이 켜져 있으면 저장을 예약한다.
+    /// 되돌리기로 글자가 같아져도 저장하기 전에는 그대로다.
     pub(crate) fn note_edited(
         &mut self,
         editor: gpui_kit::EntityId,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let path = self
@@ -40,8 +68,64 @@ impl WorkWindow {
             .cloned();
         if let Some(path) = path {
             self.unsaved.mark(&path);
+            self.schedule_auto_save(&path, window, cx);
         }
         cx.notify();
+    }
+
+    /// 자동 저장을 예약한다: 마지막으로 고친 뒤 `files.autoSaveDelay`(기본 1초)가 지나도록 더 고치지 않았으면 저장한다.
+    /// 고치는 동안에는 앞선 예약이 낡은 것이 되어 미뤄진다. 자동 저장을 끄면(`files.autoSave`가 `off`) 예약하지 않는다.
+    fn schedule_auto_save(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_settings.auto_save {
+            let token = self.quiet.note(path);
+            let delay = self.editor_settings.auto_save_delay;
+            let path = path.to_string();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update_in(cx, |this, _window, cx| {
+                    if this.quiet.is_latest(&path, token) {
+                        this.quiet.forget(&path);
+                        this.auto_save_file(&path, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// 자동 저장 시간이 됐다: 저장하지 않은 변경이 있고 사용자가 아직 디스크 변경을 고르지 않은 파일이 아니면 저장 명령을 보낸다.
+    /// 디스크가 바뀐 파일은 덮어쓰기 묻기·변경 띠가 이미 사용자의 선택을 기다리므로 자동으로 덮어쓰지 않는다.
+    /// 자동 저장이 디스크 변경과 부딪히면 타이핑 중에 묻기 창이 뜨지 않도록 변경 띠만 세운다(`auto_saving`). 쓰기 실패는 상태 줄이 알린다.
+    fn auto_save_file(
+        &mut self,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting_for_choice = self.disk_changed.contains(path)
+            || self.overwrite_queue.iter().any(|queued| queued == path)
+            || self.overlay == Overlay::OverwriteFile(path.to_string());
+        if self.unsaved.contains(path) && !waiting_for_choice && self.save_file_path(path, false, cx) {
+            self.auto_saving.insert(path.to_string());
+        }
+    }
+
+    /// 저장하지 않은 파일을 지금 모두 자동 저장한다(다른 탭으로 옮길 때). 자동 저장이 꺼져 있으면 아무것도 하지 않는다.
+    pub(crate) fn flush_auto_save(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor_settings.auto_save {
+            let paths: Vec<String> = self.unsaved.paths().cloned().collect();
+            for path in paths {
+                self.quiet.forget(&path);
+                self.auto_save_file(&path, cx);
+            }
+        }
     }
 
     /// 파일 열쇠(경로)의 편집기. 텍스트 탭이거나 Markdown 탭의 원문 보기(만들어져 있을 때)다.
@@ -148,6 +232,10 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         self.saving.remove(path);
+        // 자동 저장이 보낸 저장이라도 탭 닫기·종료가 그 결과를 기다리고 있으면 사용자가 고른 저장이므로 묻기 창을 띄운다.
+        let automatic = self.auto_saving.remove(path)
+            && !self.close_after_save.contains_key(path)
+            && !self.quit_saving.contains(path);
         let name = file_name_of(path);
         match outcome {
             SaveOutcome::Written(stamp) => {
@@ -158,6 +246,9 @@ impl WorkWindow {
                     self.text_body_of(path).is_some_and(|body| *body.editor.read(cx).value() != *text);
                 if !stays_unsaved_after_save(true, edited_meanwhile) {
                     self.unsaved.clear(path);
+                } else {
+                    // 저장하는 동안 더 고쳤다: 그동안 도착한 자동 저장 시간은 저장 중이라 건너뛰었으므로 다시 예약한다.
+                    self.schedule_auto_save(path, window, cx);
                 }
                 self.saved_flash = Some((path.to_string(), Instant::now()));
                 self.status = self.closed_while_saving.remove(path).then(|| saved_before_close_text(&name));
@@ -176,10 +267,12 @@ impl WorkWindow {
             SaveOutcome::Conflict => {
                 // 탭 닫기·종료는 그대로 기다린다(덮어쓰면 이어 가고 취소하면 멈춘다). 묻기 창이 이미 떠 있으면 차례를 기다리고, 그동안 띠가 알린다.
                 self.disk_changed.insert(path.to_string());
-                if !self.overwrite_queue.iter().any(|queued| queued == path) {
-                    self.overwrite_queue.push_back(path.to_string());
+                if !automatic {
+                    if !self.overwrite_queue.iter().any(|queued| queued == path) {
+                        self.overwrite_queue.push_back(path.to_string());
+                    }
+                    self.show_next_overwrite(window, cx);
                 }
-                self.show_next_overwrite(window, cx);
             }
             SaveOutcome::Failed(reason) => {
                 self.status = Some(save_failed_text(&name, &reason));
@@ -306,6 +399,10 @@ impl WorkWindow {
             }
             Some(FileShortcut::GoToLine) if has_editor => self.begin_go_to_line(window, cx),
             Some(FileShortcut::SelectNextOccurrence) => self.select_next_occurrence(Some(window), cx),
+            Some(FileShortcut::ToggleWordWrap) if has_editor => {
+                self.toggle_word_wrap(window, cx);
+                true
+            }
             // 파일 탭이 활성이면(편집기든 변경 비교든) 이 키는 앱이 가져간다. 고른 곳이 없으면 상태 줄에 알린다.
             Some(FileShortcut::AddReviewNote) if self.file_active() || self.detached_file_context.is_some() => {
                 self.begin_review_note(window, cx);
@@ -313,6 +410,25 @@ impl WorkWindow {
             }
             _ => false,
         }
+    }
+
+    /// 줄 바꿈을 켜고 끈다(Alt+Z, macOS는 Option+Z): 설정(`editor.wordWrap`)을 뒤집어 저장하고, 열려 있는 모든 편집기에 바로 적용한다.
+    /// 설정을 쓰지 못해도(상태 줄에 알린다) 이번 실행의 편집기는 바뀐다.
+    pub(crate) fn toggle_word_wrap(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 창이 쥔 현재 상태를 뒤집는다(설정 쓰기가 실패해도 다음 누름이 되돌려 준다).
+        let wrap = !self.editor_settings.word_wrap;
+        self.apply_setting(key::EDITOR_WORD_WRAP, Value::from(if wrap { "on" } else { "off" }), cx);
+        self.editor_settings.word_wrap = wrap;
+        let editors: Vec<Entity<EditorState>> =
+            self.file_views.keys().filter_map(|path| self.text_body_of(path)).map(|body| body.editor.clone()).collect();
+        for editor in editors {
+            editor.update(cx, |state, cx| state.set_soft_wrap(wrap, window, cx));
+        }
+        cx.notify();
     }
 
     /// 보이는 편집기가 있는 텍스트 본문: 텍스트 파일, 그리고 Markdown을 File·Both로 보는 동안의 원문. Preview로 보는 Markdown의 숨은 편집기는 없는 것으로 본다.
@@ -427,11 +543,34 @@ impl WorkWindow {
             .file_pane()
             .and_then(|pane| pane.tabs.get(index))
             .is_some_and(|tab| self.unsaved.contains(&tab.key()) && self.n_tabs_of(&tab.path) <= 1);
-        if asks {
+        // 자동 저장이 켜져 있으면 묻지 않고 저장한 뒤 닫는다(닫기는 저장이 끝났을 때 `finish_save`가 잇는다). 저장을 보낼 수 없을 때만 묻는다.
+        let saves_then_closes = asks && self.editor_settings.auto_save && self.close_file_tab_saving(index, cx);
+        if saves_then_closes {
+            cx.notify();
+        } else if asks {
             self.open_overlay(Overlay::CloseFile(index), window, cx);
         } else {
             self.close_file_tab_now(index, window, cx);
         }
+    }
+
+    /// `index`번째 파일 탭의 파일을 저장하고, 저장되면 탭을 닫도록 예약한다(묻기 창의 `Save`와 같은 흐름). 이미 저장 중이면 그 저장이 끝나기를 기다린다.
+    /// 저장 명령을 보낼 수 없으면 false다.
+    fn close_file_tab_saving(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let path = self.workspace.file_pane().and_then(|pane| pane.tabs.get(index)).map(|tab| tab.path.clone());
+        let group = self.workspace.view_key();
+        let mut started = false;
+        if let (Some(path), Some(group)) = (path, group)
+            && (self.saving.contains(&path) || self.save_file_path(&path, false, cx))
+        {
+            self.close_after_save.insert(path, group);
+            started = true;
+        }
+        started
     }
 
     /// 닫기 묻기 창의 파일 경로(창이 떠 있고 그 탭이 아직 있을 때).
@@ -521,6 +660,19 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         self.overlay = Overlay::None;
+        if !self.start_quit_saving(cx) {
+            self.status = Some(quit_save_blocked_text(self.unsaved.len()));
+            self.focus_selected(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 저장하지 않은 파일을 모두 저장 명령으로 보내고, 이미 저장 중인 파일과 함께 결과를 기다리는 집합(`quit_saving`)에 둔다.
+    /// 보낼 수도 기다릴 수도 없으면(고칠 수 없는 파일뿐) 집합을 건드리지 않고 false다.
+    pub(crate) fn start_quit_saving(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let mut waiting = self.save_all_unsaved(cx);
         let in_flight: Vec<String> = self.unsaved.paths().filter(|path| self.saving.contains(*path)).cloned().collect();
         for path in in_flight {
@@ -528,13 +680,11 @@ impl WorkWindow {
                 waiting.push(path);
             }
         }
-        if waiting.is_empty() {
-            self.status = Some(quit_save_blocked_text(self.unsaved.len()));
-            self.focus_selected(window, cx);
-        } else {
+        let started = !waiting.is_empty();
+        if started {
             self.quit_saving = waiting.into_iter().collect();
         }
-        cx.notify();
+        started
     }
 
     /// 종료 묻기에서 `Discard`: 저장하지 않은 변경을 버리고 창 닫기를 이어 간다.

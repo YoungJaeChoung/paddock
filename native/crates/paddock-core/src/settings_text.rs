@@ -47,6 +47,12 @@ pub mod key {
     pub const MEMORY_NOTICE_MINIMUM_MB: &str = "paddock.agents.memoryNoticeMinimumMb";
     /// WSL 일반 터미널의 `claude`가 Paddock 실행 래퍼를 거치게 `~/.bashrc`에 줄을 넣을지(`ask`·`on`·`off`, 기본 `ask`).
     pub const WSL_CLAUDE_LAUNCHER: &str = "paddock.wsl.claudeLauncher";
+    /// 고친 파일을 자동으로 저장할지(`off`이면 끔, 그 밖의 값이나 없으면 켬).
+    pub const FILES_AUTO_SAVE: &str = "files.autoSave";
+    /// 마지막으로 고친 뒤 자동 저장하기까지 기다리는 시간(밀리초, 기본 1000).
+    pub const FILES_AUTO_SAVE_DELAY: &str = "files.autoSaveDelay";
+    /// 편집기가 긴 줄을 창 폭에서 줄 바꿈할지(`off`이면 가로로 스크롤, 그 밖의 값이나 없으면 줄 바꿈).
+    pub const EDITOR_WORD_WRAP: &str = "editor.wordWrap";
 }
 
 /// 빠른 설정이 받아들이는 값의 범위.
@@ -65,6 +71,10 @@ pub mod limit {
     pub const MEMORY_NOTICE_MB_DEFAULT: u32 = 4096;
     pub const MEMORY_NOTICE_MB_STEP: u32 = 512;
     pub const MEMORY_NOTICE_MB_MAX: u32 = 65536;
+    /// 자동 저장 대기 시간(밀리초)의 기본값·하한·상한. 기존 앱의 `files.autoSaveDelay` 기본값과 같다.
+    pub const AUTO_SAVE_DELAY_MS_DEFAULT: u64 = 1000;
+    pub const AUTO_SAVE_DELAY_MS_MIN: u64 = 100;
+    pub const AUTO_SAVE_DELAY_MS_MAX: u64 = 60_000;
 }
 
 /// `files.exclude` 설정이 없을 때 숨기는 패턴. 기존 앱 번들 설정의 기본값과 같다.
@@ -434,6 +444,55 @@ impl SettingValues {
         self.get(key::COPY_ON_SELECTION).and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// 자동 저장을 쓸지. 설정이 `"off"`일 때만 끄고, 없거나 다른 값이면 켠다(기존 앱의 기본은 `afterDelay`).
+    ///
+    /// Examples
+    /// --------
+    /// | 설정 값            | 결과  |
+    /// |--------------------|-------|
+    /// | (없음)             | true  |
+    /// | `"afterDelay"`     | true  |
+    /// | `"off"`            | false |
+    /// | `false`·`3`        | true  |
+    pub fn auto_save(&self) -> bool {
+        self.get(key::FILES_AUTO_SAVE).and_then(Value::as_str) != Some("off")
+    }
+
+    /// 자동 저장 대기 시간(밀리초). 범위(100~60000) 밖은 가까운 끝으로 맞추고, 설정이 없거나 숫자가 아니면 1000이다.
+    ///
+    /// Examples
+    /// --------
+    /// | 설정 값        | 결과  |
+    /// |----------------|-------|
+    /// | (없음)·`"x"`   | 1000  |
+    /// | `2500`         | 2500  |
+    /// | `5`·`999999`   | 100·60000 |
+    pub fn auto_save_delay_ms(&self) -> u64 {
+        self.get(key::FILES_AUTO_SAVE_DELAY)
+            .and_then(Value::as_f64)
+            .filter(|delay| delay.is_finite())
+            .map_or(limit::AUTO_SAVE_DELAY_MS_DEFAULT, |delay| delay.round().max(0.0) as u64)
+            .clamp(limit::AUTO_SAVE_DELAY_MS_MIN, limit::AUTO_SAVE_DELAY_MS_MAX)
+    }
+
+    /// 편집기가 긴 줄을 줄 바꿈할지. 설정이 `"off"`나 `false`일 때만 끄고, 없거나 다른 값이면 켠다.
+    ///
+    /// Examples
+    /// --------
+    /// | 설정 값     | 결과  |
+    /// |-------------|-------|
+    /// | (없음)      | true  |
+    /// | `"on"`      | true  |
+    /// | `"off"`·`false` | false |
+    /// | `"bounded"` | true  |
+    pub fn word_wrap(&self) -> bool {
+        match self.get(key::EDITOR_WORD_WRAP) {
+            Some(Value::String(mode)) => mode != "off",
+            Some(Value::Bool(wrap)) => *wrap,
+            _ => true,
+        }
+    }
+
     /// 상태 줄 항목(`key::STATUS_BAR_*`)을 보일지. 설정이 없거나 불리언이 아니면 켠다.
     ///
     /// Examples
@@ -762,6 +821,38 @@ mod tests {
         assert_eq!(step_sidebar_indent(12, 1), 13);
         assert_eq!(step_sidebar_indent(limit::SIDEBAR_INDENT_MAX, 1), limit::SIDEBAR_INDENT_MAX);
         assert_eq!(step_sidebar_indent(limit::SIDEBAR_INDENT_MIN, -1), limit::SIDEBAR_INDENT_MIN);
+    }
+
+    #[test]
+    fn test_auto_save_is_on_unless_the_setting_is_off_and_the_delay_is_clamped() {
+        let values = |text: &str| SettingValues::from_texts(text, "");
+        assert!(values("").auto_save());
+        assert!(values(r#"{"files.autoSave": "afterDelay"}"#).auto_save());
+        assert!(values(r#"{"files.autoSave": "onFocusChange"}"#).auto_save());
+        assert!(!values(r#"{"files.autoSave": "off"}"#).auto_save());
+        assert!(values(r#"{"files.autoSave": false}"#).auto_save());
+        // 네이티브 값이 기존 앱의 값보다 먼저다.
+        assert!(
+            SettingValues::from_texts(r#"{"files.autoSave": "afterDelay"}"#, r#"{"files.autoSave": "off"}"#)
+                .auto_save()
+        );
+        assert_eq!(values("").auto_save_delay_ms(), 1000);
+        assert_eq!(values(r#"{"files.autoSaveDelay": 2500}"#).auto_save_delay_ms(), 2500);
+        assert_eq!(values(r#"{"files.autoSaveDelay": 5}"#).auto_save_delay_ms(), 100);
+        assert_eq!(values(r#"{"files.autoSaveDelay": 999999}"#).auto_save_delay_ms(), 60_000);
+        assert_eq!(values(r#"{"files.autoSaveDelay": -3}"#).auto_save_delay_ms(), 100);
+        assert_eq!(values(r#"{"files.autoSaveDelay": "x"}"#).auto_save_delay_ms(), 1000);
+    }
+
+    #[test]
+    fn test_word_wrap_is_on_unless_the_setting_is_off() {
+        let wrap = |text: &str| SettingValues::from_texts(text, "").word_wrap();
+        assert!(wrap(""));
+        assert!(wrap(r#"{"editor.wordWrap": "on"}"#));
+        assert!(wrap(r#"{"editor.wordWrap": "bounded"}"#));
+        assert!(!wrap(r#"{"editor.wordWrap": "off"}"#));
+        assert!(!wrap(r#"{"editor.wordWrap": false}"#));
+        assert!(wrap(r#"{"editor.wordWrap": 3}"#));
     }
 
     #[test]
