@@ -1,16 +1,25 @@
-//! 터미널 보기 안에서만 받는 조작의 규칙: 스크롤백 이동 키, 연달아 누른 횟수에 따른 선택 단위.
+//! 터미널 보기 안에서만 받는 조작의 규칙: 전체 선택·지우기·스크롤백 이동 키, 연달아 누른 횟수에 따른 선택 단위.
 //!
-//! 창 도구와 터미널 에뮬레이터의 타입을 모르는 순수 규칙이라 창 없이 시험한다.
+//! 창 도구와 터미널 에뮬레이터의 타입을 모르는 순수 규칙이라 창 없이 시험한다. 키 체계(`ShortcutScheme`)를 인자로 받아 두 체계를 한 운영체제에서 모두 시험한다.
 //!
-//! | 동작             | Windows·Linux         | macOS                 |
-//! |------------------|-----------------------|-----------------------|
+//! | 동작             | Windows·Linux       | macOS |
+//! |------------------|---------------------|-------|
+//! | 전체 선택        | Ctrl+Shift+A        | Cmd+A |
+//! | 지우기           | Ctrl+Shift+K        | Cmd+K |
 //! | 한 화면 위·아래  | Shift+PageUp·PageDown | Shift+PageUp·PageDown |
-//! | 맨 위·맨 아래    | Shift+Home·End        | Shift+Home·End        |
-use crate::key_encoding::KeyInput;
+//! | 맨 위·맨 아래    | Shift+Home·End      | Shift+Home·End |
+//!
+//! Windows·Linux에서 평 Ctrl+A(줄 처음)·Ctrl+K(줄 끝까지 지우기)는 셸의 키라 가져가지 않는다. 앱 키의 관례(Ctrl+Shift+글자)를 따르고,
+//! Ctrl+Shift+A는 Windows Terminal의 전체 선택, Ctrl+Shift+K는 Konsole의 지우기와 같은 키다. 두 키 모두 앱 단축키(`app_shortcut`)와 겹치지 않는다.
+use crate::key_encoding::{KeyInput, ShortcutScheme};
 
 /// 터미널 보기가 스스로 처리하는 조작. 셸·프로그램에 바이트로 보내지 않는다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalAction {
+    /// 스크롤백과 화면의 글자 전체를 고른다.
+    SelectAll,
+    /// 스크롤백과 화면을 비운다. 커서가 있는 줄(프롬프트)은 맨 위로 올려 남긴다.
+    Clear,
     /// 스크롤백을 한 화면 위·아래로 움직인다.
     ScrollPageUp,
     ScrollPageDown,
@@ -25,19 +34,38 @@ pub enum TerminalAction {
 ///
 /// Examples
 /// --------
-/// | 키                 | 대체 화면 | 결과            |
-/// |--------------------|-----------|-----------------|
-/// | Shift+PageUp       | 아니오    | `ScrollPageUp`  |
-/// | Shift+End          | 아니오    | `ScrollToBottom` |
-/// | Shift+PageUp       | 예        | None(프로그램으로) |
-/// | PageUp             | -         | None            |
+/// | 체계    | 키                 | 대체 화면 | 결과            |
+/// |---------|--------------------|-----------|-----------------|
+/// | Ctrl    | Ctrl+Shift+A       | -         | `SelectAll`     |
+/// | Ctrl    | Ctrl+Shift+K       | -         | `Clear`         |
+/// | Ctrl    | Ctrl+A · Ctrl+K    | -         | None(셸의 키)   |
+/// | Command | Cmd+A · Cmd+K      | -         | `SelectAll` · `Clear` |
+/// | Command | Ctrl+A             | -         | None(셸의 키)   |
+/// | 둘 다   | Shift+PageUp       | 아니오    | `ScrollPageUp`  |
+/// | 둘 다   | Shift+End          | 아니오    | `ScrollToBottom` |
+/// | 둘 다   | Shift+PageUp       | 예        | None(프로그램으로) |
+/// | 둘 다   | PageUp             | -         | None            |
 pub fn terminal_action(
     input: &KeyInput<'_>,
     alt_screen: bool,
+    scheme: ShortcutScheme,
 ) -> Option<TerminalAction> {
+    // 앱 키: Windows·Linux는 Ctrl+Shift, macOS는 Shift 없는 Cmd다.
+    let app_key = scheme.primary(input)
+        && !input.alt
+        && match scheme {
+            ShortcutScheme::Ctrl => input.shift,
+            ShortcutScheme::Command => !input.shift,
+        };
     let shift_only = input.shift && !input.control && !input.alt && !input.command;
     let mut result = None;
-    if shift_only && !alt_screen {
+    if app_key {
+        result = match input.key {
+            "a" => Some(TerminalAction::SelectAll),
+            "k" => Some(TerminalAction::Clear),
+            _ => None,
+        };
+    } else if shift_only && !alt_screen {
         result = match input.key {
             "pageup" => Some(TerminalAction::ScrollPageUp),
             "pagedown" => Some(TerminalAction::ScrollPageDown),
@@ -81,28 +109,73 @@ pub fn selection_unit(click_count: usize) -> SelectionUnit {
 mod tests {
     use super::*;
 
+    const MAC: ShortcutScheme = ShortcutScheme::Command;
+    const CTRL: ShortcutScheme = ShortcutScheme::Ctrl;
+
     fn key(name: &str) -> KeyInput<'_> {
         KeyInput { key: name, ..Default::default() }
     }
 
     #[test]
+    fn test_select_all_and_clear_use_ctrl_shift_on_windows_and_linux_and_leave_plain_ctrl_to_the_shell() {
+        let ctrl_shift = |name| KeyInput { control: true, shift: true, ..key(name) };
+        let ctrl = |name| KeyInput { control: true, ..key(name) };
+        assert_eq!(terminal_action(&ctrl_shift("a"), false, CTRL), Some(TerminalAction::SelectAll));
+        assert_eq!(terminal_action(&ctrl_shift("k"), true, CTRL), Some(TerminalAction::Clear));
+        // 평 Ctrl+A·Ctrl+K는 셸의 줄 처음·줄 끝까지 지우기다.
+        assert_eq!(terminal_action(&ctrl("a"), false, CTRL), None);
+        assert_eq!(terminal_action(&ctrl("k"), false, CTRL), None);
+        // Alt·Win이 더해지면 아니다.
+        assert_eq!(terminal_action(&KeyInput { alt: true, ..ctrl_shift("a") }, false, CTRL), None);
+        assert_eq!(terminal_action(&KeyInput { command: true, ..ctrl_shift("a") }, false, CTRL), None);
+        // Windows·Linux 체계에서 Win+A는 시스템 몫이다.
+        assert_eq!(terminal_action(&KeyInput { command: true, ..key("a") }, false, CTRL), None);
+    }
+
+    #[test]
+    fn test_select_all_and_clear_are_cmd_a_and_cmd_k_on_macos_and_ctrl_keys_stay_with_the_shell() {
+        let cmd = |name| KeyInput { command: true, ..key(name) };
+        assert_eq!(terminal_action(&cmd("a"), false, MAC), Some(TerminalAction::SelectAll));
+        assert_eq!(terminal_action(&cmd("k"), false, MAC), Some(TerminalAction::Clear));
+        assert_eq!(terminal_action(&KeyInput { shift: true, ..cmd("a") }, false, MAC), None);
+        assert_eq!(terminal_action(&KeyInput { control: true, ..key("a") }, false, MAC), None);
+        assert_eq!(terminal_action(&KeyInput { control: true, shift: true, ..key("k") }, false, MAC), None);
+    }
+
+    #[test]
     fn test_shift_page_and_home_end_keys_move_the_scrollback_except_on_the_alternate_screen() {
         let shift = |name| KeyInput { shift: true, ..key(name) };
-        let table = [
-            ("pageup", TerminalAction::ScrollPageUp),
-            ("pagedown", TerminalAction::ScrollPageDown),
-            ("home", TerminalAction::ScrollToTop),
-            ("end", TerminalAction::ScrollToBottom),
+        for scheme in [CTRL, MAC] {
+            let table = [
+                ("pageup", TerminalAction::ScrollPageUp),
+                ("pagedown", TerminalAction::ScrollPageDown),
+                ("home", TerminalAction::ScrollToTop),
+                ("end", TerminalAction::ScrollToBottom),
+            ];
+            for (name, expected) in table {
+                assert_eq!(terminal_action(&shift(name), false, scheme), Some(expected), "{name} {scheme:?}");
+                // 대체 화면(vim·less)에서는 프로그램이 키를 받는다.
+                assert_eq!(terminal_action(&shift(name), true, scheme), None, "{name} {scheme:?}");
+                // Shift 없는 키와 다른 수식 키가 더해진 키는 지금처럼 셸로 간다.
+                assert_eq!(terminal_action(&key(name), false, scheme), None);
+                assert_eq!(terminal_action(&KeyInput { control: true, ..shift(name) }, false, scheme), None);
+                assert_eq!(terminal_action(&KeyInput { alt: true, ..shift(name) }, false, scheme), None);
+            }
+        }
+    }
+
+    #[test]
+    fn test_terminal_keys_do_not_overlap_the_app_shortcuts() {
+        use crate::app_shortcut::app_shortcut;
+        let keys = [
+            (KeyInput { control: true, shift: true, ..key("a") }, CTRL),
+            (KeyInput { control: true, shift: true, ..key("k") }, CTRL),
+            (KeyInput { command: true, ..key("a") }, MAC),
+            (KeyInput { command: true, ..key("k") }, MAC),
         ];
-        for (name, expected) in table {
-            assert_eq!(terminal_action(&shift(name), false), Some(expected), "{name}");
-            // 대체 화면(vim·less)에서는 프로그램이 키를 받는다.
-            assert_eq!(terminal_action(&shift(name), true), None, "{name}");
-            // Shift 없는 키와 다른 수식 키가 더해진 키는 지금처럼 셸로 간다.
-            assert_eq!(terminal_action(&key(name), false), None);
-            assert_eq!(terminal_action(&KeyInput { control: true, ..shift(name) }, false), None);
-            assert_eq!(terminal_action(&KeyInput { alt: true, ..shift(name) }, false), None);
-            assert_eq!(terminal_action(&KeyInput { command: true, ..shift(name) }, false), None);
+        for (input, scheme) in keys {
+            assert!(terminal_action(&input, false, scheme).is_some(), "{input:?}");
+            assert_eq!(app_shortcut(&input, scheme), None, "{input:?}");
         }
     }
 

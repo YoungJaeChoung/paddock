@@ -473,9 +473,10 @@ impl TerminalView {
             ShortcutScheme::Ctrl => self.grid.shown_text(),
         };
         let clipboard = clipboard_key(&input, selected.is_some(), scheme);
-        // 스크롤백 이동 키처럼 터미널 보기가 스스로 처리하는 키는 셸·프로그램에 보내지 않는다.
+        // 전체 선택·지우기·스크롤백 이동 키처럼 터미널 보기가 스스로 처리하는 키는 셸·프로그램에 보내지 않는다.
+        // Windows·Linux는 Ctrl+Shift+A·Ctrl+Shift+K(평 Ctrl+A·Ctrl+K는 셸의 키), macOS는 Cmd+A·Cmd+K다.
         let alt_screen = self.grid.term.lock().mode().contains(TermMode::ALT_SCREEN);
-        let action = terminal_action(&input, alt_screen);
+        let action = terminal_action(&input, alt_screen, scheme);
         if let Some(action) = action {
             self.run_action(action, cx);
             cx.stop_propagation();
@@ -519,16 +520,43 @@ impl TerminalView {
         action: TerminalAction,
         cx: &mut Context<Self>,
     ) {
-        let scroll = match action {
-            TerminalAction::ScrollPageUp => Scroll::PageUp,
-            TerminalAction::ScrollPageDown => Scroll::PageDown,
-            TerminalAction::ScrollToTop => Scroll::Top,
-            TerminalAction::ScrollToBottom => Scroll::Bottom,
-        };
-        self.grid.term.lock().scroll_display(scroll);
-        // 보이는 글자가 바뀌었으니 밑줄 자리도 다시 정한다.
+        match action {
+            TerminalAction::SelectAll => self.select_all(cx),
+            TerminalAction::Clear => self.clear(),
+            TerminalAction::ScrollPageUp => self.scroll(Scroll::PageUp),
+            TerminalAction::ScrollPageDown => self.scroll(Scroll::PageDown),
+            TerminalAction::ScrollToTop => self.scroll(Scroll::Top),
+            TerminalAction::ScrollToBottom => self.scroll(Scroll::Bottom),
+        }
+        // 보이는 글자가 바뀌었을 수 있으니 밑줄 자리도 다시 정한다.
         self.refresh_link(cx);
         cx.notify();
+    }
+
+    /// 스크롤백을 움직인다.
+    fn scroll(
+        &mut self,
+        scroll: Scroll,
+    ) {
+        self.grid.term.lock().scroll_display(scroll);
+    }
+
+    /// 스크롤백과 화면의 글자 전체를 고른다. 끌어 고른 것과 같아서, 설정 `copy on selection`이 켜져 있으면 바로 복사한다.
+    fn select_all(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragging = None;
+        let selected = self.grid.select_all();
+        if let Some(text) = copy_on_selection_text(crate::look::copy_on_selection(), true, selected) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// 스크롤백과 화면을 비운다. 커서가 있는 줄(프롬프트)은 맨 위로 올려 남긴다.
+    fn clear(&mut self) {
+        self.dragging = None;
+        self.grid.clear();
     }
 
     /// 글자를 터미널에 붙여 넣는다(프로그램이 붙여넣기 감싸기를 켰으면 감싼다). 입력이 있었으니 선택은 풀리고 화면은 맨 아래로 돌아온다.
