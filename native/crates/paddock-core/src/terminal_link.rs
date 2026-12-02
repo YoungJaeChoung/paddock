@@ -1,4 +1,5 @@
 //! 터미널 글자 위의 파일 경로 링크: 한 줄에서 경로꼴 글자를 찾고(`find_paths`), 터미널의 현재 폴더 기준으로 실제 경로를 만든다(`resolve`).
+//! 웹 주소 링크(`http://`·`https://`)도 찾는다(`find_urls`). 주소가 든 글자는 경로 링크가 아니므로 두 링크는 겹치지 않는다.
 //!
 //! 링크는 경로꼴 후보일 뿐이고, 실제 파일인지는 부르는 쪽이 파일 시스템에서 확인한다. 이 모듈은 파일 시스템을 모른다.
 
@@ -13,6 +14,84 @@ pub struct LinkSpan {
     pub path: String,
     pub line: Option<u32>,
     pub column: Option<u32>,
+}
+
+/// 줄 안의 웹 주소 링크 하나. 위치는 글자(char) 단위다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UrlSpan {
+    /// 주소가 시작하는 글자 번호(0부터).
+    pub start: usize,
+    /// 주소 글자의 길이.
+    pub len: usize,
+    /// 브라우저에 넘길 주소 글자(`http://`·`https://`로 시작한다).
+    pub url: String,
+}
+
+/// 한 줄에서 웹 주소(`http://`·`https://`로 시작하는 글자)를 모두 찾는다. 공백과 따옴표로 글자를 끊고, 글자 안에서 주소가 시작하는 곳부터 주소로 본다.
+/// 끝의 문장부호(`.`·`,`·`;`·`:`·`!`·`?`)와 짝이 맞지 않는 닫는 괄호는 뗀다 — 주소 안에 여는 괄호가 있으면 닫는 괄호는 주소의 일부다.
+/// `://` 뒤에 영숫자가 없으면 주소가 아니다. 다른 방식(`ftp://`·`file://`)은 찾지 않는다.
+///
+/// Examples
+/// --------
+/// | 줄                                       | 주소                                  |
+/// |------------------------------------------|---------------------------------------|
+/// | `see https://example.com/a.`             | `https://example.com/a`               |
+/// | `(docs: https://x.dev/p?q=1)`            | `https://x.dev/p?q=1`                 |
+/// | `https://en.wikipedia.org/wiki/A_(b)`    | `https://en.wikipedia.org/wiki/A_(b)` |
+/// | `url=http://h:8080/x,`                   | `http://h:8080/x`                     |
+/// | `https://` · `ftp://h/x`                 | (없음)                                |
+pub fn find_urls(line: &str) -> Vec<UrlSpan> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut spans = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if is_word_break(chars[index]) {
+            index += 1;
+        } else {
+            let begin = index;
+            while index < chars.len() && !is_word_break(chars[index]) {
+                index += 1;
+            }
+            spans.extend(url_in(&chars, begin, index));
+        }
+    }
+    spans
+}
+
+/// 글자 `chars[begin..end]` 안에 웹 주소가 있으면 그 주소를 돌려준다.
+fn url_in(
+    chars: &[char],
+    begin: usize,
+    end: usize,
+) -> Option<UrlSpan> {
+    let word: String = chars[begin..end].iter().collect::<String>().to_ascii_lowercase();
+    // 글자 안에서 주소가 시작하는 곳(`url=https://…`·`<https://…>`). 소문자로 바꿔도 ASCII 바깥 글자의 바이트 수는 그대로라 글자 번호를 셀 수 있다.
+    let scheme_at =
+        ["https://", "http://"].iter().filter_map(|scheme| word.find(scheme).map(|at| (at, scheme.len()))).min();
+    scheme_at.and_then(|(byte_at, scheme_len)| {
+        let start = begin + word[..byte_at].chars().count();
+        let host_at = start + scheme_len;
+        let mut stop = end;
+        loop {
+            let last = chars[stop - 1];
+            let opened = |open: char| chars[start..stop].iter().filter(|&&c| c == open).count();
+            let unmatched = match last {
+                ')' => opened('(') < opened(')'),
+                ']' => opened('[') < opened(']'),
+                '}' => opened('{') < opened('}'),
+                '>' => opened('<') < opened('>'),
+                '.' | ',' | ';' | ':' | '!' | '?' => true,
+                _ => false,
+            };
+            if unmatched && stop > host_at {
+                stop -= 1;
+            } else {
+                break;
+            }
+        }
+        let has_host = chars.get(host_at).is_some_and(|c| c.is_alphanumeric()) && stop > host_at;
+        has_host.then(|| UrlSpan { start, len: stop - start, url: chars[start..stop].iter().collect() })
+    })
 }
 
 /// 글자가 경로 표시(`.`·`..`·`~`)뿐인지. 뒤에 줄·칸 번호(`:12`)가 붙어도 같다.
@@ -332,6 +411,41 @@ mod tests {
         }
         assert_eq!(texts("a.js, b/c"), ["a.js", "b/c"]);
         assert_eq!(texts("\"my/path.txt\" and `lib/x.rs:3`"), ["my/path.txt", "lib/x.rs:3"]);
+    }
+
+    fn urls(line: &str) -> Vec<String> {
+        find_urls(line).into_iter().map(|span| span.url).collect()
+    }
+
+    #[test]
+    fn test_c_link_6_web_addresses_are_found_with_trailing_punctuation_and_unmatched_brackets_dropped() {
+        let table = [
+            ("see https://example.com/a.", "https://example.com/a"),
+            ("(docs: https://x.dev/p?q=1)", "https://x.dev/p?q=1"),
+            ("https://en.wikipedia.org/wiki/A_(b)", "https://en.wikipedia.org/wiki/A_(b)"),
+            ("url=http://h:8080/x,", "http://h:8080/x"),
+            ("<https://x.dev/a>", "https://x.dev/a"),
+            ("\"https://x.dev/q\" done", "https://x.dev/q"),
+            ("HTTPS://X.DEV/Up", "HTTPS://X.DEV/Up"),
+        ];
+        for (line, expected) in table {
+            assert_eq!(urls(line), [expected], "{line}");
+        }
+        for line in ["https://", "https://.", "ftp://h/x", "file:///etc/hosts", "http:/x.com", "see example.com"] {
+            assert_eq!(urls(line), Vec::<String>::new(), "{line}");
+        }
+        assert_eq!(urls("a http://a.io b https://b.io/c"), ["http://a.io", "https://b.io/c"]);
+    }
+
+    #[test]
+    fn test_c_link_7_web_address_positions_are_in_characters_and_never_overlap_path_links() {
+        // 위치는 글자 단위다(앞의 한글 두 글자도 한 글자씩 센다).
+        let span = &find_urls("\u{d55c}\u{ae00} url=https://a.io/x.js now")[0];
+        assert_eq!((span.start, span.len), (7, 17));
+        // 주소 글자는 확장자가 있어도 경로 링크가 아니고, 같은 줄의 경로는 그대로 경로 링크다.
+        let line = "open https://a.io/x.js or src/x.js";
+        assert_eq!(urls(line), ["https://a.io/x.js"]);
+        assert_eq!(texts(line), ["src/x.js"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use alacritty_terminal::grid::Dimensions;
 
-use paddock_core::terminal_link::{LinkSpan, find_paths, resolve};
+use paddock_core::terminal_link::{LinkSpan, find_paths, find_urls, resolve};
 use unicode_width::UnicodeWidthChar;
 
 use crate::terminal::grid::Grid;
@@ -16,6 +16,14 @@ use crate::terminal::grid::Grid;
 pub struct RowLink {
     pub span: LinkSpan,
     /// 글자가 놓인 칸(왼쪽 포함, 오른쪽 제외).
+    pub columns: Range<usize>,
+}
+
+/// 화면 한 줄 안의 웹 주소 하나와 그것이 차지하는 칸 범위.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowUrl {
+    pub url: String,
+    /// 주소 글자가 놓인 칸(왼쪽 포함, 오른쪽 제외).
     pub columns: Range<usize>,
 }
 
@@ -42,13 +50,53 @@ pub fn links_in_row(
     find_paths(text)
         .into_iter()
         .filter_map(|span| {
-            let first = columns.get(span.start).copied()?;
-            let last_index = span.start + span.len - 1;
-            let last = columns.get(last_index).copied()?;
-            let width = chars.get(last_index).and_then(|c| c.width()).unwrap_or(1).max(1);
-            Some(RowLink { span, columns: first..last + width })
+            let cells = cell_range(&chars, columns, span.start, span.len)?;
+            Some(RowLink { span, columns: cells })
         })
         .collect()
+}
+
+/// 줄의 글자(`text`)와 글자마다의 시작 칸(`columns`)에서 웹 주소를 모두 찾는다. 칸 범위는 `links_in_row`와 같은 규칙이다.
+///
+/// Examples
+/// --------
+/// | 글자                  | 주소              | 칸 범위 |
+/// |-----------------------|-------------------|---------|
+/// | `go https://a.io.`    | `https://a.io`    | 3..15   |
+pub fn urls_in_row(
+    text: &str,
+    columns: &[usize],
+) -> Vec<RowUrl> {
+    let chars: Vec<char> = text.chars().collect();
+    find_urls(text)
+        .into_iter()
+        .filter_map(|span| {
+            let cells = cell_range(&chars, columns, span.start, span.len)?;
+            Some(RowUrl { url: span.url, columns: cells })
+        })
+        .collect()
+}
+
+/// 글자 번호 `start`부터 `len`글자가 차지하는 칸 범위. 끝은 마지막 글자의 너비(전각 2칸)까지 포함한다. 글자 번호가 줄 밖이면 None이다.
+fn cell_range(
+    chars: &[char],
+    columns: &[usize],
+    start: usize,
+    len: usize,
+) -> Option<Range<usize>> {
+    let first = columns.get(start).copied()?;
+    let last_index = start + len - 1;
+    let last = columns.get(last_index).copied()?;
+    let width = chars.get(last_index).and_then(|c| c.width()).unwrap_or(1).max(1);
+    Some(first..last + width)
+}
+
+/// `column`칸 위에 놓인 웹 주소.
+pub fn url_at(
+    urls: &[RowUrl],
+    column: usize,
+) -> Option<&RowUrl> {
+    urls.iter().find(|url| url.columns.contains(&column))
 }
 
 /// `column`칸 위에 놓인 링크.
@@ -127,6 +175,21 @@ mod tests {
         let (text, columns) = grid.row_cells(1);
         let links = links_in_row(&text, &columns);
         assert_eq!(links[0].columns, 5..11, "the two wide characters take four cells");
+    }
+
+    #[test]
+    fn test_web_addresses_get_the_cell_columns_of_their_characters_and_are_not_path_links() {
+        let grid = grid_with("go https://a.io.\r\n\u{d55c} http://b.io/x.js");
+        let (text, columns) = grid.row_cells(0);
+        let urls = urls_in_row(&text, &columns);
+        assert_eq!(urls, [RowUrl { url: "https://a.io".to_string(), columns: 3..15 }]);
+        assert!(url_at(&urls, 14).is_some());
+        assert!(url_at(&urls, 15).is_none());
+        assert!(links_in_row(&text, &columns).is_empty());
+        let (text, columns) = grid.row_cells(1);
+        let urls = urls_in_row(&text, &columns);
+        assert_eq!(urls[0].columns, 3..19, "the wide character before the address takes two cells");
+        assert!(links_in_row(&text, &columns).is_empty(), "an address ending in .js is not a file path link");
     }
 
     #[test]

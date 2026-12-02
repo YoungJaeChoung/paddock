@@ -35,7 +35,9 @@ use crate::terminal::grid::Grid;
 use crate::terminal::ime::{ImeState, SentComposition, cells_before};
 use crate::terminal::paint::{GlyphCache, PaintInfo, PaintInputs, hsla, paint_grid};
 use crate::terminal::palette::default_bg;
-use crate::terminal_link::{Target, home_folder, is_file, link_at, links_in_row, target_of, terminal_cwd};
+use crate::terminal_link::{
+    Target, home_folder, is_file, link_at, links_in_row, target_of, terminal_cwd, url_at, urls_in_row,
+};
 
 /// 출력이 들어왔는지 확인해 다시 그리는 간격(약 60Hz).
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
@@ -56,12 +58,19 @@ pub struct OpenLink {
     pub target: Target,
 }
 
-/// Ctrl을 누른 채 올린 글자가 가리키는 실제 파일.
+/// 링크 키를 누른 채 올린 글자가 가리키는 실제 파일이나 웹 주소.
 struct HoverLink {
     /// 화면 줄(위에서 0부터).
     row: i32,
     columns: Range<usize>,
-    target: Target,
+    target: LinkTarget,
+}
+
+/// 링크가 여는 것: 파일은 창이 파일 탭으로 열고, 웹 주소는 기본 브라우저가 연다.
+#[derive(Clone)]
+enum LinkTarget {
+    File(Target),
+    Url(String),
 }
 
 pub struct TerminalView {
@@ -77,7 +86,8 @@ pub struct TerminalView {
     reported_cell: Option<(usize, usize)>,
     /// 한글 조합 상태. 조합 중 글자는 확정될 때까지 PTY에 보내지 않는다.
     ime: ImeState,
-    /// 링크 키(Windows·Linux는 Ctrl, macOS는 Cmd)를 누른 채 올린 글자가 실제 파일을 가리킬 때의 링크. 밑줄이 그어지고 링크 키+클릭이 이 파일을 연다.
+    /// 링크 키(Windows·Linux는 Ctrl, macOS는 Cmd)를 누른 채 올린 글자가 실제 파일이나 웹 주소(`http://`·`https://`)를 가리킬 때의 링크.
+    /// 밑줄이 그어지고 링크 키+클릭이 파일을 파일 탭으로, 주소를 기본 브라우저로 연다.
     link: Option<HoverLink>,
     /// 마우스의 마지막 위치와 링크 키가 눌려 있는지. 링크 키만 누르거나 떼도 링크를 다시 정하는 데 쓴다.
     pointer: Option<(Pixels, Pixels)>,
@@ -344,8 +354,8 @@ impl TerminalView {
         }
     }
 
-    /// 마우스 아래 글자가 실제 파일을 가리키는 경로이고 링크 키가 눌려 있으면 링크로 정하고, 아니면 링크를 지운다.
-    /// 파일 여부는 작업 스레드에서 확인한다 — 확인 결과가 오기 전에는 링크가 없고, 오면 다시 이 함수가 불려 밑줄이 생긴다.
+    /// 마우스 아래 글자가 웹 주소이거나 실제 파일을 가리키는 경로이고 링크 키가 눌려 있으면 링크로 정하고, 아니면 링크를 지운다.
+    /// 웹 주소는 바로 링크가 된다. 파일 여부는 작업 스레드에서 확인한다 — 확인 결과가 오기 전에는 링크가 없고, 오면 다시 이 함수가 불려 밑줄이 생긴다.
     fn refresh_link(
         &mut self,
         cx: &mut Context<Self>,
@@ -356,16 +366,20 @@ impl TerminalView {
             let (point, _) = self.cell_at(x, y);
             let row = point.line.0 + self.grid.term.lock().grid().display_offset() as i32;
             let (text, columns) = self.grid.row_cells(row);
+            let urls = urls_in_row(&text, &columns);
             let links = links_in_row(&text, &columns);
             let target = link_at(&links, point.column.0).and_then(|link| {
                 target_of(link, terminal_cwd(&self.grid).as_deref(), home_folder().as_deref())
                     .map(|target| (link.columns.clone(), target))
             });
-            if let Some((columns, target)) = target {
+            // 주소와 경로는 같은 글자에서 함께 찾아지지 않는다(주소가 든 글자는 경로가 아니다).
+            if let Some(url) = url_at(&urls, point.column.0) {
+                found = Some(HoverLink { row, columns: url.columns.clone(), target: LinkTarget::Url(url.url.clone()) });
+            } else if let Some((columns, target)) = target {
                 match self.file_checks.get(&target.path) {
                     Some((at, is_file)) if at.elapsed() < link_check::TTL => {
                         if *is_file {
-                            found = Some(HoverLink { row, columns, target });
+                            found = Some(HoverLink { row, columns, target: LinkTarget::File(target) });
                         }
                     }
                     _ => self.check_file(target.path, cx),
@@ -758,12 +772,16 @@ impl Render for TerminalView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                    // 링크 키(Windows·Linux Ctrl, macOS Cmd)+클릭이 파일 경로 위면 그 파일을 열고, 그 밖의 클릭은 글자 선택을 시작한다.
+                    // 링크 키(Windows·Linux Ctrl, macOS Cmd)+클릭이 파일 경로 위면 그 파일을 열고, 웹 주소 위면 기본 브라우저로 연다.
+                    // 그 밖의 클릭은 글자 선택을 시작한다.
                     let opened =
                         this.link.as_ref().filter(|_| link_key(&event.modifiers)).map(|link| link.target.clone());
                     // 마우스 보고 모드인 프로그램(Claude Code·vim 등)에는 누름을 알린다. Shift·Option을 누르면 그래도 글자 선택이다.
                     if let Some(target) = opened {
-                        cx.emit(OpenLink { target });
+                        match target {
+                            LinkTarget::File(target) => cx.emit(OpenLink { target }),
+                            LinkTarget::Url(url) => cx.open_url(&url),
+                        }
                         cx.notify();
                     } else {
                         this.press_mouse(MouseButton::Left, event, cx);
