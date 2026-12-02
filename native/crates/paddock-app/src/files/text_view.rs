@@ -166,13 +166,14 @@ pub fn build_text(
     // 변경 알림은 편집기 자신으로 파일을 찾는다: 이름이 바뀐 파일의 편집기는 새 경로 밑으로 옮겨 가므로 만들 때의 경로를 쥐고 있으면 안 된다.
     let occurrence_trail = Rc::new(RefCell::new(None));
     let trail_for_changes = occurrence_trail.clone();
-    let _changes = cx.subscribe_in(&editor, window, move |this: &mut WorkWindow, editor, event: &InputEvent, _, cx| {
-        if matches!(event, InputEvent::Change) {
-            // 글이 고쳐지면 "다음 같은 글자" 기록의 위치가 낡는다(같은 길이로 고쳐도).
-            trail_for_changes.borrow_mut().take();
-            this.note_edited(editor.entity_id(), cx);
-        }
-    });
+    let _changes =
+        cx.subscribe_in(&editor, window, move |this: &mut WorkWindow, editor, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                // 글이 고쳐지면 "다음 같은 글자" 기록의 위치가 낡는다(같은 길이로 고쳐도).
+                trail_for_changes.borrow_mut().take();
+                this.note_edited(editor.entity_id(), window, cx);
+            }
+        });
     let seen_search_revision = Cell::new(0_u64);
     let _unfold_on_search = cx.observe(&editor, move |_this: &mut WorkWindow, editor, cx| {
         let revision = editor.read(cx).search_activation_revision();

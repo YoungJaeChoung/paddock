@@ -370,7 +370,10 @@ function Start-Case($name, $extra, [bool]$useWsl = $false, [bool]$logger = $fals
     Use-TestHome $script:caseHome
     $native = Join-Path $script:caseHome '.paddock\native'
     New-Item -ItemType Directory -Force $native | Out-Null
-    if (-not $useWsl) { [IO.File]::WriteAllText((Join-Path $native 'settings.json'), '{ "terminal.integrated.defaultProfile.windows": "PowerShell" }') }
+    # 자동 저장은 끈다: 저장하지 않은 상태·닫기 묻기를 확인하는 사례가 편집 직후의 상태를 기다리기 때문이다.
+    $caseSettings = '"files.autoSave": "off"'
+    if (-not $useWsl) { $caseSettings += ', "terminal.integrated.defaultProfile.windows": "PowerShell"' }
+    [IO.File]::WriteAllText((Join-Path $native 'settings.json'), "{ $caseSettings }")
     $port = if ($script:listener) { $script:listener.LocalEndpoint.Port } else { 9 }
     $script:proj = New-Fixture $script:caseHome $port
     $script:keys = Join-Path $script:caseOut 'keys.log'

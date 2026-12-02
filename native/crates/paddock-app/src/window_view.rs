@@ -1236,6 +1236,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         if self.workspace.select(id) {
+            self.flush_auto_save(cx);
             self.tab_bar_focused = false;
             self.set_active(Active::Terminal);
             // 사용자가 직접 고른 터미널은 확인한 것이다.
@@ -1255,6 +1256,7 @@ impl WorkWindow {
         let order = self.workspace.tab_order();
         let next = self.active_tab().and_then(|current| tab_target(&order, &current, target).copied());
         if let Some(next) = next {
+            self.flush_auto_save(cx);
             self.activate_tab(next);
             // 키보드로 옮긴 탭은 가려져 있으면 보이는 곳으로 스크롤한다(마우스로 고른 탭은 그 자리에 있다).
             self.reveal_selected.set(true);
@@ -2420,8 +2422,10 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         // 저장하지 않은 파일이 있으면 터미널 종료 묻기보다 먼저 저장 여부를 묻는다(저장하거나 버리기로 한 뒤에는 건너뛴다).
+        // 자동 저장이 켜져 있으면 묻지 않고 모두 저장하며, 다 저장되면 `finish_save`가 창 닫기를 잇는다. 저장을 보낼 수 없을 때만 묻는다.
         let asks_unsaved = !self.quit_confirmed && !self.quit_unsaved_resolved && !self.unsaved.is_empty();
-        if asks_unsaved {
+        let saves_then_closes = asks_unsaved && Settings::load().values().auto_save() && self.start_quit_saving(cx);
+        if asks_unsaved && !saves_then_closes {
             self.open_overlay(Overlay::QuitUnsaved, window, cx);
         }
         let close_now = !asks_unsaved
