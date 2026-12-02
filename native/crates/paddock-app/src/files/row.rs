@@ -88,13 +88,14 @@ fn entry_row(
             .flex_row()
             .items_center()
             .gap(zpx(size::GAP))
-            .child(chevron_glyph(row.expanded, text_color))
+            .child(chevron_glyph(row.expanded, text_color, Some("file-row")))
             .child(folder_glyph(palette.file_row_fg, row.expanded))
     } else {
         div().flex_none().ml(zpx(size::FILE_ICON_MARGIN_LEFT)).child(file_glyph(palette.file_row_fg))
     };
     let row_box = div()
         .id(("file-row", index))
+        .group("file-row")
         .w_full()
         .h(zpx(size::HEIGHT))
         .pl(zpx(left))

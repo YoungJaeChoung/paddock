@@ -211,7 +211,11 @@ fn group_header(
         .text_size(zpx(text::TINY))
         .font_weight(FontWeight::BOLD)
         .text_color(hsla(palette.fg_strong))
-        .child(div().flex_none().w(zpx(size::CHEVRON_WIDTH)).child(if collapsed { "\u{25b8}" } else { "\u{25be}" }))
+        .child(div().flex_none().w(zpx(size::CHEVRON_WIDTH)).child(icon(
+            if collapsed { Icon::ChevronRight } else { Icon::ChevronDown },
+            size::CHEVRON_WIDTH,
+            palette.fg_strong,
+        )))
         .child(div().flex_1().min_w_0().truncate().child(group.title().to_uppercase()))
         .children(all)
         .child(

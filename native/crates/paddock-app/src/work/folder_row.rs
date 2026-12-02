@@ -44,16 +44,18 @@ pub(crate) fn folder_glyph(
 }
 
 /// 접힘이면 오른쪽, 펼침이면 아래를 가리키는 셰브론을 `ICON_BOX` 폭 상자 가운데에 놓는다. 색은 `color`다.
+/// `hover_group`이 있으면 그 그룹(행)에 마우스를 올렸을 때 셰브론이 `fg_strong`으로 진해진다.
 pub(crate) fn chevron_glyph(
     expanded: bool,
     color: u32,
+    hover_group: Option<&'static str>,
 ) -> impl IntoElement {
     let kind = if expanded { Icon::ChevronDown } else { Icon::ChevronRight };
-    div().flex_none().w(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(icon(
-        kind,
-        size::CHEVRON_SIZE,
-        color,
-    ))
+    let mut chevron = icon(kind, size::CHEVRON_SIZE, color);
+    if let Some(group) = hover_group {
+        chevron = chevron.group_hover(group, |style| style.text_color(hsla(colors().fg_strong)));
+    }
+    div().flex_none().w(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(chevron)
 }
 
 /// 호버 때 보이는 20×20 단추.
@@ -103,7 +105,7 @@ pub fn folder_row(
         .font_weight(weight)
         .hover(move |style| if spec.current { style } else { style.bg(hsla(colors().hover_bg)) })
         .tooltip(crate::usage::bar::tooltip(spec.tip))
-        .child(chevron_glyph(spec.expanded, palette.fg))
+        .child(chevron_glyph(spec.expanded, palette.fg, None))
         .child(folder_glyph(foreground, spec.expanded))
         .child(
             div()
