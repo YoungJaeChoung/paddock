@@ -33,7 +33,7 @@ pub mod key {
     pub const FILES_EXCLUDE: &str = "files.exclude";
     /// Work 목록과 파일 목록이 한 단계 안쪽마다 들여쓰는 폭(px, 100% 배율 기준).
     pub const SIDEBAR_INDENT: &str = "paddock.sidebarIndent";
-    /// 터미널에서 마우스로 글자를 고르면 바로 클립보드에 복사할지(기본 끔).
+    /// 터미널에서 마우스로 글자를 고르면 바로 클립보드에 복사할지(기본 켬).
     pub const COPY_ON_SELECTION: &str = "terminal.integrated.copyOnSelection";
     /// 상태 줄에 Claude 사용량 묶음을 보일지(기본 켬). 끄면 묶음만 숨긴다.
     pub const STATUS_BAR_CLAUDE: &str = "paddock.statusBar.claude";
@@ -441,9 +441,9 @@ impl SettingValues {
             .clamp(limit::SIDEBAR_INDENT_MIN, limit::SIDEBAR_INDENT_MAX)
     }
 
-    /// 터미널에서 고른 글자를 바로 복사할지. 설정이 없거나 불리언이 아니면 끈다.
+    /// 터미널에서 고른 글자를 바로 복사할지. 설정이 `false`일 때만 끄고, 없거나 불리언이 아니면 켠다(기존 앱의 기본값과 같다).
     pub fn copy_on_selection(&self) -> bool {
-        self.get(key::COPY_ON_SELECTION).and_then(Value::as_bool).unwrap_or(false)
+        self.get(key::COPY_ON_SELECTION).and_then(Value::as_bool).unwrap_or(true)
     }
 
     /// 자동 저장을 쓸지. 설정이 `"off"`일 때만 끄고, 없거나 다른 값이면 켠다(기존 앱의 기본은 `afterDelay`).
@@ -858,13 +858,13 @@ mod tests {
     }
 
     #[test]
-    fn test_c_sync_7_copy_on_selection_is_off_unless_the_setting_is_a_true_boolean() {
+    fn test_c_sync_7_copy_on_selection_is_on_unless_the_setting_is_a_false_boolean() {
         let on = |text: &str| SettingValues::from_texts(text, "").copy_on_selection();
-        assert!(!on(""));
-        assert!(on(r#"{"terminal.integrated.copyOnSelection": true}"#));
-        assert!(!on(r#"{"terminal.integrated.copyOnSelection": "yes"}"#));
+        assert!(on(""));
+        assert!(!on(r#"{"terminal.integrated.copyOnSelection": false}"#));
+        assert!(on(r#"{"terminal.integrated.copyOnSelection": "no"}"#));
         assert!(
-            SettingValues::from_texts("", r#"{"terminal.integrated.copyOnSelection": true}"#)
+            !SettingValues::from_texts("", r#"{"terminal.integrated.copyOnSelection": false}"#)
                 .appearance()
                 .copy_on_selection
         );

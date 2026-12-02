@@ -36,11 +36,12 @@ state indent-6
 shot indent-6
 act quick step indent 6
 waitstate sidebar-indent=12 @5000
-act quick copyonselection
 waitstate copy-on-selection=on @5000
-files copy-on
 act quick copyonselection
 waitstate copy-on-selection=off @5000
 files copy-off
+act quick copyonselection
+waitstate copy-on-selection=on @5000
+files copy-on
 act quick close
 quit

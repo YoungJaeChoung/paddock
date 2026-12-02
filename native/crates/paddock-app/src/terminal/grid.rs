@@ -3,12 +3,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::Selection;
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use paddock_protocol::message::TerminalState;
 
@@ -219,16 +219,67 @@ impl Grid {
         let text = {
             let mut term = self.term.lock();
             term.selection.get_or_insert(kept);
-            term.selection_to_string().filter(|text| !text.is_empty())
+            selection_text(&term).filter(|text| !text.is_empty())
         };
         *self.picked.lock().unwrap() = text.clone();
         text
     }
 
+    /// 스크롤백과 화면의 글자 전체를 고르고, 그 글자를 고른 글자로 쥐어 돌려준다(끌기를 끝낸 것과 같다).
+    /// 범위는 스크롤백 첫 줄부터 글자가 있는 마지막 줄까지다(그 아래 빈 줄은 줄바꿈만 늘린다). 글자가 하나도 없으면 고르지 않고 None이다.
+    pub fn select_all(&self) -> Option<String> {
+        let selection = {
+            let term = self.term.lock();
+            let first = -(term.history_size() as i32);
+            let last = (first..term.screen_lines() as i32).rev().find(|line| !line_text(&term, Line(*line)).is_empty());
+            last.map(|last| {
+                let mut selection =
+                    Selection::new(SelectionType::Simple, Point::new(Line(first), Column(0)), Side::Left);
+                selection.update(Point::new(Line(last), Column(term.columns().saturating_sub(1))), Side::Right);
+                selection
+            })
+        };
+        selection.and_then(|selection| {
+            self.select(selection.clone());
+            self.pick(selection)
+        })
+    }
+
+    /// 스크롤백과 화면을 비운다. 커서가 있는 줄(셸의 프롬프트)은 화면 맨 위로 올려 남긴다(기존 앱의 xterm.js `clear`와 같다).
+    /// 셸에는 아무것도 보내지 않으므로 프로그램이 도는 중에도 입력이 끼어들지 않는다. 선택과 고른 글자는 풀린다.
+    /// 대체 화면(vim·less 등)은 프로그램이 그리는 화면이라 건드리지 않는다 — 대체 화면에는 스크롤백도 없다.
+    /// 저장된 커서(`ESC 7`)도 지운 줄 수만큼 위로 옮긴다(화면 위로 벗어나면 0행). 스크롤 영역(`ESC [ r`)은 그대로 둔다.
+    ///
+    /// 한계: 지우기는 앱이 쥔 격자에서만 일어나고 데몬에는 알리지 않는다. 데몬이 가진 화면은 그대로라,
+    /// 이 터미널에 다시 붙으면(다른 창으로 옮기기·앱 재시작) 지운 내용이 재생으로 되살아난다.
+    pub fn clear(&self) {
+        {
+            let mut term = self.term.lock();
+            term.selection = None;
+            term.scroll_display(Scroll::Bottom);
+            if !term.mode().contains(TermMode::ALT_SCREEN) {
+                let n_lines = term.screen_lines();
+                let cursor_line = term.grid().cursor.point.line.0.max(0) as usize;
+                let grid = term.grid_mut();
+                // 커서 줄 위의 줄들을 밀어 올려 커서 줄을 맨 위에 둔다. 밀린 줄은 스크롤백으로 가고, 아래에서 스크롤백째 지운다.
+                if cursor_line > 0 {
+                    grid.scroll_up(&(Line(0)..Line(n_lines as i32)), cursor_line);
+                    grid.cursor.point.line = Line(0);
+                    let saved = grid.saved_cursor.point.line.0;
+                    grid.saved_cursor.point.line = Line((saved - cursor_line as i32).max(0));
+                }
+                grid.reset_region(Line(1)..);
+                grid.clear_history();
+            }
+        }
+        *self.picked.lock().unwrap() = None;
+        self.shared.dirty.store(true, Ordering::Relaxed);
+    }
+
     /// 화면에 강조된 선택(끌어 고른 범위·찾기 일치)의 글자. 강조가 없으면 None이다.
     /// Windows·Linux의 Ctrl+C는 이것이 있을 때만 복사다 — 보이지 않는 글자 때문에 셸의 ^C가 막히면 안 된다.
     pub fn shown_text(&self) -> Option<String> {
-        self.term.lock().selection_to_string()
+        selection_text(&self.term.lock())
     }
 
     /// macOS Cmd+C가 복사할 글자. 화면에 강조된 선택이 있으면 그 글자이고,
@@ -355,6 +406,16 @@ impl Grid {
     pub fn history_text(&self) -> Vec<String> {
         let term = self.term.lock();
         (1..=term.history_size()).rev().map(|back| line_text(&term, Line(-(back as i32)))).collect()
+    }
+}
+
+/// 격자에 놓인 선택의 글자. 선택이 없으면 None이다.
+/// 줄 단위 선택(세 번 누름)은 격자가 끝에 줄바꿈을 붙이지만 떼어 낸다 — 붙여 넣는 순간 셸이 그 줄을 실행하면 안 된다(xterm.js와 같다).
+fn selection_text<T>(term: &Term<T>) -> Option<String> {
+    let text = term.selection_to_string();
+    match term.selection.as_ref().map(|selection| selection.ty) {
+        Some(SelectionType::Lines) => text.map(|text| text.strip_suffix('\n').map(str::to_string).unwrap_or(text)),
+        _ => text,
     }
 }
 
@@ -587,6 +648,82 @@ mod tests {
         let answered = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
         assert!(answered.contains("\x1b]4;1;rgb:1212/3434/5656\x07"), "{answered:?}");
         assert!(answered.contains("\x1b]11;rgb:abab/cdcd/efef\x07"), "{answered:?}");
+    }
+
+    #[test]
+    fn test_word_and_line_selections_pick_the_whole_word_and_the_whole_wrapped_line() {
+        let grid = Grid::new(10, 4, |_| {}, |_, _| {});
+        // 10칸에 넘치는 첫 줄은 자동 줄바꿈으로 둘째 줄에 이어진다.
+        feed(&grid, "ls src/a.js(x)\r\nnext");
+        let at = |line, column| GridPoint::new(Line(line), Column(column));
+        // 두 번 누름: 누른 자리의 단어. 경로의 `/`·`.`은 단어에 들고 괄호·공백에서 끊긴다.
+        // 보기처럼 누를 때 격자에 선택을 놓고(`select`) 뗄 때 고른다(`pick`).
+        let pick = |selection: Selection| {
+            grid.select(selection.clone());
+            grid.pick(selection)
+        };
+        let word = Selection::new(SelectionType::Semantic, at(0, 5), Side::Left);
+        assert_eq!(pick(word).as_deref(), Some("src/a.js"));
+        // 세 번 누름: 자동 줄바꿈으로 이어진 줄 전체.
+        let line = Selection::new(SelectionType::Lines, at(1, 1), Side::Left);
+        // 끝의 줄바꿈은 떼어 붙여 넣어도 바로 실행되지 않는다.
+        assert_eq!(pick(line).as_deref(), Some("ls src/a.js(x)"));
+        // 단어 선택을 끌면 끝도 단어 단위로 늘어난다.
+        let mut dragged = Selection::new(SelectionType::Semantic, at(0, 0), Side::Left);
+        dragged.update(at(0, 4), Side::Left);
+        assert_eq!(pick(dragged).as_deref(), Some("ls src/a.js"));
+    }
+
+    #[test]
+    fn test_select_all_picks_the_scrollback_and_the_screen() {
+        let grid = Grid::new(10, 2, |_| {}, |_, _| {});
+        feed(&grid, "one\r\ntwo\r\nthree");
+        assert_eq!(grid.select_all().as_deref(), Some("one\ntwo\nthree"));
+        // 고른 글자로 쥐므로 다시 그리기로 강조가 사라져도 macOS의 Cmd+C가 복사한다.
+        grid.term.lock().selection = None;
+        assert_eq!(grid.copy_text().as_deref(), Some("one\ntwo\nthree"));
+        let empty = Grid::new(10, 2, |_| {}, |_, _| {});
+        assert_eq!(empty.select_all(), None);
+    }
+
+    #[test]
+    fn test_clear_keeps_the_cursor_line_at_the_top_and_forgets_the_rest_without_sending_input() {
+        let (grid, sent) = grid_recording_input();
+        feed(&grid, "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n$ ls");
+        grid.select_all();
+        grid.term.lock().scroll_display(Scroll::Delta(2));
+        grid.clear();
+        assert_eq!(grid.visible_text(), ["$ ls", "", "", "", ""]);
+        assert_eq!(grid.term.lock().history_size(), 0);
+        assert_eq!(grid.term.lock().grid().cursor.point, GridPoint::new(Line(0), Column(4)));
+        assert_eq!(grid.term.lock().grid().display_offset(), 0);
+        assert_eq!(grid.copy_text(), None, "the selection and the picked text are gone");
+        assert!(sent.lock().unwrap().is_empty(), "nothing is typed into the shell");
+        // 셸이 이어 쓰는 글자는 남긴 프롬프트 줄 뒤에 붙는다.
+        feed(&grid, "\r\nout");
+        assert_eq!(grid.visible_text()[..2], ["$ ls".to_string(), "out".to_string()]);
+    }
+
+    #[test]
+    fn test_clear_moves_the_saved_cursor_up_by_the_cleared_lines() {
+        let grid = Grid::new(10, 5, |_| {}, |_, _| {});
+        // 3행에 커서를 저장(ESC 7)하고 4행에서 지운다: 저장된 커서는 4줄 올라가 화면 밖이므로 0행이 된다.
+        feed(&grid, "a\r\nb\r\nc\r\nd\x1b7\r\n$ ");
+        grid.clear();
+        assert_eq!(grid.term.lock().grid().saved_cursor.point.line, Line(0));
+        let grid = Grid::new(10, 5, |_| {}, |_, _| {});
+        feed(&grid, "\x1b[5;1Hx\x1b7\x1b[2;1H$ ");
+        grid.clear();
+        // 저장된 커서(4행)는 지운 1줄만큼 올라가 3행이 된다.
+        assert_eq!(grid.term.lock().grid().saved_cursor.point.line, Line(3));
+    }
+
+    #[test]
+    fn test_clear_leaves_the_alternate_screen_to_the_program() {
+        let grid = Grid::new(10, 3, |_| {}, |_, _| {});
+        feed(&grid, "\x1b[?1049hvim\r\nbody");
+        grid.clear();
+        assert_eq!(grid.visible_text(), ["vim", "body", ""]);
     }
 
     #[test]
