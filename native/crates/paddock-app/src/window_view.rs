@@ -302,6 +302,8 @@ pub struct WorkWindow {
     pub(crate) saved_flash: Option<(String, Instant)>,
     /// 종료 묻기에서 `Save all`을 골라 저장 결과를 기다리는 파일. 모두 저장되면 창을 닫는다.
     pub(crate) quit_saving: HashSet<String>,
+    /// 사건이 이어지는 동안 미루는 일의 기다림(자동 저장은 파일마다, 창 위치 저장은 하나).
+    pub(crate) quiet: paddock_core::debounce::Debounce,
     /// 줄로 가기 창(Ctrl+G)의 입력칸.
     pub(crate) goto_input: Option<Entity<InputState>>,
     /// 모은 검토 메모(창 수명, 파일로 남기지 않는다)와 메모 입력창의 입력칸.
@@ -481,6 +483,7 @@ impl WorkWindow {
             saving: HashSet::new(),
             saved_flash: None,
             quit_saving: HashSet::new(),
+            quiet: Default::default(),
             goto_input: None,
             notes: Vec::new(),
             note_input: None,
@@ -565,7 +568,12 @@ impl WorkWindow {
         }
         this.watch_agents(window, cx);
         // 창 크기가 바뀌는 사건에서 바로 다시 그린다. 200ms 주기 확인을 기다리면 탭 열 구간이 그만큼 낡은 폭으로 남는다.
-        cx.observe_window_bounds(window, |_this, _window, cx| cx.notify()).detach();
+        // 창 위치·크기도 다음 시작에 되살리려고 움직임이 멈추면 저장한다.
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.save_window_placement_soon(window, cx);
+            cx.notify();
+        })
+        .detach();
         // 창이 비활성이 되면 끝나지 않은 탭 끌기를 버린다(창 밖에서 뗀 MouseUp을 받지 못한 경우의 잔존 방지).
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
@@ -2211,6 +2219,7 @@ impl WorkWindow {
             self.persist();
         }
         self.quit_confirmed = true;
+        self.save_window_placement(window);
         self.close_detached_windows(cx);
         window.remove_window();
         cx.notify();
@@ -2398,6 +2407,7 @@ impl WorkWindow {
             QuitStep::Close | QuitStep::Keep | QuitStep::Prompt => self.persist(),
         }
         self.quit_confirmed = true;
+        self.save_window_placement(window);
         self.close_detached_windows(cx);
         window.remove_window();
         cx.notify();
@@ -2431,6 +2441,7 @@ impl WorkWindow {
                     }
                 });
         if close_now {
+            self.save_window_placement(window);
             self.quit_confirmed = true;
             // 분리 창이 하나라도 남으면 앱이 끝나지 않는다. 탭은 이미 저장했고 다음 시작에는 첫 칸 끝에 놓인다.
             self.close_detached_windows(cx);

@@ -1,0 +1,189 @@
+//! 본 창의 위치·크기·최대화 여부를 파일 글로 저장하고, 다음 시작에 그대로 열어도 되는지 판단하는 규칙.
+//!
+//! 화면 목록은 호출자가 준다. 창을 만들고 화면 정보를 읽는 일은 호출자가 맡고, 여기서는 계산만 한다.
+use serde_json::{Value, json};
+
+use crate::theme::window_restore as limit;
+
+/// 화면 전체 좌표(논리 px)의 사각형. 창의 바깥 사각형이거나 화면 하나다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    fn right(&self) -> f32 {
+        self.left + self.width
+    }
+
+    fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+}
+
+/// 저장하는 창 상태. `bounds`는 최대화 중이면 최대화를 풀었을 때의 사각형이다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlacement {
+    pub bounds: Rect,
+    pub maximized: bool,
+}
+
+/// 창을 열 방법. `origin`이 None이면 화면 가운데에 연다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Restore {
+    pub origin: Option<(f32, f32)>,
+    pub size: (f32, f32),
+    pub maximized: bool,
+}
+
+/// 저장할 글(JSON).
+pub fn serialize(placement: &WindowPlacement) -> String {
+    let bounds = placement.bounds;
+    json!({
+        "x": bounds.left,
+        "y": bounds.top,
+        "width": bounds.width,
+        "height": bounds.height,
+        "maximized": placement.maximized,
+    })
+    .to_string()
+}
+
+/// 저장한 글에서 창 상태를 읽는다. 깨졌거나 숫자가 아니거나 크기가 0 이하이면 None이다(파일이 없는 것과 같게 본다).
+///
+/// Examples
+/// --------
+/// | 글                                                          | 결과           |
+/// |-------------------------------------------------------------|----------------|
+/// | `{"x":10,"y":20,"width":900,"height":600,"maximized":true}`  | 그 상태        |
+/// | `{"x":10,"y":20,"width":900,"height":600}`                   | 최대화 아님    |
+/// | `{"x":10,"y":20,"width":0,"height":600}`                     | None           |
+/// | `{oops`                                                     | None           |
+pub fn parse(text: &str) -> Option<WindowPlacement> {
+    let document: Value = serde_json::from_str(text).ok()?;
+    let number = |name: &str| document.get(name).and_then(Value::as_f64).filter(|value| value.is_finite());
+    let (left, top) = (number("x")? as f32, number("y")? as f32);
+    let (width, height) = (number("width")? as f32, number("height")? as f32);
+    let maximized = document.get("maximized").and_then(Value::as_bool).unwrap_or(false);
+    (width > 0.0 && height > 0.0).then_some(WindowPlacement { bounds: Rect { left, top, width, height }, maximized })
+}
+
+/// 저장한 창 상태를 어떻게 열지 정한다. 창 위쪽 띠가 연결된 화면 어딘가에 충분히 보이면 저장한 자리 그대로 열고,
+/// 아니면(떼어 낸 모니터에 있던 창) 크기만 지키고 가운데에 연다. 크기는 최소 크기 이상으로, 가운데에 열 때는 첫 화면 안으로 맞춘다.
+///
+/// `displays`는 연결된 화면의 사각형이고 첫째가 주 화면이다. 비어 있으면 판단할 수 없으므로 저장한 자리를 믿는다.
+///
+/// Examples
+/// --------
+/// | 저장한 창 (x, y, w, h) | 화면                | 결과                         |
+/// |------------------------|---------------------|------------------------------|
+/// | (100, 80, 900, 600)    | (0, 0, 1920, 1080)  | 그 자리 그대로               |
+/// | (2000, 80, 900, 600)   | (0, 0, 1920, 1080)  | 가운데, 900×600              |
+/// | (1900, 80, 900, 600)   | (0, 0, 1920, 1080)  | 가운데(띠가 20px만 보임)     |
+/// | (-300, 80, 900, 600)   | (0, 0, 1920, 1080)  | 그 자리 그대로(띠 600px 보임)|
+/// | (100, 80, 3000, 2000)  | (0, 0, 1920, 1080)  | 그 자리, 3000×2000           |
+pub fn resolve(
+    saved: &WindowPlacement,
+    displays: &[Rect],
+) -> Restore {
+    let bounds = saved.bounds;
+    let size = (bounds.width.max(limit::MIN_WIDTH), bounds.height.max(limit::MIN_HEIGHT));
+    let strip =
+        Rect { left: bounds.left, top: bounds.top, width: size.0, height: limit::TITLE_STRIP_HEIGHT.min(size.1) };
+    let visible = displays.is_empty() || displays.iter().any(|display| strip_is_visible_on(&strip, display));
+    if visible {
+        Restore { origin: Some((bounds.left, bounds.top)), size, maximized: saved.maximized }
+    } else {
+        // 가운데에 열 때는 첫 화면보다 크지 않게 맞춘다.
+        let size = displays.first().map_or(size, |main| (size.0.min(main.width), size.1.min(main.height)));
+        Restore { origin: None, size, maximized: saved.maximized }
+    }
+}
+
+/// 창 위쪽 띠 `strip`이 `display`에 위아래로 통째로, 좌우로 `MIN_VISIBLE_WIDTH`(띠가 더 좁으면 띠 폭) 이상 들어 있는지.
+fn strip_is_visible_on(
+    strip: &Rect,
+    display: &Rect,
+) -> bool {
+    let overlap_width = strip.right().min(display.right()) - strip.left.max(display.left);
+    let inside_vertically = strip.top >= display.top && strip.bottom() <= display.bottom();
+    inside_vertically && overlap_width >= limit::MIN_VISIBLE_WIDTH.min(strip.width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Rect = Rect { left: 0.0, top: 0.0, width: 1920.0, height: 1080.0 };
+    const SECOND: Rect = Rect { left: 1920.0, top: 0.0, width: 1280.0, height: 1024.0 };
+
+    fn placement(
+        left: f32,
+        top: f32,
+        width: f32,
+        height: f32,
+    ) -> WindowPlacement {
+        WindowPlacement { bounds: Rect { left, top, width, height }, maximized: false }
+    }
+
+    #[test]
+    fn test_a_saved_placement_roundtrips_with_the_maximized_flag() {
+        for maximized in [false, true] {
+            let saved = WindowPlacement { maximized, ..placement(-120.5, 40.0, 900.0, 600.0) };
+            assert_eq!(parse(&serialize(&saved)), Some(saved));
+        }
+    }
+
+    #[test]
+    fn test_broken_or_unusable_text_reads_as_nothing_saved() {
+        for text in
+            ["", "{oops", "[1]", r#"{"x":1,"y":2,"width":0,"height":5}"#, r#"{"x":"a","y":2,"width":9,"height":5}"#]
+        {
+            assert_eq!(parse(text), None, "{text}");
+        }
+        assert!(!parse(r#"{"x":1,"y":2,"width":900,"height":600}"#).unwrap().maximized);
+    }
+
+    #[test]
+    fn test_a_placement_on_a_connected_screen_opens_where_it_was() {
+        let restore = resolve(&placement(100.0, 80.0, 900.0, 600.0), &[SCREEN]);
+        assert_eq!(restore, Restore { origin: Some((100.0, 80.0)), size: (900.0, 600.0), maximized: false });
+    }
+
+    #[test]
+    fn test_a_placement_on_a_second_screen_is_kept_while_that_screen_is_connected() {
+        let saved = placement(2100.0, 60.0, 900.0, 600.0);
+        assert_eq!(resolve(&saved, &[SCREEN, SECOND]).origin, Some((2100.0, 60.0)));
+        let centered = resolve(&saved, &[SCREEN]);
+        assert_eq!((centered.origin, centered.size), (None, (900.0, 600.0)));
+    }
+
+    #[test]
+    fn test_a_window_hanging_off_the_edge_stays_while_enough_of_its_top_strip_is_visible() {
+        assert_eq!(resolve(&placement(-300.0, 80.0, 900.0, 600.0), &[SCREEN]).origin, Some((-300.0, 80.0)));
+        // 띠가 20px만 보이면 끌어 옮기기 어려우므로 가운데로 보낸다.
+        assert_eq!(resolve(&placement(1900.0, 80.0, 900.0, 600.0), &[SCREEN]).origin, None);
+        // 위로 벗어나 띠가 잘리면 가운데로 보낸다.
+        assert_eq!(resolve(&placement(100.0, -20.0, 900.0, 600.0), &[SCREEN]).origin, None);
+    }
+
+    #[test]
+    fn test_size_is_raised_to_the_minimum_and_a_centered_window_fits_the_main_screen() {
+        let tiny = resolve(&placement(100.0, 80.0, 50.0, 40.0), &[SCREEN]);
+        assert_eq!(tiny.size, (limit::MIN_WIDTH, limit::MIN_HEIGHT));
+        let huge = resolve(&placement(5000.0, 80.0, 3000.0, 2000.0), &[SCREEN]);
+        assert_eq!((huge.origin, huge.size), (None, (1920.0, 1080.0)));
+    }
+
+    #[test]
+    fn test_maximized_survives_both_ways_of_opening_and_no_screen_info_trusts_the_saved_spot() {
+        let saved = WindowPlacement { maximized: true, ..placement(100.0, 80.0, 900.0, 600.0) };
+        assert!(resolve(&saved, &[SCREEN]).maximized);
+        let lost = WindowPlacement { maximized: true, ..placement(9000.0, 80.0, 900.0, 600.0) };
+        assert!(resolve(&lost, &[SCREEN]).maximized);
+        assert_eq!(resolve(&lost, &[]).origin, Some((9000.0, 80.0)));
+    }
+}

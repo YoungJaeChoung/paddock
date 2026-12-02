@@ -57,6 +57,7 @@ pub mod usage;
 #[cfg(feature = "gui")]
 pub mod view_bar;
 #[cfg(feature = "gui")]
+pub mod window_restore;
 pub mod window_view;
 #[cfg(feature = "gui")]
 pub mod windows;

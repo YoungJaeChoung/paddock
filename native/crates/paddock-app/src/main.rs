@@ -6,7 +6,8 @@ use gpui_kit::{
     App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, application, init, open_window, px, size,
 };
 use paddock_app::window_view::WorkWindow;
-use paddock_app::{app_log, fatal_report};
+use paddock_app::{app_log, fatal_report, state_store};
+use paddock_core::window_placement::{self, Rect, WindowPlacement};
 
 /// 처음 여는 창의 크기(논리 px).
 mod window_size {
@@ -56,7 +57,10 @@ fn window_options(cx: &App) -> WindowOptions {
     let display = cx.primary_display().map(|display| display.bounds().size);
     let width = limit(window_size::WIDTH * zoom, display.map(|size| f32::from(size.width)));
     let height = limit(window_size::HEIGHT * zoom, display.map(|size| f32::from(size.height)));
-    let bounds = WindowBounds::centered(size(px(width), px(height)), cx);
+    // 지난번에 저장한 위치·크기가 있으면 그것으로 연다(없으면 가운데에 기본 크기로 연다).
+    let bounds = state_store::load_window()
+        .map(|saved| restored_bounds(&saved, cx))
+        .unwrap_or_else(|| WindowBounds::centered(size(px(width), px(height)), cx));
     // Windows는 제목줄을 앱이 직접 그린다(`titlebar`). 다른 OS는 시스템 제목줄을 그대로 쓴다.
     WindowOptions {
         window_bounds: Some(bounds),
@@ -67,6 +71,40 @@ fn window_options(cx: &App) -> WindowOptions {
         }),
         ..Default::default()
     }
+}
+
+/// 저장한 창 상태를 열 창 모양으로 바꾼다. 저장한 자리가 연결된 화면 밖이면 크기만 지키고 주 화면 가운데에 연다.
+/// 최대화였으면 최대화를 풀었을 때의 사각형을 함께 넘겨, 사용자가 최대화를 풀면 저장한 크기로 돌아가게 한다.
+fn restored_bounds(
+    saved: &WindowPlacement,
+    cx: &App,
+) -> WindowBounds {
+    let rect_of = |display: &dyn gpui_kit::PlatformDisplay| {
+        let bounds = display.bounds();
+        Rect {
+            left: f32::from(bounds.origin.x),
+            top: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        }
+    };
+    // 판단 규칙은 주 화면이 목록 맨 앞에 있어야 한다.
+    let primary = cx.primary_display();
+    let primary_id = primary.as_ref().map(|display| display.id());
+    let mut displays: Vec<Rect> = primary.iter().map(|display| rect_of(display.as_ref())).collect();
+    displays.extend(
+        cx.displays()
+            .iter()
+            .filter(|display| Some(display.id()) != primary_id)
+            .map(|display| rect_of(display.as_ref())),
+    );
+    let restore = window_placement::resolve(saved, &displays);
+    let window_size = size(px(restore.size.0), px(restore.size.1));
+    let bounds = match restore.origin {
+        Some((x, y)) => gpui_kit::Bounds::new(gpui_kit::point(px(x), px(y)), window_size),
+        None => gpui_kit::Bounds::centered(None, window_size, cx),
+    };
+    if restore.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
 /// 앱 창을 연다. 창을 닫으면 앱이 끝나지만 데몬과 터미널은 남는다(종료 묻기에서 끝내기를 고르지 않는 한).
