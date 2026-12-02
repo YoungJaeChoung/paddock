@@ -37,6 +37,8 @@ pub struct Restore {
     pub origin: Option<(f32, f32)>,
     pub size: (f32, f32),
     pub maximized: bool,
+    /// 저장한 자리의 위쪽 띠가 들어 있는 화면(`displays`의 순번). 창은 그 화면에서 열어야 배율이 맞다. 가운데에 열 때는 None(주 화면).
+    pub display: Option<usize>,
 }
 
 /// 저장할 글(JSON).
@@ -93,13 +95,13 @@ pub fn resolve(
     let size = (bounds.width.max(limit::MIN_WIDTH), bounds.height.max(limit::MIN_HEIGHT));
     let strip =
         Rect { left: bounds.left, top: bounds.top, width: size.0, height: limit::TITLE_STRIP_HEIGHT.min(size.1) };
-    let visible = displays.is_empty() || displays.iter().any(|display| strip_is_visible_on(&strip, display));
-    if visible {
-        Restore { origin: Some((bounds.left, bounds.top)), size, maximized: saved.maximized }
+    let display = displays.iter().position(|display| strip_is_visible_on(&strip, display));
+    if display.is_some() || displays.is_empty() {
+        Restore { origin: Some((bounds.left, bounds.top)), size, maximized: saved.maximized, display }
     } else {
         // 가운데에 열 때는 첫 화면보다 크지 않게 맞춘다.
         let size = displays.first().map_or(size, |main| (size.0.min(main.width), size.1.min(main.height)));
-        Restore { origin: None, size, maximized: saved.maximized }
+        Restore { origin: None, size, maximized: saved.maximized, display: None }
     }
 }
 
@@ -150,13 +152,17 @@ mod tests {
     #[test]
     fn test_a_placement_on_a_connected_screen_opens_where_it_was() {
         let restore = resolve(&placement(100.0, 80.0, 900.0, 600.0), &[SCREEN]);
-        assert_eq!(restore, Restore { origin: Some((100.0, 80.0)), size: (900.0, 600.0), maximized: false });
+        assert_eq!(
+            restore,
+            Restore { origin: Some((100.0, 80.0)), size: (900.0, 600.0), maximized: false, display: Some(0) }
+        );
     }
 
     #[test]
     fn test_a_placement_on_a_second_screen_is_kept_while_that_screen_is_connected() {
         let saved = placement(2100.0, 60.0, 900.0, 600.0);
-        assert_eq!(resolve(&saved, &[SCREEN, SECOND]).origin, Some((2100.0, 60.0)));
+        let kept = resolve(&saved, &[SCREEN, SECOND]);
+        assert_eq!((kept.origin, kept.display), (Some((2100.0, 60.0)), Some(1)));
         let centered = resolve(&saved, &[SCREEN]);
         assert_eq!((centered.origin, centered.size), (None, (900.0, 600.0)));
     }

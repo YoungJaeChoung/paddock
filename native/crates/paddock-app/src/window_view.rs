@@ -298,6 +298,10 @@ pub struct WorkWindow {
     pub(crate) disk_changed: HashSet<String>,
     /// 저장 명령이 가 있는 파일(결과가 오기 전에 다시 저장하지 않는다).
     pub(crate) saving: HashSet<String>,
+    /// `saving` 중 자동 저장이 보낸 파일. 이 저장이 디스크 변경과 부딪혀도 덮어쓰기 묻기 창을 띄우지 않는다.
+    pub(crate) auto_saving: HashSet<String>,
+    /// 편집 설정(자동 저장·줄 바꿈)의 현재 값. 설정을 바꿀 때만 다시 읽는다.
+    pub(crate) editor_settings: crate::files::editing::EditorSettings,
     /// 방금 저장한 파일과 그 시각. 상태 줄이 2초 동안 `Saved`를 보인다.
     pub(crate) saved_flash: Option<(String, Instant)>,
     /// 종료 묻기에서 `Save all`을 골라 저장 결과를 기다리는 파일. 모두 저장되면 창을 닫는다.
@@ -481,6 +485,8 @@ impl WorkWindow {
             unsaved: UnsavedSet::default(),
             disk_changed: HashSet::new(),
             saving: HashSet::new(),
+            auto_saving: HashSet::new(),
+            editor_settings: crate::files::editing::EditorSettings::load(),
             saved_flash: None,
             quit_saving: HashSet::new(),
             quiet: Default::default(),
@@ -2250,6 +2256,7 @@ impl WorkWindow {
             self.menu = None;
             self.installed_fonts = cx.text_system().all_font_names();
             self.quick_settings = Settings::load();
+            self.editor_settings = crate::files::editing::EditorSettings::load();
             self.quick = QuickState { open: true, expanded: None };
             cx.notify();
         }
@@ -2384,6 +2391,7 @@ impl WorkWindow {
         match write_native(key, value) {
             Ok(()) => {
                 self.quick_settings = Settings::load();
+                self.editor_settings = crate::files::editing::EditorSettings::load();
                 self.usage.set_items(StatusItems::from_settings(self.quick_settings.values()));
                 self.setup_after_setting(key);
                 crate::look::reload();
@@ -2424,7 +2432,7 @@ impl WorkWindow {
         // 저장하지 않은 파일이 있으면 터미널 종료 묻기보다 먼저 저장 여부를 묻는다(저장하거나 버리기로 한 뒤에는 건너뛴다).
         // 자동 저장이 켜져 있으면 묻지 않고 모두 저장하며, 다 저장되면 `finish_save`가 창 닫기를 잇는다. 저장을 보낼 수 없을 때만 묻는다.
         let asks_unsaved = !self.quit_confirmed && !self.quit_unsaved_resolved && !self.unsaved.is_empty();
-        let saves_then_closes = asks_unsaved && Settings::load().values().auto_save() && self.start_quit_saving(cx);
+        let saves_then_closes = asks_unsaved && self.editor_settings.auto_save && self.start_quit_saving(cx);
         if asks_unsaved && !saves_then_closes {
             self.open_overlay(Overlay::QuitUnsaved, window, cx);
         }

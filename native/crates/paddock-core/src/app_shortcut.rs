@@ -144,6 +144,15 @@ fn command_shortcut(input: &KeyInput<'_>) -> Option<AppShortcut> {
     }
 }
 
+/// US·한글 자판에서 macOS Option+Z가 기본으로 만드는 글자.
+const OPTION_Z_DEFAULT_CHAR: &str = "\u{3a9}";
+
+/// Alt(Option)+글자 키가 글자를 입력하지 않는 누름인지: 만든 글자가 없거나 Option+Z의 기본 글자(`Ω`)일 때만 참이다.
+/// 폴란드어 자판의 Option+Z(`ż`)처럼 그 자판의 실제 글자를 만들면 거짓이라 단축키로 가져가지 않고 편집기에 넘긴다.
+fn types_no_text(input: &KeyInput<'_>) -> bool {
+    input.key_char.is_none_or(|text| text.is_empty() || text == OPTION_Z_DEFAULT_CHAR)
+}
+
 /// 파일 탭이 활성일 때만 앱이 가져가는 단축키. 터미널이 활성이면 같은 키가 셸로 간다(Ctrl+S는 `0x13`, Ctrl+G는 `0x07`).
 /// 그래서 `app_shortcut`에 넣지 않고 따로 둔다 — `terminal_key_bytes`가 `app_shortcut`인 키를 PTY에서 막기 때문이다.
 /// 찾기(Ctrl+F)·바꾸기(Ctrl+H)는 편집기 부품이 편집기가 포커스일 때만 받으므로 여기에 없다.
@@ -200,7 +209,7 @@ pub fn file_shortcut(
                 // AltGr(= Ctrl+Alt)로 글자를 만드는 배열에서 Ctrl+Alt+M은 글자 입력이다: 글자가 들어 있으면 단축키로 보지 않는다.
                 (true, true, "m") if input.key_char.is_none_or(str::is_empty) => Some(FileShortcut::AddReviewNote),
                 // Alt+Z는 Ctrl 없이 Alt만 든 키다(AltGr 배열은 Ctrl도 함께 눌려 이 갈래에 오지 않는다).
-                (false, true, "z") if !input.control && !input.shift && !input.command => {
+                (false, true, "z") if !input.control && !input.shift && !input.command && types_no_text(input) => {
                     Some(FileShortcut::ToggleWordWrap)
                 }
                 _ => None,
@@ -215,7 +224,13 @@ pub fn file_shortcut(
                     ("m", true) => Some(FileShortcut::AddReviewNote),
                     _ => None,
                 };
-            } else if input.alt && !input.control && !input.shift && !input.command && input.key == "z" {
+            } else if input.alt
+                && !input.control
+                && !input.shift
+                && !input.command
+                && input.key == "z"
+                && types_no_text(input)
+            {
                 // Option+Z는 Cmd가 없는 유일한 파일 키다. 앱이 먼저 받지 않으면 편집기에 `Ω`가 들어간다.
                 result = Some(FileShortcut::ToggleWordWrap);
             }
@@ -646,6 +661,10 @@ mod tests {
         // Option+Z가 `Ω`를 만드는 macOS에서도 키 이름으로 판정한다.
         let omega = KeyInput { key_char: Some("\u{3a9}"), ..key(false, false, true, false) };
         assert_eq!(file_shortcut(&omega, MAC), Some(FileShortcut::ToggleWordWrap));
+        // 그 자판의 실제 글자(폴란드어 `ż`)를 만드는 Option+Z는 글자 입력이므로 편집기에 넘긴다.
+        let polish = KeyInput { key_char: Some("\u{17c}"), ..key(false, false, true, false) };
+        assert_eq!(file_shortcut(&polish, MAC), None);
+        assert_eq!(file_shortcut(&polish, ShortcutScheme::Ctrl), None);
         for (control, shift, command) in [(true, false, false), (false, true, false), (false, false, true)] {
             for scheme in [ShortcutScheme::Ctrl, MAC] {
                 assert_eq!(file_shortcut(&key(control, shift, true, command), scheme), None);

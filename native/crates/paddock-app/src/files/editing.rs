@@ -25,6 +25,30 @@ use crate::files::write_service::WriteCommand;
 use crate::settings::{Settings, key};
 use crate::window_view::{Overlay, WorkWindow};
 
+/// 창이 쥐는 편집 설정: 편집할 때마다 설정 파일을 읽지 않도록 시작할 때와 설정을 바꿀 때만 읽어 둔다.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EditorSettings {
+    /// 자동 저장을 쓸지(`files.autoSave`).
+    pub auto_save: bool,
+    /// 자동 저장 대기 시간(`files.autoSaveDelay`).
+    pub auto_save_delay: Duration,
+    /// 긴 줄을 줄 바꿈할지(`editor.wordWrap`). 줄 바꿈 토글이 뒤집는 현재 상태이기도 하다.
+    pub word_wrap: bool,
+}
+
+impl EditorSettings {
+    /// 설정 파일을 읽어 만든다.
+    pub(crate) fn load() -> Self {
+        let settings = Settings::load();
+        let values = settings.values();
+        Self {
+            auto_save: values.auto_save(),
+            auto_save_delay: Duration::from_millis(values.auto_save_delay_ms()),
+            word_wrap: values.word_wrap(),
+        }
+    }
+}
+
 /// 상태 줄이 `Saved`를 보이는 시간.
 const SAVED_SHOWN: Duration = Duration::from_secs(SAVED_SHOWN_SECONDS);
 
@@ -57,10 +81,9 @@ impl WorkWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let settings = Settings::load();
-        if settings.values().auto_save() {
+        if self.editor_settings.auto_save {
             let token = self.quiet.note(path);
-            let delay = Duration::from_millis(settings.values().auto_save_delay_ms());
+            let delay = self.editor_settings.auto_save_delay;
             let path = path.to_string();
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(delay).await;
@@ -77,7 +100,7 @@ impl WorkWindow {
 
     /// 자동 저장 시간이 됐다: 저장하지 않은 변경이 있고 사용자가 아직 디스크 변경을 고르지 않은 파일이 아니면 저장 명령을 보낸다.
     /// 디스크가 바뀐 파일은 덮어쓰기 묻기·변경 띠가 이미 사용자의 선택을 기다리므로 자동으로 덮어쓰지 않는다.
-    /// 저장하지 못하면(디스크가 바뀌었거나 쓰기 실패) 수동 저장과 같은 길로 묻기 창이나 상태 줄이 알린다.
+    /// 자동 저장이 디스크 변경과 부딪히면 타이핑 중에 묻기 창이 뜨지 않도록 변경 띠만 세운다(`auto_saving`). 쓰기 실패는 상태 줄이 알린다.
     fn auto_save_file(
         &mut self,
         path: &str,
@@ -86,8 +109,8 @@ impl WorkWindow {
         let waiting_for_choice = self.disk_changed.contains(path)
             || self.overwrite_queue.iter().any(|queued| queued == path)
             || self.overlay == Overlay::OverwriteFile(path.to_string());
-        if self.unsaved.contains(path) && !waiting_for_choice {
-            self.save_file_path(path, false, cx);
+        if self.unsaved.contains(path) && !waiting_for_choice && self.save_file_path(path, false, cx) {
+            self.auto_saving.insert(path.to_string());
         }
     }
 
@@ -96,7 +119,7 @@ impl WorkWindow {
         &mut self,
         cx: &mut Context<Self>,
     ) {
-        if Settings::load().values().auto_save() {
+        if self.editor_settings.auto_save {
             let paths: Vec<String> = self.unsaved.paths().cloned().collect();
             for path in paths {
                 self.quiet.forget(&path);
@@ -209,6 +232,10 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         self.saving.remove(path);
+        // 자동 저장이 보낸 저장이라도 탭 닫기·종료가 그 결과를 기다리고 있으면 사용자가 고른 저장이므로 묻기 창을 띄운다.
+        let automatic = self.auto_saving.remove(path)
+            && !self.close_after_save.contains_key(path)
+            && !self.quit_saving.contains(path);
         let name = file_name_of(path);
         match outcome {
             SaveOutcome::Written(stamp) => {
@@ -240,10 +267,12 @@ impl WorkWindow {
             SaveOutcome::Conflict => {
                 // 탭 닫기·종료는 그대로 기다린다(덮어쓰면 이어 가고 취소하면 멈춘다). 묻기 창이 이미 떠 있으면 차례를 기다리고, 그동안 띠가 알린다.
                 self.disk_changed.insert(path.to_string());
-                if !self.overwrite_queue.iter().any(|queued| queued == path) {
-                    self.overwrite_queue.push_back(path.to_string());
+                if !automatic {
+                    if !self.overwrite_queue.iter().any(|queued| queued == path) {
+                        self.overwrite_queue.push_back(path.to_string());
+                    }
+                    self.show_next_overwrite(window, cx);
                 }
-                self.show_next_overwrite(window, cx);
             }
             SaveOutcome::Failed(reason) => {
                 self.status = Some(save_failed_text(&name, &reason));
@@ -390,8 +419,10 @@ impl WorkWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let wrap = !Settings::load().values().word_wrap();
+        // 창이 쥔 현재 상태를 뒤집는다(설정 쓰기가 실패해도 다음 누름이 되돌려 준다).
+        let wrap = !self.editor_settings.word_wrap;
         self.apply_setting(key::EDITOR_WORD_WRAP, Value::from(if wrap { "on" } else { "off" }), cx);
+        self.editor_settings.word_wrap = wrap;
         let editors: Vec<Entity<EditorState>> =
             self.file_views.keys().filter_map(|path| self.text_body_of(path)).map(|body| body.editor.clone()).collect();
         for editor in editors {
@@ -513,7 +544,7 @@ impl WorkWindow {
             .and_then(|pane| pane.tabs.get(index))
             .is_some_and(|tab| self.unsaved.contains(&tab.key()) && self.n_tabs_of(&tab.path) <= 1);
         // 자동 저장이 켜져 있으면 묻지 않고 저장한 뒤 닫는다(닫기는 저장이 끝났을 때 `finish_save`가 잇는다). 저장을 보낼 수 없을 때만 묻는다.
-        let saves_then_closes = asks && Settings::load().values().auto_save() && self.close_file_tab_saving(index, cx);
+        let saves_then_closes = asks && self.editor_settings.auto_save && self.close_file_tab_saving(index, cx);
         if saves_then_closes {
             cx.notify();
         } else if asks {
