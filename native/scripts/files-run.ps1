@@ -884,7 +884,7 @@ function Invoke-Test($test) {
             Verdict 'I23' $failures $checks "before=[$($order0 -join ' / ')] after=[$($order1 -join ' / ')]"
         }
         'I24' {
-            $extra = @('act quick copyonselection', 'waitstate copy-on-selection=on @5000', 'send echo SELECT-THIS-WORD\r', 'waitline SELECT-THIS-WORD @10000', 'wait 1000')
+            $extra = @('waitstate copy-on-selection=on @5000', 'send echo SELECT-THIS-WORD\r', 'waitline SELECT-THIS-WORD @10000', 'wait 1000')
             if (-not (Start-Case 'I24' $extra)) { return }
             $script:clip0 = try { Get-Clipboard -Raw } catch { $null }; $script:clipSaved = $true
             Set-Clipboard -Value 'sentinel'
