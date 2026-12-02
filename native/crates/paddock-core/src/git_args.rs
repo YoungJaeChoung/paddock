@@ -83,6 +83,74 @@ pub fn diff(change: &Change) -> Vec<String> {
     with_paths(&prefix, &paths)
 }
 
+/// 로컬 가지 이름을 최근 커밋 순으로 한 줄에 하나씩 낸다.
+pub fn branches() -> Vec<String> {
+    owned(&["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"])
+}
+
+/// 원격 이름을 한 줄에 하나씩 낸다.
+pub fn remotes() -> Vec<String> {
+    owned(&["remote"])
+}
+
+/// 넣어 둔 변경(stash)을 한 줄에 하나씩 낸다. 줄 수가 개수다.
+pub fn stash_list() -> Vec<String> {
+    owned(&["stash", "list", "--format=%gd"])
+}
+
+/// 가지 `name`으로 전환한다. 뒤의 `--`는 이름이 파일 경로로 읽히지 않게 한다.
+pub fn checkout(name: &str) -> Vec<String> {
+    vec!["checkout".to_string(), "-q".to_string(), name.to_string(), "--".to_string()]
+}
+
+/// 지금 커밋에서 새 가지 `name`을 만들고 전환한다. 이름은 `git_branch::branch_name_problem`으로 먼저 검사한다.
+pub fn create_branch(name: &str) -> Vec<String> {
+    vec!["checkout".to_string(), "-q".to_string(), "-b".to_string(), name.to_string()]
+}
+
+/// 원격의 새 커밋을 받아 온다(작업 폴더는 그대로).
+pub fn fetch() -> Vec<String> {
+    owned(&["fetch"])
+}
+
+/// 추적 가지의 새 커밋을 받아 지금 가지에 합친다.
+pub fn pull() -> Vec<String> {
+    owned(&["pull"])
+}
+
+/// 지금 가지를 밀어 올린다. `set_upstream`이 (원격, 가지)면 추적 가지를 함께 정한다(`--set-upstream`).
+pub fn push(set_upstream: Option<(&str, &str)>) -> Vec<String> {
+    match set_upstream {
+        Some((remote, branch)) => {
+            vec!["push".to_string(), "--set-upstream".to_string(), remote.to_string(), branch.to_string()]
+        }
+        None => owned(&["push"]),
+    }
+}
+
+/// 작업 폴더와 스테이징의 변경을 넣어 둔다(추적하지 않는 새 파일은 그대로 둔다).
+pub fn stash_push() -> Vec<String> {
+    owned(&["stash", "push"])
+}
+
+/// 가장 최근에 넣어 둔 변경을 꺼내 작업 폴더에 되살린다.
+pub fn stash_pop() -> Vec<String> {
+    owned(&["stash", "pop"])
+}
+
+/// 최근 커밋 `n_commits`개: 줄임 해시·제목·작성자·커밋 시각(유닉스 초)을 0x1f로 나누고 커밋끼리는 NUL로 나눈다.
+pub fn log(n_commits: usize) -> Vec<String> {
+    vec!["log".to_string(), "-z".to_string(), format!("-n{n_commits}"), "--format=%h%x1f%s%x1f%an%x1f%ct".to_string()]
+}
+
+/// 커밋 하나의 변경 전체. 병합 커밋은 첫 부모와 비교하고, 이름이 바뀐 파일을 알아본다. 뒤의 `--`는 해시가 경로로 읽히지 않게 한다.
+pub fn show_commit(hash: &str) -> Vec<String> {
+    let mut args = owned(&["show", "--format=", "--no-color", "--no-ext-diff", "-M", "-m", "--first-parent"]);
+    args.push(hash.to_string());
+    args.push("--".to_string());
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +205,26 @@ mod tests {
     fn test_c_d53_discard_restores_tracked_files_and_cleans_untracked_ones() {
         assert_eq!(discard(&change("a.rs", Section::Changes)), ["restore", "--", "a.rs"]);
         assert_eq!(discard(&change("n.txt", Section::Untracked)), ["clean", "-f", "-q", "--", "n.txt"]);
+    }
+
+    #[test]
+    fn test_branch_and_sync_commands_keep_names_as_single_arguments() {
+        assert_eq!(checkout("feature/x"), ["checkout", "-q", "feature/x", "--"]);
+        assert_eq!(create_branch("feature/새 일"), ["checkout", "-q", "-b", "feature/새 일"]);
+        assert_eq!(push(None), ["push"]);
+        assert_eq!(push(Some(("origin", "main"))), ["push", "--set-upstream", "origin", "main"]);
+        assert_eq!(pull(), ["pull"]);
+        assert_eq!(fetch(), ["fetch"]);
+        assert_eq!(stash_push(), ["stash", "push"]);
+        assert_eq!(stash_pop(), ["stash", "pop"]);
+    }
+
+    #[test]
+    fn test_history_commands_limit_the_count_and_end_the_hash_with_double_dash() {
+        assert_eq!(log(50), ["log", "-z", "-n50", "--format=%h%x1f%s%x1f%an%x1f%ct"]);
+        let show = show_commit("abc1234");
+        assert_eq!(show.last().map(String::as_str), Some("--"));
+        assert_eq!(show[show.len() - 2], "abc1234");
     }
 
     #[test]

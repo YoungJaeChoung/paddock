@@ -67,6 +67,12 @@ pub struct Status {
     pub detached: bool,
     /// 현재 커밋 번호. 아직 커밋이 없으면 None이다.
     pub oid: Option<String>,
+    /// 추적 가지(`origin/main` 꼴). 설정하지 않았으면 None이다.
+    pub upstream: Option<String>,
+    /// 추적 가지보다 앞선 커밋 수(밀어 올릴 것). 추적 가지가 없으면 0이다.
+    pub n_ahead: usize,
+    /// 추적 가지보다 뒤처진 커밋 수(당겨 올 것). 추적 가지가 없으면 0이다.
+    pub n_behind: usize,
     pub changes: Vec<Change>,
 }
 
@@ -81,6 +87,7 @@ pub struct Status {
 /// | `2 R. N... … R100 new␀old␀`                        | Staged 한 행(이름 바뀜, 이전 경로 `old`)      |
 /// | `? new.txt␀`                                       | Untracked 한 행                               |
 /// | `# branch.head (detached)␀`                        | 분리된 HEAD                                   |
+/// | `# branch.upstream origin/main␀# branch.ab +2 -1␀` | 추적 가지 `origin/main`, 앞섬 2·뒤처짐 1       |
 pub fn parse_porcelain_v2_z(bytes: &[u8]) -> Status {
     let text = String::from_utf8_lossy(bytes);
     let mut fields = text.split('\0').filter(|field| !field.is_empty());
@@ -91,6 +98,14 @@ pub fn parse_porcelain_v2_z(bytes: &[u8]) -> Status {
                 Some(("branch.head", "(detached)")) => status.detached = true,
                 Some(("branch.head", name)) => status.branch = Some(name.to_string()),
                 Some(("branch.oid", oid)) => status.oid = Some(oid.to_string()).filter(|oid| oid != "(initial)"),
+                Some(("branch.upstream", upstream)) => status.upstream = Some(upstream.to_string()),
+                Some(("branch.ab", counts)) => {
+                    // `+<앞섬> -<뒤처짐>`. 추적 가지가 사라졌으면 이 줄이 없다.
+                    let mut numbers =
+                        counts.split(' ').map(|part| part.trim_start_matches(['+', '-']).parse().unwrap_or(0));
+                    status.n_ahead = numbers.next().unwrap_or(0);
+                    status.n_behind = numbers.next().unwrap_or(0);
+                }
                 _ => {}
             }
         } else if let Some(path) = field.strip_prefix("? ") {
@@ -299,6 +314,17 @@ mod tests {
         let status = parse_porcelain_v2_z(&z("# branch.oid abcdef1234567;# branch.head (detached);"));
         assert!(status.detached && status.branch.is_none());
         assert_eq!(status.head_label().as_deref(), Some("abcdef1"));
+    }
+
+    #[test]
+    fn test_the_upstream_and_the_ahead_behind_counts_are_read_and_absent_means_zero() {
+        let status = parse_porcelain_v2_z(&z(
+            "# branch.oid abc;# branch.head main;# branch.upstream origin/main;# branch.ab +2 -1;",
+        ));
+        assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((status.n_ahead, status.n_behind), (2, 1));
+        let alone = parse_porcelain_v2_z(&z("# branch.oid abc;# branch.head main;"));
+        assert_eq!((alone.upstream, alone.n_ahead, alone.n_behind), (None, 0, 0));
     }
 
     #[test]

@@ -760,8 +760,15 @@ pub mod scm {
     pub const STATUS_MARGIN_RIGHT: f32 = 6.0;
     /// 행에 올렸을 때 보이는 인라인 단추.
     pub const ACTION_SIZE: f32 = 18.0;
-    /// 머리줄 새로 고침 단추 안 그림의 크기.
+    /// 머리줄 새로 고침 단추 안 그림의 크기. fetch·pull·push·stash 단추 그림도 같은 크기다.
     pub const REFRESH_ICON_SIZE: f32 = 14.0;
+    /// 쓸 수 없는 머리줄 단추(원격 없음·진행 중)의 불투명도. 눌러도 되며 누르면 이유가 상태 줄에 보인다.
+    pub const ICON_DISABLED_OPACITY: f32 = 0.4;
+    /// 저장소 줄의 앞섬·뒤처짐(`3↓ 2↑`)·진행 글자 앞 간격.
+    pub const SYNC_MARGIN_LEFT: f32 = 2.0;
+    /// 이력 줄: 왼쪽은 커밋 입력칸과 같은 18, 작성자·시각 글자의 최대 폭.
+    pub const COMMIT_ROW_PADDING_LEFT: f32 = 18.0;
+    pub const COMMIT_META_MAX_WIDTH: f32 = 130.0;
     pub const ACTION_GAP: f32 = 2.0;
     pub const ACTION_RADIUS: f32 = 3.0;
 }

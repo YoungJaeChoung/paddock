@@ -47,6 +47,8 @@ pub mod key {
     pub const MEMORY_NOTICE_MINIMUM_MB: &str = "paddock.agents.memoryNoticeMinimumMb";
     /// WSL 일반 터미널의 `claude`가 Paddock 실행 래퍼를 거치게 `~/.bashrc`에 줄을 넣을지(`ask`·`on`·`off`, 기본 `ask`).
     pub const WSL_CLAUDE_LAUNCHER: &str = "paddock.wsl.claudeLauncher";
+    /// 원격이 있는 저장소를 3분마다 자동으로 fetch할지(기본 켬, 기존 앱과 같은 키).
+    pub const GIT_AUTOFETCH: &str = "git.autofetch";
 }
 
 /// 빠른 설정이 받아들이는 값의 범위.
