@@ -99,12 +99,15 @@ pub fn stash_list() -> Vec<String> {
     owned(&["stash", "list", "--format=%gd"])
 }
 
-/// 가지 `name`으로 전환한다. `--end-of-options`(git 2.24 이상)는 `-f`처럼 `-`로 시작하는 이름이 옵션으로 읽히지 않게 하고,
-/// 뒤의 `--`는 이름이 파일 경로로 읽히지 않게 한다.
+/// 가지 `name`으로 전환한다. `--end-of-options`(git 2.24 이상)는 `-f`처럼 `-`로 시작하는 이름이 옵션으로 읽히지 않게 한다.
+/// `switch`는 가지 이름만 받고 파일 경로를 받지 않으므로, 이름이 파일 경로로 읽히지 않게 하는 `--`가 필요 없다.
+///
+/// `checkout`을 쓰지 않는 이유: git 2.43 이하의 `checkout`은 `--end-of-options`를 `--`처럼 인자에 남겨
+/// `checkout --end-of-options main --`이 "only one reference expected"로 실패한다(2.44에서 고쳐졌다). `switch`(git 2.23 이상)는
+/// 그런 판에서도 `--end-of-options`를 옵션 끝 표시로만 읽는다.
 pub fn checkout(name: &str) -> Vec<String> {
-    let mut args = owned(&["checkout", "-q", "--end-of-options"]);
+    let mut args = owned(&["switch", "-q", "--end-of-options"]);
     args.push(name.to_string());
-    args.push("--".to_string());
     args
 }
 
@@ -249,12 +252,8 @@ mod tests {
 
     #[test]
     fn test_branch_and_sync_commands_keep_names_as_single_arguments() {
-        assert_eq!(checkout("feature/x"), ["checkout", "-q", "--end-of-options", "feature/x", "--"]);
-        assert_eq!(
-            checkout("-f"),
-            ["checkout", "-q", "--end-of-options", "-f", "--"],
-            "a dashed name is not an option"
-        );
+        assert_eq!(checkout("feature/x"), ["switch", "-q", "--end-of-options", "feature/x"]);
+        assert_eq!(checkout("-f"), ["switch", "-q", "--end-of-options", "-f"], "a dashed name is not an option");
         assert_eq!(create_branch("feature/새 일"), ["checkout", "-q", "-b", "feature/새 일"]);
         assert_eq!(push(None), ["push"]);
         assert_eq!(push(Some(("origin", "main"))), ["push", "--set-upstream", "origin", "main"]);

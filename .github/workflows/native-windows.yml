@@ -125,9 +125,12 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: native
-      # 시험이 띄우는 데몬 실행 파일을 먼저 만든다(make native-dev와 같은 순서).
-      - run: cargo build --workspace --no-default-features
-      - run: cargo test --workspace --no-default-features
+      # 시험이 띄우는 데몬 실행 파일을 먼저 만든다(make native-dev와 같은 순서·같은 기능).
+      # 데몬은 test-hooks 기능을 켠다 — 앱 시험이 다른 프로토콜 버전의 데몬을 환경 변수로 흉내 내는데, 기능이 꺼진 데몬은 그 변수를
+      # 읽지 않아 프로토콜 불일치 시험이 실패한다. cargo test도 데몬을 다시 빌드하므로 두 명령 모두 같은 기능을 준다.
+      # --no-fail-fast: 한 크레이트의 시험이 실패해도 나머지 크레이트 시험까지 돌려 실패를 한 번에 본다.
+      - run: cargo build --workspace --no-default-features --features paddock-daemon/test-hooks
+      - run: cargo test --workspace --no-default-features --features paddock-daemon/test-hooks --no-fail-fast
 
   # 라이선스 검사: GPL·AGPL·LGPL 계열이 의존에 들어오면 실패한다(설정은 native/deny.toml).
   licenses:

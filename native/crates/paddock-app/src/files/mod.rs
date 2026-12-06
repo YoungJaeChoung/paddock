@@ -394,12 +394,28 @@ pub fn create_entry(
 mod tests {
     use std::collections::HashSet;
     use std::path::Path;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     use super::*;
 
-    /// 시험이 만든 폴더를 읽기 스레드가 "안정된" 폴더로 보게 하려고 기다리는 시간(`reader::SETTLE`보다 길다).
-    const SETTLED: Duration = Duration::from_millis(1300);
+    /// 시험이 만든 폴더를 읽기 스레드가 "안정된" 폴더로 보게 하려고 폴더의 수정 시각을 이만큼 과거로 돌린다(`reader::SETTLE`보다 훨씬 길다).
+    /// 그만큼 기다리는 방법은 쓰지 않는다: 시스템 시각은 시간 맞추기로 뒤로 돌아갈 수 있어(부하가 걸린 WSL2는 30초쯤마다
+    /// 2초 가까이 되돌린다) 기다린 만큼 시각이 흐른다는 보장이 없다.
+    const SETTLED: Duration = Duration::from_secs(60 * 60);
+
+    /// 폴더의 수정 시각을 `SETTLED`만큼 과거로 돌린다.
+    fn backdate_folder(folder: &Path) {
+        let mut options = std::fs::OpenOptions::new();
+        // Windows는 폴더를 열 때 백업 의미 플래그가 필요하고, 시각을 바꾸려면 쓰기 권한으로 연다.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.write(true).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(folder).unwrap().set_modified(SystemTime::now() - SETTLED).unwrap();
+    }
 
     fn request_for(
         folder: &Path,
@@ -459,7 +475,7 @@ mod tests {
     fn test_c_d52_unchanged_folder_is_not_reread() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
-        std::thread::sleep(SETTLED);
+        backdate_folder(dir.path());
         let service = FileService::start();
         service.request(request_for(dir.path(), false));
         let first = wait_for(&service, Duration::from_secs(5), |_| true).expect("first snapshot");

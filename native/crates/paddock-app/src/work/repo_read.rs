@@ -178,6 +178,8 @@ impl Default for RepoReader {
 
 #[cfg(test)]
 mod tests {
+    use paddock_core::paths::folder_key;
+
     use super::*;
 
     #[test]
@@ -211,7 +213,10 @@ mod tests {
      {
         let dir = tempfile::tempdir().expect("temp dir");
         // 임시 폴더 자체가 심볼릭 링크 아래일 수 있어(맥의 /var) 실제 경로로 시작한다.
-        let root = fs::canonicalize(dir.path()).unwrap().to_str().expect("utf-8 path").to_string();
+        // Windows의 실제 경로는 `\\?\` 표기가 붙어 `/`를 구분자로 받지 않으므로(폴더를 만들지 못한다) 표기를 떼고,
+        // 읽기 결과와 비교할 수 있게 폴더 key 철자(드라이브 경로는 `/` 구분)로 맞춘다. Unix 경로는 그대로다.
+        let real = fs::canonicalize(dir.path()).unwrap();
+        let root = folder_key(&without_verbatim_prefix(real.to_str().expect("utf-8 path")));
         let (main, wt, gone) = (format!("{root}/main"), format!("{root}/wt"), format!("{root}/gone"));
         fs::create_dir_all(format!("{main}/.git")).unwrap();
         fs::create_dir_all(&wt).unwrap();
