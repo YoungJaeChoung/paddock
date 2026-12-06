@@ -21,7 +21,7 @@ make native-release-win    # release executables
 make native-installer      # NSIS installer in native/target/installer/
 ```
 
-The **Native Windows** GitHub Actions workflow builds the executables and the installer and tests the install on a clean Windows runner.
+The **Native Windows** GitHub Actions workflow builds the executables and the installer and tests the install on a clean Windows runner. Pushing a `v*` tag runs the **Release** workflow, which also builds the macOS .dmg files (Apple Silicon and Intel) and publishes all three installers as the latest GitHub release; pushing a `release/*` branch runs the same builds without publishing.
 
 ## Development
 

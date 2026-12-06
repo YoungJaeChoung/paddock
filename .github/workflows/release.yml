@@ -1,0 +1,109 @@
+# 맥 dmg 두 개(Apple Silicon·인텔)와 Windows 설치 파일을 만들고, v* 태그면 최신 GitHub 릴리스로 올린다.
+# v* 태그를 올리면 빌드·설치 시험 뒤 릴리스를 만든다. release/로 시작하는 브랜치를 올리면(올리기 전 시험 실행) 빌드·설치 시험까지만 하고 릴리스는 만들지 않는다. Actions 탭에서 직접 실행해도 같다.
+# 설치 파일은 Electron 때와 같은 고정 이름으로 올린다 — README의 releases/latest/download 링크가 바꾸지 않아도 새 판을 받는다.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Windows 쪽은 native-windows.yml을 그대로 불러 같은 빌드·설치 시험을 돌린다. 그 안의 test·licenses가 실패해도 이 잡이 실패해 릴리스가 멈춘다.
+  windows:
+    uses: ./.github/workflows/native-windows.yml
+
+  # build-mac-app.sh는 실행기 CPU용으로만 빌드하므로 인텔 맥용은 인텔 실행기에서 따로 만든다.
+  # macos-latest 대신 macos-15로 고정한다 — GPUI가 빌드 때 xcrun metal로 셰이더를 컴파일하는데 Xcode 26부터 Metal 도구가 기본 설치에서 빠졌다(macos-15 기본 Xcode 16에는 들어 있다).
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: native
+          key: mac-${{ matrix.arch }}
+
+      - run: make native-mac-dmg
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: paddock-native-mac-${{ matrix.arch }}
+          path: native/target/mac/PaddockNative-*.dmg
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: paddock-native-installer-win-x64
+          path: dist/win
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: paddock-native-mac-arm64
+          path: dist/mac-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: paddock-native-mac-x64
+          path: dist/mac-x64
+
+      # 태그가 Cargo.toml의 버전과 같고 설치 파일 세 개가 모두 있을 때만 이어 간다. 올릴 때는 고정 이름으로 바꿔 release/에 모은다.
+      - name: Check version and rename
+        shell: bash
+        run: |
+          version=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f&&/^version/{gsub(/"/,"",$3);print $3;exit}' native/Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match native/Cargo.toml version v$version" >&2
+            exit 1
+          fi
+          win="dist/win/PaddockNative-Setup-$version-x64.exe"
+          arm="dist/mac-arm64/PaddockNative-$version-arm64.dmg"
+          x64="dist/mac-x64/PaddockNative-$version-x86_64.dmg"
+          for f in "$win" "$arm" "$x64"; do
+            if [ ! -f "$f" ]; then
+              echo "missing installer: $f" >&2
+              exit 1
+            fi
+          done
+          mkdir release
+          cp "$win" release/Paddock-win-x64.exe
+          cp "$arm" release/Paddock-mac-arm64.dmg
+          cp "$x64" release/Paddock-mac-x64.dmg
+
+      # --generate-notes는 자동 변경 목록을 노트 뒤에 붙인다.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          Paddock is now a native app written in Rust (GPUI). It replaces the Electron version, whose last release is v0.1.3 (its code is kept at the tag `electron-final`).
+
+          - **macOS:** open the .dmg and drag **Paddock Native** to Applications.
+          - **Windows:** run the installer. It installs for the current user without admin rights and adds a **Paddock Native** shortcut. An installed Electron Paddock is left as it is.
+
+          The installers aren't code-signed yet, so your system warns on first run:
+
+          - **macOS 15 or later:** open the app once, then choose **Open Anyway** in System Settings → Privacy & Security. Earlier macOS: Control-click the app and choose **Open**.
+          - **Windows:** in SmartScreen, choose **More info → Run anyway**.
+          EOF
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --title "Paddock $GITHUB_REF_NAME" --latest --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
