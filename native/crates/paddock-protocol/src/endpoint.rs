@@ -405,7 +405,9 @@ mod tests {
         let sddl = crate::windows_security::object_sddl(&name).unwrap();
         assert!(sddl.contains("D:P"), "{sddl}");
         assert_eq!(sddl.matches('(').count(), 1, "{sddl}");
-        assert!(sddl.contains(&sid), "{sddl}");
+        // 항목의 주체(마지막 `;` 뒤)를 `S-1-5-…` 꼴로 풀어 현재 사용자와 비교한다. 잘 알려진 계정은 SDDL에 줄임말(`LA` 등)로 적힌다.
+        let trustee = sddl.rsplit(';').next().unwrap_or_default().trim_end_matches(')');
+        assert_eq!(crate::windows_security::full_sid(trustee).unwrap(), sid, "{sddl}");
     }
 
     /// 서버가 접속자의 신원을 빌려 본 토큰의 가장 수준 번호(1 = Identification, 2 = Impersonation). 빌리지 못하면 오류 번호.

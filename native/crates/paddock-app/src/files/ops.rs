@@ -834,16 +834,23 @@ mod tests {
             assert_eq!(leftovers, 1, "the temp file is removed");
         } else {
             std::fs::write(&path, "original content").unwrap();
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            // 자식의 출력은 파이프로 받는다. 출력을 물려주면 시험 출력을 파일로 넘겼을 때(`> log`) 크기 한도가 자식의
+            // 출력 쓰기까지 막아(일반 파일만 한도에 걸린다) 저장과 상관없이 자식의 시험 틀이 실패한다.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "files::ops::tests::test_c_d67_a_failed_write_after_the_temp_file_exists_leaves_the_original_whole",
                     "--nocapture",
                 ])
                 .env(CHILD, &path)
-                .status()
+                .output()
                 .unwrap();
-            assert!(status.success());
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             assert_eq!(std::fs::read(&path).unwrap(), b"original content");
         }
     }

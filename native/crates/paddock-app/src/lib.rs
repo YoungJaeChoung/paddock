@@ -24,6 +24,7 @@ pub mod done_sound;
 pub mod fatal_report;
 pub mod files;
 pub mod git;
+#[cfg(feature = "gui")]
 pub mod icons;
 #[cfg(target_os = "macos")]
 pub mod login_environment;
@@ -59,6 +60,7 @@ pub mod usage;
 pub mod view_bar;
 #[cfg(feature = "gui")]
 pub mod window_restore;
+#[cfg(feature = "gui")]
 pub mod window_view;
 #[cfg(feature = "gui")]
 pub mod windows;

@@ -1056,11 +1056,13 @@ mod tests {
         let _cleanup = DaemonCleanup;
         let exe = daemon_exe();
         let first = connected(ensure(&exe, Policy::Keep).unwrap());
-        assert!(!first.breakaway_denied);
         let mut info = read_info().unwrap();
-        info.breakaway_denied = true;
+        // 처음 값은 시험을 돌리는 환경을 따른다. 분리를 허락하지 않는 작업 개체 안(GitHub Actions의 Windows 실행기 등)에서는
+        // 데몬이 `--breakaway-denied`로 떠 참이다. 그래서 처음 값은 기록과 같은지 보고, 기록을 반대로 바꿔 연결이 기록을 따르는지 본다.
+        assert_eq!(first.breakaway_denied, info.breakaway_denied);
+        info.breakaway_denied = !info.breakaway_denied;
         paddock_protocol::daemon_info::write_info(&info).unwrap();
-        assert!(connected(ensure(&exe, Policy::Keep).unwrap()).breakaway_denied);
+        assert_eq!(connected(ensure(&exe, Policy::Keep).unwrap()).breakaway_denied, info.breakaway_denied);
     }
 
     #[cfg(unix)]

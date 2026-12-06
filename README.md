@@ -62,7 +62,7 @@ No project setup: your logins and skills stay as they are.
 | macOS (Intel) | [Paddock-mac-x64.dmg](https://github.com/YoungJaeChoung/paddock/releases/latest/download/Paddock-mac-x64.dmg) |
 | Windows, including WSL | [Paddock-win-x64.exe](https://github.com/YoungJaeChoung/paddock/releases/latest/download/Paddock-win-x64.exe) |
 
-These are the installers of the Electron version (v0.1.3). Paddock is now a native Rust app whose installers aren't published yet; [build it from source](docs/building.md). The Electron code is kept at the tag `electron-final`.
+The app installs as **Paddock Native**. The last Electron version is [v0.1.3](https://github.com/YoungJaeChoung/paddock/releases/tag/v0.1.3); its code is kept at the tag `electron-final`.
 
 Linux: no installer yet; [build from source](docs/building.md).
 

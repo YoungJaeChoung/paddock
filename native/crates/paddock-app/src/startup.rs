@@ -294,7 +294,10 @@ mod tests {
         assert_eq!(restored.work.name_of(id), Some("terminal 1"));
         assert_eq!(restored.work.group_of(id), Some(id), "the first terminal starts an Unassigned group");
         assert_eq!(restored.selected, None);
-        assert!(!restored.breakaway_denied);
+        // 분리 실패 여부는 시험을 돌리는 환경을 따른다 — 분리를 허락하지 않는 작업 개체 안(GitHub Actions의 Windows 실행기 등)에서
+        // 띄운 데몬은 분리되지 못해 참이다. 그래서 데몬이 `daemon.json`에 적은 값이 그대로 넘어오는지 본다.
+        let info = paddock_protocol::daemon_info::read_info().expect("daemon is running");
+        assert_eq!(restored.breakaway_denied, info.breakaway_denied);
         assert!(!restored.daemon_outdated);
     }
 
@@ -410,11 +413,35 @@ mod tests {
         what: &str,
         predicate: impl Fn(&str) -> bool,
     ) {
+        wait_for_lines(session, what, |session| session.grid.visible_text(), predicate);
+    }
+
+    /// `lines`가 돌려주는 줄 중에 `predicate`를 만족하는 줄이 나타날 때까지 기다린다.
+    fn wait_for_lines(
+        session: &TerminalSession,
+        what: &str,
+        lines: impl Fn(&TerminalSession) -> Vec<String>,
+        predicate: impl Fn(&str) -> bool,
+    ) {
         let end = Instant::now() + std::time::Duration::from_secs(20);
-        while !session.grid.visible_text().iter().any(|line| predicate(line)) {
-            assert!(Instant::now() < end, "{what} never appeared: {:#?}", session.grid.visible_text());
+        while !lines(session).iter().any(|line| predicate(line)) {
+            assert!(Instant::now() < end, "{what} never appeared: {:#?}", lines(session));
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
+    }
+
+    /// 되살린 터미널에서 이전 화면과 안내 줄을 찾을 줄들.
+    ///
+    /// Unix는 새 셸이 안내 줄 아래에 이어 쓰므로 화면에서 찾는다. Windows는 새 셸의 ConPTY가 시작하며 화면을 지우고(`ESC [2J`)
+    /// 맨 위부터 다시 그려, 먼저 넣은 이전 화면과 안내 줄이 스크롤백으로 밀려난다. 데몬이 쓰는 PTY 계층(alacritty_terminal)은
+    /// 화면을 지우지 않고 커서 자리를 이어받게 하는 ConPTY 설정(`PSEUDOCONSOLE_INHERIT_CURSOR`)을 넘기지 못해 화면에 남길 수 없으므로,
+    /// 스크롤백과 화면을 함께 본다.
+    fn restored_lines(session: &TerminalSession) -> Vec<String> {
+        #[cfg(unix)]
+        let lines = session.grid.visible_text();
+        #[cfg(windows)]
+        let lines = [session.grid.history_text(), session.grid.visible_text()].concat();
+        lines
     }
 
     /// 데몬을 종료 요청으로 끝내고(`daemon.json`이 사라질 때까지) 기다린다. 터미널 기록은 남는다.
@@ -484,8 +511,10 @@ mod tests {
             Some(paddock_core::work_model::folder_key(&folder))
         );
         assert_eq!(restored.selected, Some(back.id));
-        wait_for_screen(back, "the old screen", |line| line == "BACKMARK");
-        wait_for_screen(back, "the notice", |line| line.contains("Previous shell ended. Screen restored"));
+        wait_for_lines(back, "the old screen", restored_lines, |line| line == "BACKMARK");
+        wait_for_lines(back, "the notice", restored_lines, |line| {
+            line.contains("Previous shell ended. Screen restored")
+        });
         back.grid.input(PRINT_FOLDER.as_bytes().to_vec());
         // 셸이 찍는 폴더는 실제 경로다(macOS의 임시 폴더는 `/var`가 `/private/var`로 이어져 있다).
         let real_folder =

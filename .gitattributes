@@ -1,0 +1,2 @@
+# PDF는 바이너리다. 줄 끝 변환(Windows Git의 core.autocrlf)이 LF를 CRLF로 바꾸면 바이트 위치와 암호화된 내용이 어긋나 파일이 깨진다.
+*.pdf binary

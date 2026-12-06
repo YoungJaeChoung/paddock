@@ -324,7 +324,9 @@ mod tests {
                 assert!(sddl.contains("D:P"), "{sddl}");
                 assert_eq!(sddl.matches("(A;").count(), 1, "{sddl}");
                 assert_eq!(sddl.matches('(').count(), 1, "{sddl}");
-                assert!(sddl.contains(&sid), "{sddl}");
+                // 항목의 주체(마지막 `;` 뒤)를 `S-1-5-…` 꼴로 풀어 현재 사용자와 비교한다. 잘 알려진 계정은 SDDL에 줄임말(`LA` 등)로 적힌다.
+                let trustee = sddl.rsplit(';').next().unwrap_or_default().trim_end_matches(')');
+                assert_eq!(crate::windows_security::full_sid(trustee).unwrap(), sid, "{sddl}");
             }
         }
     }
