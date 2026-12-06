@@ -752,12 +752,12 @@ The current shape follows. For 1 or 2, paste it into the snapshot file after its
     #[test]
     fn test_kinds_list_covers_every_kind() {
         // `kind` 모듈 본문의 `pub const NAME: u8`을 읽어, 상수를 더하고 KINDS에 빠뜨리면 실패하게 한다.
-        let source = include_str!("message.rs");
-        let start = source.find("pub mod kind {").expect("kind module");
-        let module = &source[start..];
-        let module = &module[..module.find("\n}\n").expect("kind module end")];
-        let declared: std::collections::BTreeSet<&str> = module
-            .lines()
+        // 줄 단위로 읽는다 — Windows 체크아웃은 줄 끝 변환(core.autocrlf)으로 원본의 줄 끝이 CRLF일 수 있다.
+        let lines: Vec<&str> = include_str!("message.rs").lines().collect();
+        let start = lines.iter().position(|line| line.starts_with("pub mod kind {")).expect("kind module");
+        let end = start + lines[start..].iter().position(|line| *line == "}").expect("kind module end");
+        let declared: std::collections::BTreeSet<&str> = lines[start..end]
+            .iter()
             .filter_map(|line| line.trim_start().strip_prefix("pub const "))
             .filter_map(|rest| rest.split(':').next())
             .collect();

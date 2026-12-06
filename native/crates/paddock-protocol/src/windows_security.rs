@@ -170,6 +170,33 @@ pub fn object_sddl(path: &str) -> io::Result<String> {
     }
 }
 
+/// SDDL에 적힌 SID(`S-1-5-…` 또는 `LA`·`SY` 같은 잘 알려진 줄임말)를 `S-1-5-…` 꼴로 푼다. 풀 수 없는 글자면 오류다.
+///
+/// 시험이 DACL 항목의 주체를 현재 사용자 SID와 비교할 때 쓴다. Windows는 SDDL을 만들 때 잘 알려진 계정의 SID를 줄임말로 적는다 —
+/// 내장 Administrator 계정(GitHub Actions의 Windows 실행기가 쓰는 계정)은 `LA`다.
+#[cfg(test)]
+pub(crate) fn full_sid(sddl_sid: &str) -> io::Result<String> {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let text = wide(sddl_sid);
+    unsafe {
+        let mut sid = null_mut();
+        if ConvertStringSidToSidW(text.as_ptr(), &mut sid) == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            let mut s = null_mut();
+            let out = if ConvertSidToStringSidW(sid, &mut s) == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                let full = pwstr_to_string(s);
+                LocalFree(s.cast());
+                Ok(full)
+            };
+            LocalFree(sid);
+            out
+        }
+    }
+}
+
 /// 파일·폴더의 DACL을 현재 사용자 한 항목만 둔 보호된 DACL로 바꾼다(상위 폴더의 권한을 물려받지 않는다).
 /// 폴더는 그 안에 새로 만드는 파일·폴더가 같은 권한을 물려받는다.
 pub fn restrict_to_current_user(
