@@ -178,21 +178,31 @@ fn launch_spec(launch: &Launch) -> ShellSpec {
 /// 시작 폴더가 정해지지 않은 터미널의 시작 폴더를 사용자 홈으로 정한다(Terminal.app·Windows Terminal과 같다).
 ///
 /// 정하지 않으면 셸은 데몬의 작업 폴더를 물려받는다. Finder·Dock·시작 메뉴로 연 앱의 작업 폴더는 `/`나 설치 폴더라
-/// 첫 터미널이 엉뚱한 곳에서 시작한다. WSL 셸은 `wsl.exe`가 자기 홈에서 시작하므로 건드리지 않고, 홈을 모르면 그대로 둔다.
+/// 첫 터미널이 엉뚱한 곳에서 시작한다. 홈을 모르면 그대로 둔다.
+///
+/// WSL 셸은 Windows 홈이 아니라 Linux 홈에서 시작한다. `wsl.exe`는 `--cd`가 없으면 자기 Windows 작업 폴더를
+/// `/mnt/c/...`로 옮겨 시작하므로, 인자 맨 앞에 `--cd ~`를 넣는다(`wsl.exe`의 옵션은 실행할 명령보다 앞에 와야 한다).
+/// 폴더가 정해진 WSL 터미널은 `--cd` 인자가 이미 있어 건드리지 않는다.
 ///
 /// Examples
 /// --------
-/// | shell  | 정해진 폴더 | 홈        | 결과 폴더    |
-/// |--------|-------------|-----------|--------------|
-/// | `/bin/zsh` | (없음)  | `/Users/me` | `/Users/me` |
-/// | `/bin/zsh` | `/work` | `/Users/me` | `/work`     |
-/// | `wsl`  | (없음)      | `C:\Users\me` | (없음)  |
+/// | shell  | 정해진 폴더 | 홈        | 결과                          |
+/// |--------|-------------|-----------|-------------------------------|
+/// | `/bin/zsh` | (없음)  | `/Users/me` | 폴더 `/Users/me`            |
+/// | `/bin/zsh` | `/work` | `/Users/me` | 폴더 `/work`                |
+/// | `wsl`  | (없음)      | `C:\Users\me` | 인자 앞에 `--cd ~`, 폴더 (없음) |
+/// | `wsl` (`--cd /work`) | `--cd`가 대신함 | `C:\Users\me` | 그대로         |
 fn with_default_directory(
     spec: &mut ShellSpec,
     shell: &str,
     home: Option<std::path::PathBuf>,
 ) {
-    if spec.working_directory.is_none() && shell != "wsl" {
+    if shell == "wsl" {
+        let has_cd = spec.args.iter().any(|arg| arg == "--cd" || arg.starts_with("--cd="));
+        if !has_cd {
+            spec.args.splice(0..0, ["--cd".to_string(), "~".to_string()]);
+        }
+    } else if spec.working_directory.is_none() {
         spec.working_directory = home.map(|home| home.to_string_lossy().into_owned());
     }
 }
@@ -904,7 +914,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn test_a_terminal_without_a_folder_starts_in_the_home_folder_except_wsl() {
+    fn test_a_terminal_without_a_folder_starts_in_the_home_folder_and_wsl_in_the_linux_home() {
         let home = || Some(std::path::PathBuf::from("/Users/me"));
         let mut unset = shell_spec("/bin/zsh", None, None);
         with_default_directory(&mut unset, "/bin/zsh", home());
@@ -912,9 +922,13 @@ mod tests {
         let mut chosen = shell_spec("/bin/zsh", Some("/work"), None);
         with_default_directory(&mut chosen, "/bin/zsh", home());
         assert_eq!(chosen.working_directory.as_deref(), Some("/work"));
-        let mut wsl = shell_spec("wsl", None, None);
+        let mut wsl = shell_spec("wsl", None, Some("Ubuntu"));
         with_default_directory(&mut wsl, "wsl", home());
         assert_eq!(wsl.working_directory, None);
+        assert_eq!(wsl.args, ["--cd", "~", "-d", "Ubuntu"], "WSL starts in the Linux home");
+        let mut wsl_chosen = shell_spec("wsl", Some("/work"), None);
+        with_default_directory(&mut wsl_chosen, "wsl", home());
+        assert_eq!(wsl_chosen.args, ["--cd", "/work"], "a chosen folder keeps its single --cd");
         let mut unknown_home = shell_spec("/bin/zsh", None, None);
         with_default_directory(&mut unknown_home, "/bin/zsh", None);
         assert_eq!(unknown_home.working_directory, None);
