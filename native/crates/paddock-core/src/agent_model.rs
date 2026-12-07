@@ -284,6 +284,7 @@ pub fn note_output(
 /// | `state=blocked:app=claude-code:kind=permission`   | `Report { Blocked, Some("permission") }` |
 /// | `state=working:app=claude-code:id=sub1`           | `None`                                 |
 /// | `state=sleeping`                                  | `None`                                 |
+/// | `state=done:app=…`(긴 본문에서 식별 칸만 남김)    | `Report { Done, None }`                |
 pub fn parse_program_status(data: &str) -> Option<ProgramStatus> {
     if data.starts_with('?') {
         Some(ProgramStatus::Query)
@@ -691,6 +692,19 @@ mod tests {
         assert_eq!(parse_program_status("state=working:app=claude-code:id=sub1"), None);
         assert_eq!(parse_program_status("state=sleeping"), None);
         assert_eq!(parse_program_status("garbage"), None);
+    }
+
+    #[test]
+    fn test_c_agent_a4_1_a_body_cut_inside_a_trailing_field_still_reports_its_state() {
+        assert_eq!(
+            parse_program_status("state=done:app=antigravity:msg=5ZWc6rWt7Ja0"),
+            Some(report(StatusState::Done))
+        );
+        assert_eq!(
+            parse_program_status("state=blocked:app=claude-code:kind=permission:title=5Y"),
+            Some(ProgramStatus::Report { state: StatusState::Blocked, kind: Some("permission".to_string()) })
+        );
+        assert_eq!(parse_program_status("state=working:app=claude-code:id=su"), None);
     }
 
     #[test]

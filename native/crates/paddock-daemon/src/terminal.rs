@@ -7,7 +7,7 @@ use paddock_core::account_session::SessionIdentity;
 use paddock_core::agent_account::AccountProfile;
 use paddock_core::claude_wrapper_path::with_wrapper_path;
 use paddock_core::replay_ring::ReplayRing;
-use paddock_core::shell_catalog::{ShellSpec, shell_spec};
+use paddock_core::shell_catalog::{ShellSpec, TerminalEnv, shell_spec};
 use paddock_core::terminal_history::{HistoryInput, HistoryLimits, HistoryRecord, TrailingDebounce, build_record};
 use paddock_core::wsl_probe::{MARKER, forwarded_wslenv};
 use paddock_protocol::frame::Frame;
@@ -160,8 +160,7 @@ fn exit_text(exit_code: Option<i32>) -> String {
 /// 지울 환경 변수(`env_remove`)는 값을 읽지 않고 이름만으로 지운다. Unix는 `env -u 이름 … 프로그램`으로 감싸 첫 프로세스부터
 /// 변수가 없게 하고, Windows는 시작 명령이 지운다(PTY 계층이 환경 변수 삭제를 받지 않는다).
 fn launch_spec(launch: &Launch) -> ShellSpec {
-    let mut env =
-        vec![("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())];
+    let mut env = TerminalEnv::base_env();
     env.extend(launch.env.iter().cloned());
     let (program, args) = if cfg!(unix) && !launch.env_remove.is_empty() {
         let mut args: Vec<String> =
@@ -942,6 +941,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn test_a_launched_program_gets_the_terminal_env_with_the_agy_status_switch() {
+        let launch = Launch { program: "agy".into(), env: vec![("A".into(), "b".into())], ..Launch::default() };
+        let env = launch_spec(&launch).env;
+        assert!(env.contains(&("AGY_CLI_OSC7501".to_string(), "on".to_string())));
+        assert!(env.contains(&("A".to_string(), "b".to_string())));
+    }
 
     /// 유휴 시간 0으로 판정해 지금 데몬이 할 일이 없는 상태인지 본다.
     fn is_idle(registry: &Registry) -> bool {

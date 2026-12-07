@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use paddock_core::account_login::WslMapping;
 use paddock_core::claude_wrapper::{ClaudeWrapper, WrapperKind, claude_wrapper_script};
 use paddock_core::flag_settings::{
-    MemoryHook, UsageState, build_flag_settings, build_pen_mcp_config, first_line_path, flag_settings_path,
-    memory_hook_command, merged_claude_state, merged_memory_state, normalize_minimum_mb, pen_mcp_config_path,
-    render_json, status_line_command,
+    MemoryHook, StatusHook, UsageState, build_flag_settings, build_pen_mcp_config, first_line_path, flag_settings_path,
+    memory_hook_command, merged_claude_state, merged_memory_state, merged_status_hook_state, normalize_minimum_mb,
+    pen_mcp_config_path, render_json, status_hook_command, status_line_command,
 };
 use paddock_core::git_paths::to_linux_argument;
 use paddock_core::pen_paths::{pen_install_candidates, pencil_mcp_exe};
@@ -30,9 +30,10 @@ use serde_json::Value;
 use super::files::{assert_plain_path, read_json};
 use super::wsl;
 
-/// 앱에 들어 있는 상태 줄 스크립트와 메모리 훅 스크립트 원본. 설정 폴더에 복사해 두면 앱을 옮기거나 새 판으로 올려도 Claude Code가 부르는 경로가 같다.
+/// 앱에 들어 있는 상태 줄 스크립트와 메모리 훅·에이전트 상태 훅 스크립트 원본. 설정 폴더에 복사해 두면 앱을 옮기거나 새 판으로 올려도 Claude Code가 부르는 경로가 같다.
 const STATUS_LINE_SCRIPT: &[u8] = include_bytes!("../../../../assets/claude-statusline.cjs");
 const MEMORY_HOOK_SCRIPT: &[u8] = include_bytes!("../../../../assets/memory-hook.sh");
+const STATUS_HOOK_SCRIPT: &[u8] = include_bytes!("../../../../assets/agent-status-hook.sh");
 const STATUS_LINE_SCRIPT_NAME: &str = "claude-statusline.cjs";
 const USAGE_FILE_NAME: &str = "claude.json";
 const NODE_MISSING: &str = "Node.js is needed to show Claude usage. Install Node.js and try again.";
@@ -87,6 +88,9 @@ pub struct Side {
     pub is_windows: bool,
     /// 메모리 안내 훅을 쓸 수 있는지. 훅이 `sh`와 `/proc/meminfo`를 쓰므로 Linux와 WSL만이다.
     pub hook_supported: bool,
+    /// 에이전트 상태 훅을 넣을 쪽인지. Windows 앱의 WSL 쪽만이다 — Windows의 터미널은 지원 질의의 답이 Claude에 닿지 않아 신호를 못 받고,
+    /// 질의 답이 닿는 Linux·macOS는 Claude가 신호를 직접 보내므로 훅이 같은 신호를 한 번 더 내지 않게 넣지 않는다.
+    pub status_hook_supported: bool,
     /// 그 쪽의 node 실행 파일 경로. 모르면 None이다.
     pub node: Option<String>,
     /// node가 없을 때 사용량 표시를 켜는 일을 오류로 알릴지. 이 컴퓨터는 알리고, WSL은 상태 줄만 뺀다(WSL 터미널의 Claude는 그대로 쓸 수 있다).
@@ -208,6 +212,7 @@ impl Environment {
             separator: std::path::MAIN_SEPARATOR,
             is_windows: cfg!(windows),
             hook_supported: cfg!(target_os = "linux"),
+            status_hook_supported: false,
             node: find_node(),
             node_required: true,
             pen_mcp_exe: pen_mcp_exe.clone(),
@@ -227,6 +232,7 @@ impl Environment {
                         separator: '/',
                         is_windows: false,
                         hook_supported: true,
+                        status_hook_supported: true,
                         node: wsl::node_of(&distribution, &home),
                         node_required: false,
                         pen_mcp_exe: from_wsl(&pen_mcp_exe),
@@ -370,6 +376,26 @@ fn set_memory_hook_files(
     Ok(if enabled { "on" } else { "off" })
 }
 
+/// 에이전트 상태 훅 스크립트 복사와 꺼짐 표시 파일을 맞추고 결과 상태(`on`·`off`)를 돌려준다. `set_memory_hook_files`와 같은 규칙이다:
+/// 끄는데 켠 적이 없으면(스크립트가 없으면) 아무 파일도 만들지 않고, 끌 때는 이미 떠 있는 세션이 스크립트를 계속 부를 수 있어 꺼짐 표시를 둔다.
+fn set_status_hook_files(
+    side: &Side,
+    enabled: bool,
+) -> Result<&'static str, String> {
+    let script = side.usage_file(StatusHook::SCRIPT_NAME)?;
+    let marker = side.usage_file(StatusHook::OFF_MARKER)?;
+    for file in [&script, &marker] {
+        assert_plain_path(file, false).map_err(|_| REDIRECTED.to_string())?;
+    }
+    if enabled {
+        write_if_changed(&script, STATUS_HOOK_SCRIPT, false)?;
+        let _ = std::fs::remove_file(&marker);
+    } else if script.exists() {
+        write_if_changed(&marker, b"", false)?;
+    }
+    Ok(if enabled { "on" } else { "off" })
+}
+
 /// 한쪽의 플래그 설정 파일을 `state`대로 쓴다. 켜진 기능만 담긴다.
 fn write_flag_file(
     side: &Side,
@@ -391,7 +417,14 @@ fn write_flag_file(
     let hook = state.memory.filter(|memory| memory.enabled && side.hook_supported).map(|memory| {
         memory_hook_command(&side.tool_path(&[UsageDir::NAME, MemoryHook::SCRIPT_NAME]), memory.minimum_mb)
     });
-    let settings = build_flag_settings(status_line.as_deref(), hook.as_deref());
+    // 상태 훅은 스크립트가 실제로 놓인 상태 훅 쪽에만 넣는다(없는 스크립트를 부르는 훅이 Claude를 시작할 때마다 실패를 만들지 않게 한다).
+    let status_hook = if state.status_hook_enabled() && side.status_hook_supported {
+        let script = side.usage_file(StatusHook::SCRIPT_NAME)?;
+        script.is_file().then(|| status_hook_command(&side.tool_path(&[UsageDir::NAME, StatusHook::SCRIPT_NAME])))
+    } else {
+        None
+    };
+    let settings = build_flag_settings(status_line.as_deref(), hook.as_deref(), status_hook.as_deref());
     let (_, local) = side.flag_file();
     write_if_changed(&local?, render_json(&settings).as_bytes(), false).map(|_| ())
 }
@@ -459,10 +492,21 @@ fn write_pen_mcp_files(env: &Environment) -> Result<(), String> {
 
 /// 두 쪽의 플래그 설정 파일을 이 컴퓨터의 `state.json`대로 다시 쓴다. 쓰지 못한 쪽이 있어도 나머지는 쓰고, 첫 오류를 마지막에 돌려준다.
 fn write_flag_files(env: &Environment) -> Result<(), String> {
+    write_flag_files_reporting(env, |_| true)
+}
+
+/// `write_flag_files`와 같이 두 쪽을 모두 쓰되, 오류는 `reports`가 참인 쪽의 것만 돌려준다. 기능 하나(메모리 안내·상태 훅)를 바꾼 작업이
+/// 그 기능이 닿는 쪽의 오류만 자기 실패로 알리게 해서, 다른 쪽의 무관한 오류(예: 이 컴퓨터에 node가 없어 상태 줄을 못 만듦)가 그 작업의 실패 문구로 나가지 않게 한다.
+fn write_flag_files_reporting(
+    env: &Environment,
+    reports: impl Fn(&Side) -> bool,
+) -> Result<(), String> {
     let state = UsageState::from_value(read_state(&env.computer)?.as_ref());
     let mut first_error = None;
     for side in env.sides() {
-        if let Err(error) = write_flag_file(side, &state) {
+        if let Err(error) = write_flag_file(side, &state)
+            && reports(side)
+        {
             first_error.get_or_insert(error);
         }
     }
@@ -503,7 +547,8 @@ pub enum MemoryNoticeState {
     Unsupported,
 }
 
-/// 메모리 안내를 켜거나 끈다: 훅 스크립트와 꺼짐 표시를 맞추고, 적용했으면 켜짐 여부·기준값을 `state.json`에 적은 뒤 플래그 설정 파일을 다시 쓴다.
+/// 메모리 안내를 켜거나 끈다: 훅 스크립트와 꺼짐 표시를 맞추고, 적용했으면 켜짐 여부·기준값을 `state.json`에 적은 뒤 훅이 닿는 쪽의 플래그 설정 파일을 다시 쓴다.
+/// 훅이 닿지 않는 쪽 파일의 쓰기 오류(예: Windows 쪽 node 없음)는 이 작업의 실패가 아니므로 돌려주지 않는다.
 pub fn set_memory_notice(
     env: &Environment,
     enabled: bool,
@@ -534,7 +579,40 @@ pub fn set_memory_notice(
         let current = read_state(&env.computer)?;
         write_state(&env.computer, &merged_memory_state(current.as_ref(), enabled, f64::from(minimum_mb)))?;
     }
-    write_flag_files(env)?;
+    write_flag_files_reporting(env, |side| side.hook_supported)?;
+    Ok(state)
+}
+
+/// 에이전트 상태 훅의 결과: 적용한 쪽이 있는지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusHookState {
+    On,
+    Off,
+    /// 적용할 곳이 없다(훅은 Windows 앱의 WSL 쪽에만 넣는다).
+    Unsupported,
+}
+
+/// 에이전트 상태 훅을 켜거나 끈다: 훅 스크립트와 꺼짐 표시를 맞추고, 적용했으면 켜짐 여부를 `state.json`에 적은 뒤 훅이 닿는 쪽의 플래그 설정 파일을 다시 쓴다.
+/// 훅이 닿지 않는 쪽 파일의 쓰기 오류(예: Claude usage용 node 없음)는 이 작업의 실패가 아니므로 돌려주지 않는다.
+pub fn set_status_hook(
+    env: &Environment,
+    enabled: bool,
+) -> Result<StatusHookState, String> {
+    let mut state = StatusHookState::Unsupported;
+    for side in env.sides().into_iter().filter(|side| side.status_hook_supported) {
+        // 끄는데 켠 적이 없으면(스크립트가 없으면) 앱을 시작할 때마다 WSL 폴더를 만들지 않도록 건드리지 않는다.
+        let script = side.usage_file(StatusHook::SCRIPT_NAME)?;
+        state = if (enabled || script.exists()) && set_status_hook_files(side, enabled)? == "on" {
+            StatusHookState::On
+        } else {
+            StatusHookState::Off
+        };
+    }
+    if state != StatusHookState::Unsupported {
+        let current = read_state(&env.computer)?;
+        write_state(&env.computer, &merged_status_hook_state(current.as_ref(), enabled))?;
+    }
+    write_flag_files_reporting(env, |side| side.status_hook_supported)?;
     Ok(state)
 }
 
@@ -562,6 +640,8 @@ pub enum Job {
         claude: bool,
         /// 설정 파일의 메모리 안내(켜짐·기준 MB).
         memory: (bool, u32),
+        /// 에이전트 상태 훅(기본 켬).
+        status_hook: bool,
         launcher: WslClaudeLauncherSetting,
     },
     /// 사용량 표시를 켜거나 끈다. `announce`이면 처음 자동으로 켠 것이라 알린다.
@@ -572,6 +652,10 @@ pub enum Job {
     MemoryNotice {
         enabled: bool,
         minimum_mb: u32,
+    },
+    /// 에이전트 상태 훅을 켜거나 끈다.
+    StatusHook {
+        enabled: bool,
     },
     /// `~/.bashrc` 줄을 넣거나 뺀다. `quiet`이면 결과를 알리지 않는다(이미 허락한 줄을 조용히 다시 넣을 때).
     WslLauncher {
@@ -621,7 +705,9 @@ fn run_job(
 ) -> Done {
     let mut done = Done::default();
     match job {
-        Job::Start { claude, memory, launcher } => start(env, *claude, *memory, *launcher, &mut done),
+        Job::Start { claude, memory, status_hook, launcher } => {
+            start(env, *claude, *memory, *status_hook, *launcher, &mut done)
+        }
         Job::Claude { enabled, announce } => {
             match set_claude(env, *enabled) {
                 Ok(()) if *enabled && *announce => {
@@ -638,6 +724,13 @@ fn run_job(
             ),
             Ok(_) => {}
             Err(error) => done.notices.push(format!("Memory notice: {error}")),
+        },
+        Job::StatusHook { enabled } => match set_status_hook(env, *enabled) {
+            Ok(StatusHookState::Unsupported) => done.notices.push(
+                "The agent status hook is for WSL terminals. Claude reports its own status elsewhere.".to_string(),
+            ),
+            Ok(_) => {}
+            Err(error) => done.notices.push(format!("Agent status: {error}")),
         },
         Job::WslLauncher { enable, quiet } => match set_wsl_launcher_path(env, *enable) {
             Ok(output) => {
@@ -672,11 +765,27 @@ fn start(
     env: &Environment,
     claude: bool,
     memory: (bool, u32),
+    status_hook: bool,
     launcher: WslClaudeLauncherSetting,
     done: &mut Done,
 ) {
     let mut usage_changed = false;
     let notices = &mut done.notices;
+    // 에이전트 상태 훅: 설정값이 정본이다. 켜져 있으면 스크립트를 이 앱 판으로 다시 놓고, 꺼져 있으면 스크립트가 있거나 마지막 설정이 켬일 때만 끈다
+    // (스크립트도 기록도 없으면 켠 적이 없어 끌 것이 없다 — 기록 없이 스크립트만 있는 곳도 끄고 기록을 남겨, 기록 없음을 켬으로 읽는 판정이 설정과 어긋나지 않게 한다). WSL이 없으면 할 일이 없다.
+    // 메모리 안내 단계가 같은 플래그 설정 파일을 쓰므로 그보다 먼저 맞춘다.
+    attempt(notices, "The agent status hook could not be set", &|| {
+        let state = UsageState::from_value(read_state(&env.computer)?.as_ref());
+        let script_exists = match &env.wsl {
+            Some(remote) => remote.side.usage_file(StatusHook::SCRIPT_NAME)?.exists(),
+            None => false,
+        };
+        if env.wsl.is_some() && (status_hook || script_exists || state.status_hook == Some(true)) {
+            set_status_hook(env, status_hook).map(|_| ())
+        } else {
+            Ok(())
+        }
+    });
     attempt(notices, "Paddock Claude settings could not be written", &|| {
         let state = UsageState::from_value(read_state(&env.computer)?.as_ref());
         if state.claude == ClaudeState::On {
@@ -886,10 +995,17 @@ pub fn summary_lines(launcher: Option<&str>) -> Vec<String> {
             .and_then(Value::as_str)
             .unwrap_or("-")
             .to_string();
+        // 메모리 안내 훅 명령을 스크립트 이름으로 찾는다. 상태 훅이 같은 이벤트 목록에 먼저 들어 있어도 자리에 기대지 않는다.
         let hook_command = flag
             .as_ref()
-            .and_then(|flag| flag.pointer("/hooks/PreToolUse/0/hooks/0/command"))
-            .and_then(Value::as_str)
+            .and_then(|flag| flag.pointer("/hooks/PreToolUse"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.get("hooks").and_then(Value::as_array))
+            .flatten()
+            .filter_map(|hook| hook.get("command").and_then(Value::as_str))
+            .find(|command| command.contains(MemoryHook::SCRIPT_NAME))
             .unwrap_or("-")
             .to_string();
         let wrapper_name = if side.is_windows { "claude.cmd" } else { "claude" };
@@ -930,6 +1046,7 @@ pub fn summary_lines(launcher: Option<&str>) -> Vec<String> {
         separator: std::path::MAIN_SEPARATOR,
         is_windows: cfg!(windows),
         hook_supported: cfg!(target_os = "linux"),
+        status_hook_supported: false,
         node: None,
         node_required: true,
         pen_mcp_exe: None,
@@ -949,6 +1066,7 @@ pub fn summary_lines(launcher: Option<&str>) -> Vec<String> {
             separator: '/',
             is_windows: false,
             hook_supported: true,
+            status_hook_supported: true,
             node: None,
             node_required: false,
             pen_mcp_exe: None,
@@ -1059,6 +1177,7 @@ mod tests {
             separator: '/',
             is_windows: false,
             hook_supported: true,
+            status_hook_supported: false,
             node: node_computer,
             node_required: true,
             pen_mcp_exe: None,
@@ -1074,6 +1193,7 @@ mod tests {
                 separator: '/',
                 is_windows: false,
                 hook_supported: true,
+                status_hook_supported: true,
                 node: node_wsl,
                 node_required: false,
                 pen_mcp_exe: None,
@@ -1170,6 +1290,111 @@ mod tests {
     }
 
     #[test]
+    fn test_c_stathook_the_status_hook_is_written_only_on_the_wsl_side_and_only_with_its_script() {
+        let fixture = Fixture::new("status-hook");
+        let (env, _) = fixture.environment();
+        // 스크립트가 없으면(켠 적 없는 곳) 기본 켬이어도 훅 항목이 없다.
+        write_flag_files(&env).unwrap();
+        assert!(!text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        assert_eq!(set_status_hook(&env, true).unwrap(), StatusHookState::On);
+        let flag = text(&fixture.wsl_file("claude/flag-settings.json"));
+        assert!(
+            flag.contains("PADDOCK_STATUS_APP=claude-code sh '/home/u/.paddock/config/usage/agent-status-hook.sh'"),
+            "{flag}"
+        );
+        for event in StatusHook::CLAUDE_EVENTS {
+            assert!(flag.contains(&format!("\"{event}\"")), "{event}");
+        }
+        assert_eq!(std::fs::read(fixture.wsl_file("usage/agent-status-hook.sh")).unwrap(), STATUS_HOOK_SCRIPT);
+        // 이 컴퓨터 쪽에는 스크립트도 훅도 없다.
+        assert_eq!(text(&fixture.computer_file("claude/flag-settings.json")), "{}\n");
+        assert!(!fixture.computer_file("usage/agent-status-hook.sh").exists());
+        assert!(text(&fixture.computer_file("usage/state.json")).contains("\"statusHook\""));
+    }
+
+    #[test]
+    fn test_c_stathook_turning_it_off_leaves_the_off_marker_and_no_hook_and_turning_it_on_restores_it() {
+        let fixture = Fixture::new("status-hook-off");
+        let (env, _) = fixture.environment();
+        set_status_hook(&env, true).unwrap();
+        assert_eq!(set_status_hook(&env, false).unwrap(), StatusHookState::Off);
+        assert!(fixture.wsl_file("usage/agent-status-hook.off").exists());
+        assert!(!text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        assert!(text(&fixture.computer_file("usage/state.json")).contains("\"enabled\": false"));
+        // 다른 설정(사용량 표시)을 다시 써도 꺼짐이 유지된다.
+        set_claude(&env, true).unwrap();
+        assert!(!text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        assert_eq!(set_status_hook(&env, true).unwrap(), StatusHookState::On);
+        assert!(!fixture.wsl_file("usage/agent-status-hook.off").exists());
+        assert!(text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        // 메모리 안내 훅과 함께 들어간다.
+        set_memory_notice(&env, true, 4096).unwrap();
+        let flag = text(&fixture.wsl_file("claude/flag-settings.json"));
+        assert!(flag.contains("memory-hook.sh") && flag.contains("agent-status-hook.sh"), "{flag}");
+    }
+
+    #[test]
+    fn test_c_stathook_one_that_was_never_on_leaves_no_files_when_turned_off_and_no_wsl_means_unsupported() {
+        let fixture = Fixture::new("status-hook-never");
+        let (env, _) = fixture.environment();
+        assert_eq!(set_status_hook(&env, false).unwrap(), StatusHookState::Off);
+        assert!(!fixture.wsl_file("usage/agent-status-hook.off").exists());
+        assert!(!fixture.wsl_file("usage/agent-status-hook.sh").exists());
+        let mut without_wsl = Fixture::new("status-hook-no-wsl");
+        without_wsl.with_wsl = false;
+        let (env, _) = without_wsl.environment();
+        assert_eq!(set_status_hook(&env, true).unwrap(), StatusHookState::Unsupported);
+        assert!(
+            !without_wsl.computer_file("usage/state.json").exists(),
+            "nothing was applied, so nothing is remembered"
+        );
+    }
+
+    #[test]
+    fn test_c_stathook_the_start_job_installs_it_by_default_and_turns_off_only_what_was_on() {
+        let fixture = Fixture::new("status-hook-start");
+        let (env, _) = fixture.environment();
+        start(&env, false, (false, 4096), true, WslClaudeLauncherSetting::Off, &mut Done::default());
+        assert!(text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        start(&env, false, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut Done::default());
+        assert!(fixture.wsl_file("usage/agent-status-hook.off").exists());
+        assert!(!text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+    }
+
+    #[test]
+    fn test_c_stathook_the_start_job_turns_off_a_hook_whose_script_exists_without_a_record() {
+        let fixture = Fixture::new("status-hook-no-record");
+        let (env, _) = fixture.environment();
+        // 기록(state.json) 없이 스크립트만 있는 곳: 설정이 꺼짐이면 훅이 들어가지 않고 꺼짐 표시와 기록이 남는다.
+        std::fs::create_dir_all(fixture.wsl_file("usage")).unwrap();
+        std::fs::write(fixture.wsl_file("usage/agent-status-hook.sh"), STATUS_HOOK_SCRIPT).unwrap();
+        start(&env, false, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut Done::default());
+        assert!(!text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        assert!(fixture.wsl_file("usage/agent-status-hook.off").exists());
+        assert!(text(&fixture.computer_file("usage/state.json")).contains("\"enabled\": false"));
+    }
+
+    #[test]
+    fn test_c_stathook_an_unrelated_node_error_is_not_reported_as_the_status_hook_or_memory_notice_failing() {
+        let mut fixture = Fixture::new("status-hook-node");
+        fixture.node_computer = None;
+        let (mut env, _) = fixture.environment();
+        env.computer.hook_supported = false;
+        // 이 컴퓨터는 node가 없어 Claude usage 설정 파일을 못 쓰지만, 그 오류는 상태 훅·메모리 안내의 실패가 아니다.
+        assert_eq!(set_claude(&env, true).unwrap_err(), NODE_MISSING);
+        assert_eq!(set_status_hook(&env, true).unwrap(), StatusHookState::On);
+        assert!(text(&fixture.wsl_file("claude/flag-settings.json")).contains("agent-status-hook.sh"));
+        assert_eq!(set_memory_notice(&env, true, 4096).unwrap(), MemoryNoticeState::On);
+        // 기본값 경로(시작 작업, 설정이 켬)도 상태 훅 실패 문장을 만들지 않는다.
+        let mut done = Done::default();
+        start(&env, false, (false, 4096), true, WslClaudeLauncherSetting::Off, &mut done);
+        assert!(done.notices.iter().all(|notice| !notice.contains("agent status hook")), "{:?}", done.notices);
+        assert!(
+            matches!(run_job(&env, &Job::StatusHook { enabled: true }), Done { ref notices, .. } if notices.is_empty())
+        );
+    }
+
+    #[test]
     fn test_c_d73_a_memory_notice_that_was_never_on_leaves_no_files_when_turned_off() {
         let mut fixture = Fixture::new("never");
         fixture.with_wsl = true;
@@ -1201,7 +1426,7 @@ mod tests {
         std::fs::write(fixture.computer_file("usage/state.json"), "{\"claude\":\"on\"}").unwrap();
         let (env, n_runs) = fixture.environment();
         let mut done = Done::default();
-        start(&env, true, (false, 4096), WslClaudeLauncherSetting::Off, &mut done);
+        start(&env, true, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut done);
         assert_eq!(done.notices, vec![format!("Paddock Claude settings could not be written: {NODE_MISSING}")]);
         assert!(fixture.computer_file("bin/claude").exists(), "the wrapper is still installed");
         assert!(fixture.wsl_file("bin/claude").exists(), "and so is the one in WSL");
@@ -1280,7 +1505,7 @@ mod tests {
         let (mut env, _) = fixture.environment();
         env.computer.pen_mcp_exe = Some("/p/paddock-pen-mcp.exe".to_string());
         let mut done = Done::default();
-        start(&env, false, (false, 4096), WslClaudeLauncherSetting::Off, &mut done);
+        start(&env, false, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut done);
         assert!(done.notices.is_empty(), "{:?}", done.notices);
         assert!(text(&fixture.computer_file("claude/pen-mcp.json")).contains("/p/paddock-pen-mcp.exe"));
         let wrapper = text(&fixture.computer_file("bin/claude"));
@@ -1295,19 +1520,19 @@ mod tests {
         let (env, _) = fixture.environment();
         // 설정 파일이 메모리 안내를 켜 두었고 마지막 설정에는 없다 → 설정 쪽으로 맞춘다.
         let mut done = Done::default();
-        start(&env, false, (true, 2048), WslClaudeLauncherSetting::Off, &mut done);
+        start(&env, false, (true, 2048), false, WslClaudeLauncherSetting::Off, &mut done);
         assert!(done.notices.is_empty(), "{:?}", done.notices);
         assert!(text(&fixture.computer_file("usage/state.json")).contains("\"minimumMb\": 2048"));
         assert!(text(&fixture.wsl_file("claude/flag-settings.json")).contains("PADDOCK_MEMORY_MIN_MB=2048"));
         // 같으면 아무것도 새로 쓰지 않는다.
         let written = modified(&fixture.computer_file("claude/flag-settings.json"));
         std::thread::sleep(std::time::Duration::from_millis(30));
-        start(&env, false, (true, 2048), WslClaudeLauncherSetting::Off, &mut Done::default());
+        start(&env, false, (true, 2048), false, WslClaudeLauncherSetting::Off, &mut Done::default());
         assert_eq!(modified(&fixture.computer_file("claude/flag-settings.json")), written);
         // 설정이 꺼져 있으면(기본) 아무 기록도 없는 곳에 아무것도 만들지 않는다.
         let fresh = Fixture::new("sync-default");
         let (env, _) = fresh.environment();
-        start(&env, false, (false, 4096), WslClaudeLauncherSetting::Off, &mut Done::default());
+        start(&env, false, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut Done::default());
         assert!(
             !text(&fresh.computer_file("usage/state.json")).contains("memory"),
             "nothing is remembered about the memory notice"
@@ -1343,17 +1568,17 @@ mod tests {
         let fixture = Fixture::new("first");
         let (env, _) = fixture.environment();
         let mut done = Done::default();
-        start(&env, true, (false, 4096), WslClaudeLauncherSetting::Off, &mut done);
+        start(&env, true, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut done);
         assert_eq!(done.notices, vec!["Claude usage is on. Turn it off in Quick settings.".to_string()]);
         assert!(done.usage_changed);
         assert!(text(&fixture.computer_file("usage/state.json")).contains("\"on\""));
         assert!(text(&fixture.computer_file("claude/flag-settings.json")).contains("statusLine"));
         let mut again = Done::default();
-        start(&env, true, (false, 4096), WslClaudeLauncherSetting::Off, &mut again);
+        start(&env, true, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut again);
         assert_eq!(again, Done::default(), "nothing to say and nothing to reread");
         // 항목이 꺼져 있으면 꺼진 상태로 맞춘다(상태 줄 명령이 빠진다).
         let mut off = Done::default();
-        start(&env, false, (false, 4096), WslClaudeLauncherSetting::Off, &mut off);
+        start(&env, false, (false, 4096), false, WslClaudeLauncherSetting::Off, &mut off);
         assert!(off.usage_changed && off.notices.is_empty());
         assert_eq!(text(&fixture.computer_file("claude/flag-settings.json")), "{}\n");
     }

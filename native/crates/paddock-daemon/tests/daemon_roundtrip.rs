@@ -1039,15 +1039,24 @@ impl TestDaemon {
 /// 다시 서명해 일반 프로그램으로 만든다.
 #[cfg(unix)]
 fn install_fake_claude(bin: &std::path::Path) {
+    install_fake_agent(bin, "claude");
+}
+
+/// 에이전트 이름(`name`)의 실행 파일로 bash를 둔다. 데몬은 앞쪽 프로그램 이름만 보고 에이전트로 읽는다.
+#[cfg(unix)]
+fn install_fake_agent(
+    bin: &std::path::Path,
+    name: &str,
+) {
     #[cfg(target_os = "macos")]
     {
-        let fake = bin.join("claude");
+        let fake = bin.join(name);
         std::fs::copy("/bin/bash", &fake).unwrap();
         let signed = std::process::Command::new("codesign").args(["--force", "-s", "-"]).arg(&fake).output().unwrap();
         assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
     }
     #[cfg(not(target_os = "macos"))]
-    std::os::unix::fs::symlink("/bin/bash", bin.join("claude")).unwrap();
+    std::os::unix::fs::symlink("/bin/bash", bin.join(name)).unwrap();
 }
 
 /// 프로세스가 쓰는 실제 메모리 바이트(Linux는 RSS, macOS는 `ps`의 RSS, Windows는 작업 집합).
@@ -1394,6 +1403,142 @@ fn test_c_a2_a_signal_the_agent_prints_rides_on_the_state_and_ends_when_the_agen
         state.program.as_deref() == Some("bash") && state.signal.is_none()
     });
     assert!(back.is_some(), "the signal must end with the agent: {seen:?}");
+}
+
+/// 일반 터미널과 `launch` 터미널 모두 Antigravity CLI가 지원 질의 없이 상태 신호를 보내게 하는 환경 변수를 받는다.
+#[cfg(unix)]
+#[test]
+fn test_every_terminal_gets_the_agy_status_switch() {
+    let daemon = TestDaemon::start();
+    let (mut client, _) = daemon.connect_authenticated();
+    client.new_terminal(None, 100, 24);
+    type_line(&mut client, "printf 'V=%s\\n' \"$AGY_CLI_OSC7501\"\r");
+    let output = String::from_utf8_lossy(&client.collect_until("V=on")).into_owned();
+    assert!(output.contains("V=on"), "{output}");
+    let (mut launched, _) = daemon.connect_authenticated();
+    let launch = Launch {
+        program: "bash".into(),
+        args: vec!["-c".into(), "printf 'L=%s\\n' \"$AGY_CLI_OSC7501\"; sleep 5".into()],
+        ..Launch::default()
+    };
+    let request = New {
+        shell: SHELL.into(),
+        cwd: None,
+        cols: 80,
+        rows: 24,
+        wsl_distribution: None,
+        launch: Some(launch),
+        preload: None,
+        env: Vec::new(),
+    };
+    launched.send(Frame::json(kind::NEW, &request));
+    launched.expect(kind::ATTACHED);
+    let output = String::from_utf8_lossy(&launched.collect_until("L=on")).into_owned();
+    assert!(output.contains("L=on"), "{output}");
+}
+
+/// agy가 보낸 긴 상태 신호(512바이트 초과)도 상태에 실린다.
+#[cfg(unix)]
+#[test]
+fn test_a_long_signal_the_agy_prints_still_rides_on_the_state() {
+    use paddock_core::agent_model::StatusState;
+    use paddock_protocol::message::Signal;
+    let daemon = TestDaemon::start();
+    let (mut client, _) = daemon.connect_authenticated();
+    client.new_terminal(None, 100, 24);
+    let bin = daemon.home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    install_fake_agent(&bin, "agy");
+    type_line(&mut client, &format!("PATH={}:$PATH\r", bin.display()));
+    type_line(
+        &mut client,
+        "agy -c 'printf \"\\033]7501;state=working:app=antigravity\\007\"; sleep 1; M=$(printf \"%700s\" \"\" | tr \" \" A); printf \"\\033]7501;state=blocked:kind=permission:app=antigravity:msg=%s\\007\" \"$M\"; read -t 20 -r _'\r",
+    );
+    let mut seen = Vec::new();
+    let blocked = client.wait_for_state(Duration::from_secs(30), &mut seen, |state| {
+        matches!(&state.signal, Some(Signal { state: StatusState::Blocked, .. }))
+    });
+    let blocked = blocked.unwrap_or_else(|| panic!("the long signal never reached the state: {seen:?}"));
+    assert_eq!(blocked.signal, Some(Signal { state: StatusState::Blocked, kind: Some("permission".to_string()) }));
+    assert_eq!(blocked.program.as_deref(), Some("agy"));
+    assert!(blocked.is_agent);
+}
+
+/// 에이전트 상태 훅 스크립트(WSL의 Claude용). 터미널 안에서 에이전트 이름의 프로그램이 훅 입력을 흘려 넣으면 그 터미널에 상태 신호가 찍힌다.
+#[cfg(target_os = "linux")]
+fn status_hook_script() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/agent-status-hook.sh")
+}
+
+/// 훅 입력 JSON(이벤트 이름만)을 \`script\`에 흘려 넣는 셸 명령. 바깥이 작은따옴표이므로 안쪽은 큰따옴표만 쓴다.
+#[cfg(target_os = "linux")]
+fn hook_command(
+    event: &str,
+    script: &std::path::Path,
+) -> String {
+    format!(r#"printf "{{\"hook_event_name\":\"{event}\"}}" | sh {}"#, script.display())
+}
+
+/// `claude`로 위장한 bash 안에서 `commands`를 돌리는 터미널을 띄운다. 끝에 Enter를 기다려 에이전트가 살아 있게 한다.
+#[cfg(target_os = "linux")]
+fn run_fake_claude(
+    daemon: &TestDaemon,
+    commands: &str,
+) -> Client {
+    let (mut client, _) = daemon.connect_authenticated();
+    client.new_terminal(None, 100, 24);
+    let bin = daemon.home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    install_fake_claude(&bin);
+    type_line(&mut client, &format!("PATH={}:$PATH\r", bin.display()));
+    type_line(&mut client, &format!("claude -c '{commands}; read -t 20 -r _'\r"));
+    client
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_the_status_hook_script_turns_hook_events_into_the_terminals_signal() {
+    use paddock_core::agent_model::StatusState;
+    use paddock_protocol::message::Signal;
+    let daemon = TestDaemon::start();
+    let script = status_hook_script();
+    // 첫 신호가 상태에 실린 것을 본 뒤 Enter로 다음 이벤트를 흘려 넣는다.
+    let mut client = run_fake_claude(
+        &daemon,
+        &format!("{}; read -t 20 -r _; {}", hook_command("PermissionRequest", &script), hook_command("Stop", &script)),
+    );
+    let mut seen = Vec::new();
+    let blocked = client.wait_for_state(Duration::from_secs(30), &mut seen, |state| state.signal.is_some());
+    let blocked = blocked.unwrap_or_else(|| panic!("the hook's signal never reached the state: {seen:?}"));
+    assert_eq!(blocked.signal, Some(Signal { state: StatusState::Blocked, kind: Some("permission".to_string()) }));
+    assert_eq!(blocked.program.as_deref(), Some("claude"));
+    type_line(&mut client, "\r");
+    let done = client.wait_for_state(Duration::from_secs(30), &mut seen, |state| {
+        matches!(&state.signal, Some(Signal { state: StatusState::Done, .. }))
+    });
+    assert!(done.is_some(), "Stop must end as done: {seen:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_the_status_hook_script_does_nothing_beside_an_off_marker() {
+    use paddock_core::agent_model::StatusState;
+    use paddock_protocol::message::Signal;
+    let daemon = TestDaemon::start();
+    let folder = daemon.home.path().join("hook");
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = folder.join("agent-status-hook.sh");
+    std::fs::copy(status_hook_script(), &script).unwrap();
+    std::fs::write(folder.join("agent-status-hook.off"), "").unwrap();
+    // 꺼진 훅의 신호는 없고, 그 뒤 에이전트가 직접 찍은 신호만 상태에 실린다.
+    let client = run_fake_claude(
+        &daemon,
+        &format!(r#"{}; sleep 1; printf "\033]7501;state=working\007""#, hook_command("PermissionRequest", &script)),
+    );
+    let mut seen = Vec::new();
+    let first = client.wait_for_state(Duration::from_secs(30), &mut seen, |state| state.signal.is_some());
+    let first = first.unwrap_or_else(|| panic!("no signal arrived: {seen:?}"));
+    assert_eq!(first.signal, Some(Signal { state: StatusState::Working, kind: None }), "{seen:?}");
 }
 
 #[cfg(unix)]

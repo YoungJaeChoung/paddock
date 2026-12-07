@@ -1,0 +1,35 @@
+# agy가 알린 상태(OSC 7501): Windows 앱의 WSL 터미널에서 터미널 환경 변수가 WSL 안에 닿고(AGY_CLI_OSC7501=on), agy로 위장한 bash가
+# 찍은 긴 상태 신호(512바이트 초과)도 ConPTY를 지나 행 글자에 반영된다. working → 700바이트 done → 행이 Idle, blocked(권한) → Needs input.
+# 에이전트가 끝나 셸로 돌아오면 신호가 사라진다. 위장 프로그램은 /tmp에만 둔다.
+waittabs 1 @30000
+send unset HISTFILE; mkdir -p /tmp/paddock-fake && ln -sf /bin/bash /tmp/paddock-fake/agy && export PATH=/tmp/paddock-fake:$PATH\r
+# WSLENV로 변수가 WSL 안에 넘어왔는지.
+send echo V=$AGY_CLI_OSC7501\r
+waitline V=on @20000
+state before-agent
+# 신호를 차례로 찍는 위장 에이전트: working, 700바이트 본문의 done, blocked 뒤 각각 Enter를 기다린다.
+send agy -c 'M=$(printf "%700s" "" | tr " " A); printf "\\033]7501;state=working:app=antigravity\\007"; read -t 120 -r _; printf "\\033]7501;state=done:app=antigravity:msg=%s\\007" "$M"; read -t 120 -r _; printf "\\033]7501;state=blocked:kind=permission:app=antigravity\\007"; read -t 120 -r _'\r
+waitstate program=agy @20000
+waitstate signal=working @20000
+waitstate status=Working @5000
+state signal-working
+shot signal-working
+# 긴 done이 ConPTY를 온전히 지나면 신호가 done이고 행이 Idle로 돌아온다.
+send \r
+waitstate signal=done @20000
+waitstate status=Idle @5000
+state signal-done
+shot signal-done
+send \r
+waitstate signal=blocked:permission @20000
+waitstate status=Needs_input @5000
+waitstate 1_needs_input @5000
+state signal-blocked
+shot signal-blocked
+# 마지막 Enter로 위장 에이전트가 끝나 셸로 돌아오면 신호가 사라진다.
+send \r
+waitstate program=bash activity=- signal=- @20000
+waitstate status=- @5000
+state signal-gone
+shot signal-gone
+quit

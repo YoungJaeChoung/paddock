@@ -30,6 +30,33 @@ impl MemoryHook {
     pub const DEFAULT_MINIMUM_MB: u64 = 4096;
 }
 
+/// 에이전트 상태 훅의 이름과 기준값. 에이전트(Claude Code)가 훅 이벤트마다 부르는 스크립트로, 이벤트를 터미널 상태 신호(OSC 7501)로 바꿔
+/// 터미널에 쓴다. 에이전트가 신호를 스스로 보내지 못하는 터미널(Windows 앱의 WSL 터미널)에서 쓴다.
+pub struct StatusHook;
+
+impl StatusHook {
+    pub const SCRIPT_NAME: &'static str = "agent-status-hook.sh";
+    /// 스크립트와 같은 폴더에 두면 스크립트가 아무것도 하지 않는다(`agent-status-hook.sh`가 확인한다).
+    pub const OFF_MARKER: &'static str = "agent-status-hook.off";
+    /// 신호 본문의 `app` 칸 값(스크립트가 환경 변수로 받는다).
+    pub const APP_CLAUDE: &'static str = "claude-code";
+    /// 훅이 부를 Claude Code 이벤트. 이 순서로 설정에 들어간다.
+    pub const CLAUDE_EVENTS: [&'static str; 10] = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "Notification",
+        "Elicitation",
+        "Stop",
+        "StopFailure",
+        "SessionEnd",
+    ];
+    /// 상태 표시가 에이전트를 오래 붙잡지 않게 훅 한 번에 주는 시간(초).
+    pub const TIMEOUT_SECONDS: u64 = 5;
+}
+
 /// 설정 폴더 기준 플래그 설정 파일 경로. `separator`는 그 경로를 읽을 환경의 구분자다(WSL 안은 `/`).
 ///
 /// Examples
@@ -99,13 +126,23 @@ pub fn is_memory_hook_command(command: &Value) -> bool {
 
 /// PreToolUse 항목 목록에서 이 모듈의 훅만 뺀 새 목록. 훅이 비게 된 항목은 버리고, 사용자의 다른 훅은 그대로 둔다.
 pub fn without_memory_hook(entries: &[Value]) -> Vec<Value> {
+    without_hook_named(entries, MemoryHook::SCRIPT_NAME)
+}
+
+/// 이벤트 항목 목록에서 명령에 `script_name`이 든 훅만 뺀 새 목록. 훅이 비게 된 항목은 버리고, 사용자의 다른 훅은 그대로 둔다.
+fn without_hook_named(
+    entries: &[Value],
+    script_name: &str,
+) -> Vec<Value> {
     let mut kept = Vec::new();
     for entry in entries {
         match entry.get("hooks").and_then(Value::as_array) {
             Some(hooks) => {
                 let remaining: Vec<Value> = hooks
                     .iter()
-                    .filter(|hook| !is_memory_hook_command(hook.get("command").unwrap_or(&Value::Null)))
+                    .filter(|hook| {
+                        !hook.get("command").and_then(Value::as_str).is_some_and(|text| text.contains(script_name))
+                    })
                     .cloned()
                     .collect();
                 if remaining.len() == hooks.len() {
@@ -179,18 +216,56 @@ pub fn has_memory_hook(settings: &Value) -> bool {
     })
 }
 
-/// 켜져 있는 Paddock 기능만 담은 플래그 설정. 둘 다 꺼져 있으면 빈 객체다. 키 순서는 `statusLine`, `hooks`다.
+/// 에이전트 상태 훅 명령 문자열. 신호의 `app` 칸은 환경 변수로 넘기고 스크립트 경로는 셸 한 단어로 감싼다.
 ///
 /// Examples
 /// --------
-/// | status_line_command | memory_hook_command | 결과                                              |
-/// |---------------------|---------------------|---------------------------------------------------|
-/// | `node s.cjs u`      | (없음)              | `{ statusLine: { type: "command", command } }`    |
-/// | (없음)              | `sh m.sh`           | `{ hooks: { PreToolUse: [메모리 안내 훅] } }`     |
-/// | (없음)              | (없음)              | `{}`                                              |
+/// | script                              | 결과                                                                       |
+/// |-------------------------------------|----------------------------------------------------------------------------|
+/// | `/home/me/u/agent-status-hook.sh`    | `PADDOCK_STATUS_APP=claude-code sh '/home/me/u/agent-status-hook.sh'`       |
+/// | `/a b/it's/agent-status-hook.sh`     | `PADDOCK_STATUS_APP=claude-code sh '/a b/it'\''s/agent-status-hook.sh'`     |
+pub fn status_hook_command(script: &str) -> String {
+    format!("PADDOCK_STATUS_APP={} sh {}", StatusHook::APP_CLAUDE, shell_quote(script))
+}
+
+/// 설정의 모든 상태 신호 이벤트에 상태 훅을 넣은 새 설정. 이미 있으면 같은 명령으로 바꾸므로 여러 번 불러도 이벤트마다 한 번만 들어간다.
+/// 입력 설정은 바꾸지 않는다. 다른 훅(메모리 안내 훅 포함)은 그대로 둔다.
+pub fn install_status_hook(
+    settings: &Value,
+    command: &str,
+) -> Value {
+    let mut result = settings.clone();
+    if !result.is_object() {
+        result = Value::Object(Map::new());
+    }
+    let mut hooks = result.get("hooks").and_then(Value::as_object).cloned().unwrap_or_default();
+    for event in StatusHook::CLAUDE_EVENTS {
+        let existing: Vec<Value> = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut entries = without_hook_named(&existing, StatusHook::SCRIPT_NAME);
+        entries.push(
+            json!({ "hooks": [{ "type": "command", "command": command, "timeout": StatusHook::TIMEOUT_SECONDS }] }),
+        );
+        hooks.insert(event.to_string(), Value::Array(entries));
+    }
+    result["hooks"] = Value::Object(hooks);
+    result
+}
+
+/// 켜져 있는 Paddock 기능만 담은 플래그 설정. 모두 꺼져 있으면 빈 객체다. 키 순서는 `statusLine`, `hooks`다.
+/// `hooks`에는 메모리 안내 훅, 상태 훅 순으로 들어간다.
+///
+/// Examples
+/// --------
+/// | status_line_command | memory_hook_command | status_hook_command | 결과                                                    |
+/// |---------------------|---------------------|---------------------|---------------------------------------------------------|
+/// | `node s.cjs u`      | (없음)              | (없음)              | `{ statusLine: { type: "command", command } }`          |
+/// | (없음)              | `sh m.sh`           | (없음)              | `{ hooks: { PreToolUse: [메모리 안내 훅] } }`           |
+/// | (없음)              | (없음)              | `sh a.sh`           | `{ hooks: { SessionStart: [상태 훅], … SessionEnd: […] } }` |
+/// | (없음)              | (없음)              | (없음)              | `{}`                                                    |
 pub fn build_flag_settings(
     status_line_command: Option<&str>,
     memory_hook_command: Option<&str>,
+    status_hook_command: Option<&str>,
 ) -> Value {
     let mut settings = Value::Object(Map::new());
     if let Some(command) = status_line_command.filter(|command| !command.is_empty()) {
@@ -198,6 +273,9 @@ pub fn build_flag_settings(
     }
     if let Some(command) = memory_hook_command.filter(|command| !command.is_empty()) {
         settings = install_memory_hook(&settings, command);
+    }
+    if let Some(command) = status_hook_command.filter(|command| !command.is_empty()) {
+        settings = install_status_hook(&settings, command);
     }
     settings
 }
@@ -283,6 +361,8 @@ pub struct MemorySetting {
 pub struct UsageState {
     pub claude: ClaudeState,
     pub memory: Option<MemorySetting>,
+    /// 에이전트 상태 훅의 마지막 설정. 한 번도 정하지 않았으면 None이고 켜진 것으로 본다.
+    pub status_hook: Option<bool>,
 }
 
 impl UsageState {
@@ -297,12 +377,21 @@ impl UsageState {
                 enabled: memory.get("enabled").and_then(Value::as_bool) == Some(true),
                 minimum_mb: memory.get("minimumMb").and_then(Value::as_f64).unwrap_or(f64::NAN),
             });
-        Self { claude, memory }
+        let status_hook = value
+            .and_then(|state| state.get("statusHook"))
+            .and_then(Value::as_object)
+            .map(|hook| hook.get("enabled").and_then(Value::as_bool) == Some(true));
+        Self { claude, memory, status_hook }
     }
 
     /// 메모리 안내가 켜져 있는지.
     pub fn memory_enabled(&self) -> bool {
         self.memory.is_some_and(|memory| memory.enabled)
+    }
+
+    /// 에이전트 상태 훅이 켜져 있는지. 설정한 적이 없으면 켜진 것이다(기본 켬).
+    pub fn status_hook_enabled(&self) -> bool {
+        self.status_hook.unwrap_or(true)
     }
 }
 
@@ -333,6 +422,16 @@ pub fn merged_memory_state(
     Value::Object(state)
 }
 
+/// 파일 내용에 에이전트 상태 훅 값을 합쳐 쓸 새 내용. 다른 키는 그대로 두고 순서도 유지한다.
+pub fn merged_status_hook_state(
+    current: Option<&Value>,
+    enabled: bool,
+) -> Value {
+    let mut state = current.and_then(Value::as_object).cloned().unwrap_or_default();
+    state.insert("statusHook".to_string(), json!({ "enabled": enabled }));
+    Value::Object(state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +444,192 @@ mod tests {
 
     fn command() -> String {
         memory_hook_command(SCRIPT, 4096.0)
+    }
+
+    const STATUS_SCRIPT: &str = "/home/me/.paddock/config/usage/agent-status-hook.sh";
+
+    #[test]
+    fn test_c_stathook_set_1_the_command_passes_the_app_by_environment_variable_and_quotes_the_path_as_one_word() {
+        assert_eq!(
+            status_hook_command(STATUS_SCRIPT),
+            "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'"
+        );
+        assert_eq!(
+            status_hook_command("/a b/it's/agent-status-hook.sh"),
+            "PADDOCK_STATUS_APP=claude-code sh '/a b/it'\\''s/agent-status-hook.sh'"
+        );
+    }
+
+    #[test]
+    fn test_c_stathook_set_2_installing_twice_keeps_one_hook_per_event_and_leaves_the_memory_hook_and_user_hooks() {
+        let memory = install_memory_hook(&json!({ "hooks": { "PreToolUse": [user_entry()] } }), &command());
+        let once = install_status_hook(&memory, &status_hook_command(STATUS_SCRIPT));
+        let twice = install_status_hook(&once, &status_hook_command(STATUS_SCRIPT));
+        assert_eq!(once, twice);
+        for event in StatusHook::CLAUDE_EVENTS {
+            let entries = twice["hooks"][event].as_array().unwrap();
+            let n_status = entries.iter().filter(|entry| entry.to_string().contains(StatusHook::SCRIPT_NAME)).count();
+            assert_eq!(n_status, 1, "{event}");
+        }
+        // PreToolUse에는 사용자 훅, 메모리 안내 훅, 상태 훅이 차례로 남는다.
+        let pre_tool_use = twice["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_tool_use.len(), 3);
+        assert_eq!(pre_tool_use[0], user_entry());
+        assert!(has_memory_hook(&twice));
+        assert_eq!(twice["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
+        assert_eq!(StatusHook::CLAUDE_EVENTS.len(), 10);
+    }
+
+    #[test]
+    fn test_c_stathook_set_3_the_three_features_together_have_the_same_bytes_the_electron_rules_write() {
+        // 기대 글자는 기존 앱의 buildFlagSettings가 같은 입력에서 만든 출력이다.
+        let expected = r#"{
+  "statusLine": {
+    "type": "command",
+    "command": "node s u"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_MEMORY_MIN_MB=4096 sh '/home/me/.paddock/config/usage/memory-hook.sh'"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Elicitation": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+        let settings =
+            build_flag_settings(Some("node s u"), Some(&command()), Some(&status_hook_command(STATUS_SCRIPT)));
+        assert_eq!(render_json(&settings), expected);
+    }
+
+    #[test]
+    fn test_c_stathook_set_4_the_usage_state_reads_the_status_hook_as_on_unless_it_was_turned_off() {
+        let read = |text: &str| UsageState::from_value(serde_json::from_str::<Value>(text).ok().as_ref());
+        assert!(read("{}").status_hook_enabled());
+        assert!(read("not json").status_hook_enabled());
+        assert!(!read(r#"{"statusHook":{"enabled":false}}"#).status_hook_enabled());
+        assert!(read(r#"{"statusHook":{"enabled":true}}"#).status_hook_enabled());
+        let current: Value =
+            serde_json::from_str(r#"{"claude":"on","statusHook":{"enabled":true},"other":1}"#).unwrap();
+        let next = merged_status_hook_state(Some(&current), false);
+        assert_eq!(
+            render_json(&next),
+            "{\n  \"claude\": \"on\",\n  \"statusHook\": {\n    \"enabled\": false\n  },\n  \"other\": 1\n}\n"
+        );
     }
 
     #[test]
@@ -420,17 +705,17 @@ mod tests {
     #[test]
     fn test_c_d73_flag_settings_bytes_match_the_electron_rules_for_the_three_shapes() {
         // JSON.stringify(value, null, 2) + "\n"와 같은 글자: 키 순서는 statusLine, hooks.
-        assert_eq!(render_json(&build_flag_settings(None, None)), "{}\n");
+        assert_eq!(render_json(&build_flag_settings(None, None, None)), "{}\n");
         let status = "\"C:\\Program Files\\nodejs\\node.exe\" \"C:\\Users\\me\\.paddock\\config\\usage\\claude-statusline.cjs\" \"C:\\Users\\me\\.paddock\\config\\usage\\claude.json\"";
         assert_eq!(
-            render_json(&build_flag_settings(Some(status), None)),
+            render_json(&build_flag_settings(Some(status), None, None)),
             concat!(
                 "{\n  \"statusLine\": {\n    \"type\": \"command\",\n    \"command\": ",
                 "\"\\\"C:\\\\Program Files\\\\nodejs\\\\node.exe\\\" \\\"C:\\\\Users\\\\me\\\\.paddock\\\\config\\\\usage\\\\claude-statusline.cjs\\\" \\\"C:\\\\Users\\\\me\\\\.paddock\\\\config\\\\usage\\\\claude.json\\\"\"",
                 "\n  }\n}\n"
             )
         );
-        let both = render_json(&build_flag_settings(Some("node s u"), Some(&command())));
+        let both = render_json(&build_flag_settings(Some("node s u"), Some(&command()), None));
         let status_at = both.find("statusLine").unwrap();
         let hooks_at = both.find("\"hooks\"").unwrap();
         assert!(status_at < hooks_at, "statusLine comes first: {both}");

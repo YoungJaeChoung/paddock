@@ -622,6 +622,7 @@ impl WorkWindow {
         self.setup.submit(crate::usage::setup::Job::Start {
             claude: values.status_item(key::STATUS_BAR_CLAUDE),
             memory: (values.memory_notice(), values.memory_notice_minimum_mb()),
+            status_hook: values.agent_status_hook(),
             launcher: values.wsl_claude_launcher(),
         });
     }
@@ -689,6 +690,7 @@ impl WorkWindow {
                 enabled: values.memory_notice(),
                 minimum_mb: values.memory_notice_minimum_mb(),
             }),
+            key::AGENT_STATUS_HOOK => self.setup.submit(Job::StatusHook { enabled: values.agent_status_hook() }),
             key::WSL_CLAUDE_LAUNCHER => match values.wsl_claude_launcher() {
                 WslClaudeLauncherSetting::On => self.setup.submit(Job::WslLauncher { enable: true, quiet: false }),
                 WslClaudeLauncherSetting::Off => self.setup.submit(Job::WslLauncher { enable: false, quiet: false }),
@@ -2399,6 +2401,16 @@ impl WorkWindow {
     ) {
         let on = self.quick_settings.values().memory_notice();
         self.apply_setting(key::MEMORY_NOTICE, Value::Bool(!on), cx);
+    }
+
+    /// 에이전트 상태 훅(WSL 터미널의 Claude Code가 작업 중·입력 대기·끝남을 알리는 훅)을 켜고 끈다. 바꾼 뒤 시작하는 Claude부터 적용된다.
+    pub(crate) fn quick_toggle_agent_status(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = self.quick_settings.values().agent_status_hook();
+        self.apply_setting(key::AGENT_STATUS_HOOK, Value::Bool(!on), cx);
     }
 
     /// 터미널에서 고른 글자를 바로 복사하는 설정을 켜고 끈다. 다음 선택부터 적용된다.

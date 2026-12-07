@@ -483,6 +483,22 @@ mod tests {
         assert!(state.finished);
     }
 
+    #[test]
+    fn test_a_long_done_report_from_the_agent_still_finishes_the_work() {
+        let mut tracker = shell_terminal();
+        tracker.apply_probe(observed("agy"));
+        tracker.note_output(b"\x1b]7501;state=working:app=antigravity\x07", 0);
+        tracker.evaluate(ID, 0);
+        let mut done = b"\x1b]7501;state=done:app=antigravity:msg=".to_vec();
+        done.extend(std::iter::repeat_n(b'A', 700));
+        done.push(0x07);
+        tracker.note_output(&done, 6000);
+        let state = tracker.evaluate(ID, 6000).expect("done");
+        assert_eq!(state.signal, Some(Signal { state: StatusState::Done, kind: None }));
+        assert!(state.finished);
+        assert_eq!(tracker.evaluate(ID, 6100), None, "finish is announced once");
+    }
+
     /// 앞쪽 프로그램이 `program`(에이전트)이고 터미널에 `status` 본문을 가진 OSC 7501을 출력으로 받은 터미널.
     fn agent_reporting(
         program: &str,

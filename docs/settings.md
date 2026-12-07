@@ -5,6 +5,7 @@ Open settings with `Ctrl+,` (macOS `Cmd+,`) and search for `paddock`.
 - **Agent permission prompts** (`paddock.agents.permissions`): how Claude, Codex and Antigravity started from **Accounts** handle permission prompts. `ask` (default) asks before each tool use. `allowSkip` lets Claude switch to skipping prompts inside the session with Shift+Tab. `skip` starts Claude with `--dangerously-skip-permissions` Codex with `--dangerously-bypass-approvals-and-sandbox` and Antigravity with `--dangerously-skip-permissions`, so agents change files and run commands without asking — use it only in folders you can restore. Agents you start by typing `claude`, `codex` or `agy` follow their own settings.
 - **Done sound** (`paddock.agentDoneSound`): turn the stop sound off.
 - **Memory notice** (`paddock.agents.memoryNotice`, off by default): tell Claude Code agents when memory is low. See [Memory](#memory).
+- **Agent status** (`paddock.agents.statusHook`, on by default): let Claude Code report its own status in WSL terminals. See [Stop alerts](#stop-alerts).
 
 ## Accounts and usage
 
@@ -44,7 +45,13 @@ Turn on `paddock.agents.memoryNotice` and Paddock adds one `PreToolUse` hook to 
 
 ## Stop alerts
 
-An agent you aren't watching is marked when it has printed for at least 5 seconds and then goes quiet for 3: a short sound plays and a green dot marks its repo and terminal. Open it and the dot clears. When the agent reports its own status (Claude Code does, through the terminal's program-status signal), Paddock uses that instead: the dot marks a finished response or an agent waiting for your approval, and a long build that prints nothing does not count as a stop. For an agent that doesn't report, Paddock watches the terminal's output, so the dot means "stopped": read the last lines to see whether it finished or is waiting for your answer, and a long build step that prints nothing also counts as a stop.
+An agent you aren't watching is marked when it has printed for at least 5 seconds and then goes quiet for 3: a short sound plays and a green dot marks its repo and terminal. Open it and the dot clears. When the agent reports its own status (Claude Code and Antigravity do, through the terminal's program-status signal), Paddock uses that instead: the dot marks a finished response or an agent waiting for your approval, and a long build that prints nothing does not count as a stop. For an agent that doesn't report, Paddock watches the terminal's output, so the dot means "stopped": read the last lines to see whether it finished or is waiting for your answer, and a long build step that prints nothing also counts as a stop.
+
+### Where the status comes from
+
+- **Antigravity:** Paddock sets `AGY_CLI_OSC7501=on` in every terminal it opens, which makes `agy` print its working, waiting-for-approval and finished states itself. To turn it off, put `export AGY_CLI_OSC7501=off` in your shell's startup file; your setting wins over Paddock's.
+- **Claude Code in WSL:** `paddock.agents.statusHook` (on by default) adds hooks to Paddock's own Claude Code settings file, `claude/flag-settings.json` in Paddock's config folder, the same file the [memory notice](#telling-agents-when-memory-is-low) uses. Each hook reads only two things from Claude Code: the event name and the kind of notification. Your own `settings.json` is not touched. Account terminals get it right away; in an ordinary WSL terminal it applies only while `paddock.wsl.claudeLauncher` is on. It reaches agents started after the change. Turn it off in Quick settings (**Agent status**).
+- **Other agents:** Paddock keeps watching the terminal's output, as above.
 
 ![While web-app's agent keeps working, shop-api's agent stops: a green dot appears on shop-api, clicking its terminal clears the dot, and the next instruction is typed](stop-alert.gif)
 

@@ -283,6 +283,7 @@ fn toggle_row(
         Row::AgyUsage => "quick-status-agy",
         Row::Memory => "quick-status-memory",
         Row::MemoryNotice => "quick-memory-notice",
+        Row::AgentStatus => "quick-agent-status",
         _ => "quick-sound",
     };
     row_box().child(label_cell(row)).child(
@@ -296,6 +297,7 @@ fn toggle_row(
                         this.quick_toggle_status_item(row, window, cx)
                     }
                     Row::MemoryNotice => this.quick_toggle_memory_notice(window, cx),
+                    Row::AgentStatus => this.quick_toggle_agent_status(window, cx),
                     _ => this.quick_toggle_sound(window, cx),
                 }
             }),
@@ -412,6 +414,7 @@ pub fn quick_panel(
             | Row::Memory
             | Row::MemoryNotice
             | Row::MemoryNoticeMinimumMb
+            | Row::AgentStatus
             | Row::QuitAndStopAll => None,
         };
         if let Some(field) = select_field {
@@ -450,6 +453,7 @@ pub fn quick_panel(
                     cx,
                 )),
                 Row::MemoryNotice => panel.child(toggle_row(row, values.memory_notice(), cx)),
+                Row::AgentStatus => panel.child(toggle_row(row, values.agent_status_hook(), cx)),
                 Row::MemoryNoticeMinimumMb => {
                     let minimum = values.memory_notice_minimum_mb();
                     panel.child(stepper_row(

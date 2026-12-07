@@ -56,6 +56,8 @@ pub enum Row {
     MemoryNotice,
     /// 메모리 안내를 붙이는 가용 메모리 기준(MB).
     MemoryNoticeMinimumMb,
+    /// WSL 터미널의 Claude Code가 작업 중·입력 대기·끝남을 알리게 하는 상태 훅 켬/끔.
+    AgentStatus,
     /// WSL 일반 터미널의 `claude`가 Paddock 실행 래퍼를 거치게 `~/.bashrc`에 줄을 넣을지.
     WslClaudeLauncher,
     QuitAndStopAll,
@@ -63,7 +65,7 @@ pub enum Row {
 
 impl Row {
     /// 패널에 보이는 순서. 마지막 줄은 앱을 끝내는 줄이다.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Theme,
         Self::Zoom,
         Self::FontSize,
@@ -82,6 +84,7 @@ impl Row {
         Self::Memory,
         Self::MemoryNotice,
         Self::MemoryNoticeMinimumMb,
+        Self::AgentStatus,
         Self::WslClaudeLauncher,
         Self::QuitAndStopAll,
     ];
@@ -106,6 +109,7 @@ impl Row {
             Self::Memory => "Memory",
             Self::MemoryNotice => "Memory notice",
             Self::MemoryNoticeMinimumMb => "Memory notice limit",
+            Self::AgentStatus => "Agent status",
             Self::WslClaudeLauncher => "WSL claude launcher",
             Self::QuitAndStopAll => "Quit and Stop All Terminals",
         }
@@ -127,6 +131,7 @@ impl Row {
             Self::ClaudeUsage | Self::CodexUsage | Self::AgyUsage | Self::Memory => "Status bar, right away",
             Self::MemoryNotice => "Claude started after the change",
             Self::MemoryNoticeMinimumMb => "Tells agents below this much free memory",
+            Self::AgentStatus => "Claude started after the change, WSL terminals",
             Self::WslClaudeLauncher => "Regular WSL terminals, ~/.bashrc line",
             Self::QuitAndStopAll => "Ends every terminal, then quits",
         }
@@ -401,7 +406,8 @@ mod tests {
         assert_eq!(at(Row::Memory), at(Row::AgyUsage) + 1);
         assert_eq!(at(Row::MemoryNotice), at(Row::Memory) + 1);
         assert_eq!(at(Row::MemoryNoticeMinimumMb), at(Row::MemoryNotice) + 1);
-        assert_eq!(at(Row::WslClaudeLauncher), at(Row::MemoryNoticeMinimumMb) + 1);
+        assert_eq!(at(Row::AgentStatus), at(Row::MemoryNoticeMinimumMb) + 1);
+        assert_eq!(at(Row::WslClaudeLauncher), at(Row::AgentStatus) + 1);
         assert_eq!(at(Row::QuitAndStopAll), at(Row::WslClaudeLauncher) + 1);
         assert_eq!(
             [Row::ClaudeUsage, Row::CodexUsage, Row::AgyUsage, Row::Memory]
@@ -430,7 +436,7 @@ mod tests {
             ("Sidebar indent", "Work and file lists")
         );
         assert_eq!(Row::CopyOnSelection.label(), "Copy on selection");
-        assert_eq!(Row::ALL.len(), 20);
+        assert_eq!(Row::ALL.len(), 21);
     }
 
     #[test]
@@ -445,6 +451,10 @@ mod tests {
         assert_eq!(setting_of(Field::WslClaudeLauncher, "off"), ("paddock.wsl.claudeLauncher", "off".into()));
         assert_eq!(Row::MemoryNotice.label(), "Memory notice");
         assert_eq!(Row::MemoryNoticeMinimumMb.label(), "Memory notice limit");
+        assert_eq!(
+            (Row::AgentStatus.label(), Row::AgentStatus.applies_to()),
+            ("Agent status", "Claude started after the change, WSL terminals")
+        );
     }
 
     #[test]

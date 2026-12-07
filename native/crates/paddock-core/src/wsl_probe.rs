@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use crate::agent_account::{AccountEnv, parse_environ};
+use crate::shell_catalog::TerminalEnv;
 
 /// WSL 안의 셸에 전달하는 터미널 표지의 환경 변수 이름. 값은 데몬이 정한 터미널 표지 글자다.
 pub const MARKER: &str = "PADDOCK_TERMINAL";
@@ -15,20 +16,23 @@ pub const MARKER: &str = "PADDOCK_TERMINAL";
 /// 사용자가 정해 둔 `WSLENV` 항목을 앞에 그대로 두고, 터미널 표지와 `COLORTERM`을 덧붙인다.
 /// `COLORTERM=truecolor`는 터미널이 1600만 색을 그린다는 표시다. 빠지면 WSL 안의 Claude Code·Codex 같은 프로그램이
 /// 색을 가까운 기본 16색으로 바꿔 그려, 은은한 짙은 회색 배경이 밝은 회색(#666666) 판으로 보인다.
+/// `AGY_CLI_OSC7501`도 덧붙인다. Antigravity CLI가 WSL 안에서 지원 질의의 답을 기다리지 않고 상태 신호를 보내게 하는 값이다
+/// (Windows 터미널은 그 답이 프로그램에 닿지 않는다).
 /// 이미 적힌 이름(`COLORTERM/u`처럼 변환 표시가 붙은 것 포함)은 다시 붙이지 않는다.
 ///
 /// Examples
 /// --------
-/// | windows_wslenv  | 결과                                        |
-/// |-----------------|---------------------------------------------|
-/// | (빈 글자)       | `PADDOCK_TERMINAL:COLORTERM`                |
-/// | `USERPROFILE/p` | `USERPROFILE/p:PADDOCK_TERMINAL:COLORTERM`  |
-/// | `COLORTERM/u`   | `COLORTERM/u:PADDOCK_TERMINAL`              |
+/// | windows_wslenv  | 결과                                                      |
+/// |-----------------|-----------------------------------------------------------|
+/// | (빈 글자)       | `PADDOCK_TERMINAL:COLORTERM:AGY_CLI_OSC7501`              |
+/// | `USERPROFILE/p` | `USERPROFILE/p:PADDOCK_TERMINAL:COLORTERM:AGY_CLI_OSC7501`|
+/// | `COLORTERM/u`   | `COLORTERM/u:PADDOCK_TERMINAL:AGY_CLI_OSC7501`            |
+/// | `AGY_CLI_OSC7501/u` | `AGY_CLI_OSC7501/u:PADDOCK_TERMINAL:COLORTERM`        |
 pub fn forwarded_wslenv(windows_wslenv: &str) -> String {
     let mut entries: Vec<String> =
         windows_wslenv.split(':').filter(|entry| !entry.is_empty()).map(str::to_string).collect();
     let names: Vec<String> = entries.iter().map(|entry| entry.split('/').next().unwrap_or("").to_string()).collect();
-    for name in [MARKER, "COLORTERM"] {
+    for name in std::iter::once(MARKER).chain(TerminalEnv::WSL_FORWARDED) {
         if !names.iter().any(|existing| existing == name) {
             entries.push(name.to_string());
         }
@@ -328,9 +332,10 @@ mod tests {
 
     #[test]
     fn test_c_wsl_forward_user_wslenv_is_kept_and_the_marker_and_colorterm_are_added() {
-        assert_eq!(forwarded_wslenv(""), "PADDOCK_TERMINAL:COLORTERM");
-        assert_eq!(forwarded_wslenv("USERPROFILE/p"), "USERPROFILE/p:PADDOCK_TERMINAL:COLORTERM");
-        assert_eq!(forwarded_wslenv("COLORTERM/u:PADDOCK_TERMINAL"), "COLORTERM/u:PADDOCK_TERMINAL");
+        assert_eq!(forwarded_wslenv(""), "PADDOCK_TERMINAL:COLORTERM:AGY_CLI_OSC7501");
+        assert_eq!(forwarded_wslenv("USERPROFILE/p"), "USERPROFILE/p:PADDOCK_TERMINAL:COLORTERM:AGY_CLI_OSC7501");
+        assert_eq!(forwarded_wslenv("COLORTERM/u:PADDOCK_TERMINAL"), "COLORTERM/u:PADDOCK_TERMINAL:AGY_CLI_OSC7501");
+        assert_eq!(forwarded_wslenv("AGY_CLI_OSC7501/u"), "AGY_CLI_OSC7501/u:PADDOCK_TERMINAL:COLORTERM");
     }
 
     #[test]

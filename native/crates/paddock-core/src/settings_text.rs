@@ -47,6 +47,8 @@ pub mod key {
     pub const MEMORY_NOTICE: &str = "paddock.agents.memoryNotice";
     /// 메모리 안내를 붙이는 가용 메모리 기준(MB, 기본 4096). 0이면 늘 조용하다.
     pub const MEMORY_NOTICE_MINIMUM_MB: &str = "paddock.agents.memoryNoticeMinimumMb";
+    /// Windows 앱의 WSL 터미널에서 Claude Code가 작업 중·입력 대기·끝남을 알리게 하는 상태 훅을 Paddock 전용 Claude 설정에 넣을지(기본 켬).
+    pub const AGENT_STATUS_HOOK: &str = "paddock.agents.statusHook";
     /// WSL 일반 터미널의 `claude`가 Paddock 실행 래퍼를 거치게 `~/.bashrc`에 줄을 넣을지(`ask`·`on`·`off`, 기본 `ask`).
     pub const WSL_CLAUDE_LAUNCHER: &str = "paddock.wsl.claudeLauncher";
     /// 고친 파일을 자동으로 저장할지(`off`이면 끔, 그 밖의 값이나 없으면 켬).
@@ -518,6 +520,11 @@ impl SettingValues {
         self.get(key::MEMORY_NOTICE).and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// 에이전트 상태 훅을 켰는지. 설정이 없거나 불리언이 아니면 켠다(기본 켬).
+    pub fn agent_status_hook(&self) -> bool {
+        self.get(key::AGENT_STATUS_HOOK).and_then(Value::as_bool).unwrap_or(true)
+    }
+
     /// 메모리 안내의 가용 메모리 기준(MB). 숫자가 아니거나 음수이면 기본 4096이고, 소수는 내린다.
     ///
     /// Examples
@@ -651,6 +658,15 @@ mod tests {
         assert_eq!(step_memory_notice_mb(0, -1), 0);
         assert_eq!(step_memory_notice_mb(65536, 1), 65536);
         assert_eq!(step_memory_notice_mb(300, -1), 0);
+    }
+
+    #[test]
+    fn test_the_agent_status_hook_setting_defaults_to_on_unless_it_is_false() {
+        let read = |text: &str| SettingValues::from_texts(text, "");
+        assert!(read("").agent_status_hook());
+        assert!(!read(r#"{"paddock.agents.statusHook": false}"#).agent_status_hook());
+        assert!(read(r#"{"paddock.agents.statusHook": true}"#).agent_status_hook());
+        assert!(read(r#"{"paddock.agents.statusHook": "no"}"#).agent_status_hook());
     }
 
     #[test]

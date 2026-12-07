@@ -1,0 +1,36 @@
+# WSL의 Claude 상태 훅: Windows 앱의 WSL 터미널에서 claude로 위장한 bash가 훅 스크립트(WSL 임시 홈의 .paddock/config/usage/agent-status-hook.sh)에
+# 이벤트를 흘려 넣으면, 스크립트가 부모를 거슬러 올라가 찾은 터미널에 상태 신호를 써서 ConPTY를 지나 행 글자에 반영된다.
+# PermissionRequest → Needs input(권한), 그 뒤 Stop → Idle(끝남), 끝나 셸로 돌아오면 신호가 사라진다. 위장 프로그램은 /tmp에만 둔다.
+# 실행기는 PADDOCK_TEST_WSL_HOME=/tmp/paddock-test-agent-hook 으로 WSL 홈을 임시 폴더로 바꿔 띄운다(자동 점검 빌드는 이 변수가 있을 때만 WSL 안에 쓴다).
+# 앱이 시작 때 그 임시 홈 아래에 훅 스크립트를 놓으므로 대본은 임시 홈의 경로를 직접 쓴다.
+waittabs 1 @30000
+send unset HISTFILE; mkdir -p /tmp/paddock-fake && ln -sf /bin/bash /tmp/paddock-fake/claude && export PATH=/tmp/paddock-fake:$PATH\r
+# 앱이 시작 때 놓은 스크립트가 있는지.
+send test -f /tmp/paddock-test-agent-hook/.paddock/config/usage/agent-status-hook.sh && echo HOOK-SCRIPT-PRESENT\r
+waitline HOOK-SCRIPT-PRESENT @20000
+state before-agent
+# 훅 이벤트를 차례로 흘려 넣는 위장 에이전트: 각 이벤트 뒤 Enter를 기다린다.
+send claude -c 'H=/tmp/paddock-test-agent-hook/.paddock/config/usage/agent-status-hook.sh; for ev in UserPromptSubmit PermissionRequest Stop; do printf "{\\"hook_event_name\\":\\"%s\\"}" "$ev" | sh "$H"; read -t 120 -r _; done'\r
+waitstate program=claude @20000
+waitstate signal=working @20000
+waitstate status=Working @5000
+state hook-working
+shot hook-working
+send \r
+waitstate signal=blocked:permission @20000
+waitstate status=Needs_input @5000
+waitstate 1_needs_input @5000
+state hook-blocked
+shot hook-blocked
+send \r
+waitstate signal=done @20000
+waitstate status=Idle @5000
+state hook-done
+shot hook-done
+# 마지막 Enter로 위장 에이전트가 끝나 셸로 돌아오면 신호가 사라진다.
+send \r
+waitstate program=bash activity=- signal=- @20000
+waitstate status=- @5000
+state hook-gone
+shot hook-gone
+quit

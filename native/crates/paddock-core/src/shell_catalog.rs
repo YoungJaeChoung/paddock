@@ -6,6 +6,26 @@ use crate::agent_account::{AccountProfile, Runtime};
 use crate::cwd_report::{cwd_report_options, percent_decode};
 use crate::wsl_probe::is_wsl_shell;
 
+/// 모든 터미널 프로세스가 받는 환경 변수와, WSL로 넘길 이름.
+///
+/// `AGY_CLI_OSC7501=on`은 Antigravity CLI가 지원 질의의 답을 기다리지 않고 상태 신호를 보내게 한다. Windows의 터미널은
+/// 그 답이 프로그램에 닿지 않아 이 값이 없으면 신호가 한 번도 오지 않는다. 비대화 실행(`-p`)의 출력에는 섞이지 않는다.
+/// 사용자가 셸 설정에서 `off`로 두면 그 값이 이긴다.
+pub struct TerminalEnv;
+
+impl TerminalEnv {
+    /// 터미널을 띄울 때 넣는 환경 변수(이름, 값).
+    pub const BASE: [(&'static str, &'static str); 3] =
+        [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("AGY_CLI_OSC7501", "on")];
+    /// `WSLENV`로 WSL 안에 넘길 변수 이름. `TERM`은 WSL이 스스로 정하므로 넘기지 않는다.
+    pub const WSL_FORWARDED: [&'static str; 2] = ["COLORTERM", "AGY_CLI_OSC7501"];
+
+    /// `BASE`를 프로세스 환경 목록 꼴로 돌려준다.
+    pub fn base_env() -> Vec<(String, String)> {
+        Self::BASE.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+    }
+}
+
 /// 셸 프로세스를 띄우는 데 필요한 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellSpec {
@@ -59,8 +79,7 @@ pub fn shell_spec(
             args.push(dir);
         }
     }
-    let mut env =
-        vec![("TERM".to_string(), "xterm-256color".to_string()), ("COLORTERM".to_string(), "truecolor".to_string())];
+    let mut env = TerminalEnv::base_env();
     if let Some(report) = cwd_report_options(program, &args) {
         args = report.shell_args;
         env.extend(report.env);
@@ -353,6 +372,14 @@ mod tests {
         let spec = shell_spec("bash", None, None);
         assert!(spec.env.contains(&("TERM".to_string(), "xterm-256color".to_string())));
         assert!(spec.env.contains(&("COLORTERM".to_string(), "truecolor".to_string())));
+    }
+
+    #[test]
+    fn test_every_shell_gets_the_agy_status_switch() {
+        for name in ["bash", "wsl", "powershell", "cmd", "/bin/zsh"] {
+            let spec = shell_spec(name, None, None);
+            assert!(spec.env.contains(&("AGY_CLI_OSC7501".to_string(), "on".to_string())), "{name}");
+        }
     }
 
     #[test]
