@@ -2,7 +2,7 @@
 //!
 //! 패널의 선택값은 모두 기존 앱과 같은 설정 키·같은 값 형식으로 네이티브 설정 파일에 쓴다. 읽기는 두 파일을 합친 값이다.
 use paddock_core::settings_text::{SettingValues, default_profile_key, key, terminal_font_setting};
-use paddock_core::theme::{Mode, font, quick_settings as size, sidebar, titlebar, view_bar};
+use paddock_core::theme::{Mode, font, quick_settings as size, titlebar, view_bar};
 use serde_json::Value;
 
 /// 터미널 글꼴 후보. 이 컴퓨터에 설치된 것만 고를 수 있다.
@@ -194,6 +194,7 @@ pub struct PanelRect {
 }
 
 /// 보기 줄 톱니 바로 아래에 놓일 패널의 자리. 오른쪽 가장자리를 넘으면 안쪽으로 당기고, 창보다 넓어지지 않는다.
+/// `sidebar_width`는 사이드바 폭(논리 px)이고, 아래 예는 기본 폭(272)이다.
 ///
 /// Examples
 /// --------
@@ -205,10 +206,11 @@ pub struct PanelRect {
 pub fn panel_rect(
     viewport: (f32, f32),
     zoom: f32,
+    sidebar_width: f32,
 ) -> PanelRect {
     let margin = size::SCREEN_MARGIN;
     let width = (size::WIDTH * zoom).min(viewport.0 - 2.0 * margin);
-    let gear_left = zoom * (sidebar::WIDTH - view_bar::PADDING_X - view_bar::BUTTON_WIDTH);
+    let gear_left = zoom * (sidebar_width - view_bar::PADDING_X - view_bar::BUTTON_WIDTH);
     let left = gear_left.min(viewport.0 - width - margin).max(margin);
     let top = zoom * (titlebar::HEIGHT + view_bar::HEIGHT + size::ANCHOR_GAP);
     PanelRect { left, top, width, max_height: viewport.1 - zoom * size::HEIGHT_MARGIN }
@@ -298,7 +300,7 @@ pub fn setting_of(
 #[cfg(test)]
 mod tests {
     use paddock_core::settings_text::SettingValues;
-    use paddock_core::theme::Mode;
+    use paddock_core::theme::{Mode, sidebar};
 
     use super::*;
     use crate::quit_policy::OnQuit;
@@ -323,7 +325,7 @@ mod tests {
     #[test]
     fn test_c_d41_panel_stays_inside_a_1000_by_650_window_at_every_zoom() {
         for zoom in [0.58, 1.0, 1.2, 1.728, 2.07] {
-            let rect = panel_rect((1000.0, 650.0), zoom);
+            let rect = panel_rect((1000.0, 650.0), zoom, sidebar::DEFAULT_WIDTH);
             assert!(rect.left >= 0.0 && rect.left + rect.width <= 1000.0, "{zoom}: {rect:?}");
             assert!(rect.top >= 0.0 && rect.top + rect.max_height <= 650.0, "{zoom}: {rect:?}");
         }
@@ -331,12 +333,14 @@ mod tests {
 
     #[test]
     fn test_c_d41_panel_opens_under_the_gear_and_is_pulled_in_from_the_right_edge() {
-        let wide = panel_rect((1000.0, 650.0), 1.0);
+        let wide = panel_rect((1000.0, 650.0), 1.0, sidebar::DEFAULT_WIDTH);
         assert_eq!((wide.left, wide.width), (234.0, 344.0), "left edge of the gear");
+        let dragged = panel_rect((1000.0, 650.0), 1.0, 400.0);
+        assert_eq!(dragged.left, 362.0, "the gear follows the dragged sidebar edge");
         assert_eq!(wide.top, 76.0, "title bar + view bar + 6");
-        let narrow = panel_rect((500.0, 650.0), 1.0);
+        let narrow = panel_rect((500.0, 650.0), 1.0, sidebar::DEFAULT_WIDTH);
         assert_eq!(narrow.left + narrow.width, 500.0 - 8.0, "8px from the right edge");
-        let tiny = panel_rect((300.0, 650.0), 1.0);
+        let tiny = panel_rect((300.0, 650.0), 1.0, sidebar::DEFAULT_WIDTH);
         assert_eq!((tiny.left, tiny.width), (8.0, 284.0), "never wider than the window minus 16");
     }
 

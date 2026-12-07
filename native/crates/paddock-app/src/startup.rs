@@ -34,6 +34,8 @@ pub struct Restored {
     pub sidebar_collapsed: bool,
     /// 저장된 묶음별 파일 칸. 되살린 폴더·묶음의 것만 든다.
     pub files: FilePanes,
+    /// 저장된 Work 목록 구획 접힘.
+    pub work_collapsed: bool,
     /// 저장된 파일 목록 구획 접힘.
     pub files_collapsed: bool,
     /// 데몬이 앱의 작업 개체에서 분리되지 못했다. 앱을 닫으면 터미널도 끝난다.
@@ -187,6 +189,7 @@ pub fn restore_terminals(
         layouts: state.layouts,
         sidebar_collapsed: state.sidebar_collapsed,
         files,
+        work_collapsed: state.work_collapsed,
         files_collapsed: state.files_collapsed,
         breakaway_denied,
         daemon_outdated,
@@ -336,6 +339,7 @@ mod tests {
             layouts: layouts.clone(),
             sidebar_collapsed: true,
             files: files.clone(),
+            work_collapsed: true,
             files_collapsed: true,
             ..SessionState::default()
         };
@@ -351,6 +355,7 @@ mod tests {
         assert_eq!(restored.layouts, layouts);
         assert!(restored.sidebar_collapsed);
         assert_eq!((restored.files, restored.files_collapsed), (files, true));
+        assert!(restored.work_collapsed);
     }
 
     #[test]

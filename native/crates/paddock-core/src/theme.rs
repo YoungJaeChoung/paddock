@@ -338,13 +338,6 @@ pub mod font {
     pub const UI_FAMILY: &str = "Helvetica Neue";
     #[cfg(not(any(windows, target_os = "macos")))]
     pub const UI_FAMILY: &str = "Noto Sans";
-    /// 창 버튼 그림 글꼴(Windows 기본 포함).
-    pub const CONTROL_ICON_FAMILY: &str = "Segoe MDL2 Assets";
-    /// 창 버튼 글리프: 최소화·최대화·되돌리기·닫기.
-    pub const CONTROL_MINIMIZE: &str = "\u{e921}";
-    pub const CONTROL_MAXIMIZE: &str = "\u{e922}";
-    pub const CONTROL_RESTORE: &str = "\u{e923}";
-    pub const CONTROL_CLOSE: &str = "\u{e8bb}";
 }
 
 /// 글자 크기(px).
@@ -356,7 +349,6 @@ pub mod text {
     /// Unassigned 머리·터미널 행 표지.
     pub const TINY: f32 = 11.0;
     pub const TITLEBAR_BRAND: f32 = 12.0;
-    pub const CONTROL_ICON: f32 = 10.0;
     pub const DIALOG_TITLE: f32 = 14.0;
     pub const DIALOG_BODY: f32 = 14.0;
     pub const DIALOG_BUTTON: f32 = 13.0;
@@ -372,12 +364,17 @@ pub mod titlebar {
     pub const HEIGHT: f32 = 34.0;
     pub const BRAND_PADDING_X: f32 = 16.0;
     pub const CONTROL_WIDTH: f32 = 48.0;
+    /// 창 버튼(최소화·최대화·되돌리기·닫기) 안 그림의 한 변. 기존 앱의 12×12 선 그림과 같다.
+    pub const CONTROL_ICON_SIZE: f32 = 12.0;
     pub const BORDER_WIDTH: f32 = 1.0;
 }
 
 /// 사이드바와 Work 목록.
 pub mod sidebar {
-    pub const WIDTH: f32 = 272.0;
+    /// 처음 쓰는 사이드바 폭. 사용자가 경계선을 끌어 `MIN_WIDTH`~`MAX_WIDTH` 안에서 바꾸고, 바꾼 폭은 저장해 다음 시작에 되살린다.
+    pub const DEFAULT_WIDTH: f32 = 272.0;
+    pub const MIN_WIDTH: f32 = 180.0;
+    pub const MAX_WIDTH: f32 = 520.0;
     /// 사이드바와 본문 사이 선.
     pub const SPLIT_WIDTH: f32 = 1.0;
     /// WORK 머리줄(아래 선 1px 포함).
@@ -385,6 +382,7 @@ pub mod sidebar {
     pub const HEADER_PADDING_LEFT: f32 = 8.0;
     pub const HEADER_PADDING_RIGHT: f32 = 10.0;
     pub const HEADER_GAP: f32 = 4.0;
+    /// 머리 제목(`WORK`)의 자간. 기존 화면의 값이지만 gpui에 글자 사이 간격 속성이 없어 아직 그리지 않는다.
     pub const HEADER_LETTER_SPACING: f32 = 0.3;
     /// 머리줄의 ＋ 같은 24x24 단추.
     pub const ACTION_SIZE: f32 = 24.0;
@@ -397,13 +395,15 @@ pub mod sidebar {
     pub const UNASSIGNED_PADDING_TOP: f32 = 10.0;
     pub const UNASSIGNED_PADDING_X: f32 = 14.0;
     pub const UNASSIGNED_PADDING_BOTTOM: f32 = 4.0;
-    /// 행 안 표지(`>_`)와 이름 사이.
+    /// 행 안 표지(`›_`)와 이름 사이.
     pub const ROW_GAP: f32 = 5.0;
     /// 닫힘 X 단추.
     pub const CLOSE_SIZE: f32 = 24.0;
+    /// 머리줄 단추·닫기 단추·`Show N more` 행 안 그림의 한 변.
+    pub const ACTION_ICON_SIZE: f32 = 16.0;
     /// 머리줄의 ＋와 환경 고르기(⌄) 사이.
     pub const ACTIONS_GAP: f32 = 2.0;
-    /// 머리줄 단추 묶음의 오른쪽 여백.
+    /// WORK 머리줄의 오른쪽 여백(＋·⌄ 단추 묶음의 오른쪽 끝에서 사이드바 가장자리까지).
     pub const ACTIONS_PADDING_RIGHT: f32 = 8.0;
     /// 파일 목록이 함께 보일 때 Work 목록이 차지할 수 있는 최대 높이(사이드바 높이 대비 비율).
     pub const WORK_MAX_HEIGHT_WITH_FILES: f32 = 0.5;
@@ -417,13 +417,14 @@ pub mod folder_row {
     pub const ICON_BOX: f32 = 16.0;
     /// 그림 상자와 이름 사이.
     pub const GAP: f32 = 5.0;
-    /// 폴더·파일 그림(16×16 선 그림)을 그리는 한 변.
+    /// 폴더·파일·저장소 그림(16×16)을 그리는 한 변.
     pub const ICON_SIZE: f32 = 16.0;
     /// 펼침 표지(셰브론)를 그리는 한 변. 상자(`ICON_BOX`) 안 가운데에 놓인다.
-    pub const CHEVRON_SIZE: f32 = 14.0;
-    /// 터미널 행 앞의 `>_` 표지를 그리는 한 변.
-    pub const TERMINAL_ICON_SIZE: f32 = 14.0;
-    /// 호버 때 보이는 ＋·⋯ 단추.
+    pub const CHEVRON_SIZE: f32 = 16.0;
+    /// 터미널 행 앞의 프롬프트 표지 글자(모노 글꼴)와 그 크기. 폴더 행 오른쪽의 개수 글자(`›_ N`)도 같은 글자로 시작한다.
+    pub const PROMPT_MARK: &str = "\u{203a}_";
+    pub const PROMPT_MARK_SIZE: f32 = 11.0;
+    /// 호버 때 보이는 ＋·⋯ 단추(그림은 `ICON_SIZE`).
     pub const ACTION_SIZE: f32 = 20.0;
     pub const ACTION_MARGIN_LEFT: f32 = 4.0;
     /// 현재 폴더 이름의 굵기(CSS 600).
@@ -465,17 +466,6 @@ pub mod file_row {
     pub const MARK_SIZE: f32 = 11.0;
     /// 안내 글(`Empty folder.`)의 왼쪽 여백 = 파일 행 이름 열과 같은 깊이 + 안쪽 여백.
     pub const NOTICE_PADDING_LEFT: f32 = 22.0;
-}
-
-/// 파일 탭(탭 줄 마지막 열): 터미널 탭과 같은 폭·높이·닫기에 파일 그림이 앞에 붙는다.
-pub mod file_tab {
-    /// 탭 왼쪽에서 파일 그림까지.
-    pub const PADDING_LEFT: f32 = 10.0;
-    /// 파일 그림(쪽 모양)과 이름 사이.
-    pub const ICON_GAP: f32 = 6.0;
-    pub const ICON_WIDTH: f32 = 10.0;
-    pub const ICON_HEIGHT: f32 = 13.0;
-    pub const ICON_RADIUS: f32 = 2.0;
 }
 
 /// 텍스트 보기: 읽기 전용 편집기(줄 번호 거터 + 구문 강조). 글꼴과 크기는 터미널 글꼴 설정을 따른다.
@@ -622,13 +612,14 @@ pub mod branch_button {
     pub const HEIGHT: f32 = 24.0;
     pub const PADDING_X: f32 = 8.0;
     pub const RADIUS: f32 = 5.0;
-    /// 옆의 계정 고르기와 같은 글자 크기·그림 크기라 두 단추의 글자 기준선과 그림 높이가 맞는다.
-    pub const TEXT_SIZE: f32 = 12.0;
-    pub const GAP: f32 = 6.0;
+    pub const TEXT_SIZE: f32 = 11.0;
+    pub const GAP: f32 = 4.0;
+    /// 오른쪽 칸 나누기 단추와의 사이(줄 간격 `split_buttons::GAP`까지 합쳐 10).
+    pub const MARGIN_RIGHT: f32 = 8.0;
     /// 이름이 길어도 이 폭 안에서 말줄임한다.
     pub const MAX_WIDTH: f32 = 140.0;
-    /// 가지 모양 그림의 크기.
-    pub const ICON_SIZE: f32 = 14.0;
+    /// 가지 그림의 크기.
+    pub const ICON_SIZE: f32 = 13.0;
 }
 
 /// 추적하지 않는 새 파일의 읽기 전용 보기 위에 붙는 `Untracked` 표지 줄.
@@ -639,8 +630,6 @@ pub mod untracked_bar {
 
 /// 편집기: 저장하지 않은 점·디스크 변경 띠·상태 줄 저장 표시. 캐럿은 `fg_strong`, 선택 바탕은 `selected_bg`를 편집기 테마(`highlight_theme`)에 싣는다.
 pub mod editor {
-    /// 저장하지 않은 파일 탭의 점(`●`). 탭의 `×` 자리에 보이고 마우스를 올리면 `×`가 된다. 크기는 `tab::CLOSE_GLYPH`와 같다.
-    pub const UNSAVED_DOT: &str = "\u{25cf}";
     /// 디스크 변경 띠(`This file changed on disk.` + `Reload` + `Keep mine`): 파일 내용 위에 붙는 줄. 전체 테두리가 아니라 바탕색으로 알린다.
     pub const CHANGED_BAR_HEIGHT: f32 = 30.0;
     pub const CHANGED_BAR_PADDING_X: f32 = 12.0;
@@ -756,8 +745,8 @@ pub mod scm {
     pub const STATUS_MARGIN_RIGHT: f32 = 6.0;
     /// 행에 올렸을 때 보이는 인라인 단추.
     pub const ACTION_SIZE: f32 = 18.0;
-    /// 머리줄 새로 고침 단추 안 그림의 크기. fetch·pull·push·stash 단추 그림도 같은 크기다.
-    pub const REFRESH_ICON_SIZE: f32 = 14.0;
+    /// 단추 안 그림(새로 고침·fetch·pull·push·stash·＋·−·되돌리기)의 크기.
+    pub const ACTION_ICON_SIZE: f32 = 16.0;
     /// 쓸 수 없는 머리줄 단추(원격 없음·진행 중)의 불투명도. 눌러도 되며 누르면 이유가 상태 줄에 보인다.
     pub const ICON_DISABLED_OPACITY: f32 = 0.4;
     /// 저장소 줄의 앞섬·뒤처짐(`3↓ 2↑`)·진행 글자 앞 간격.
@@ -780,14 +769,6 @@ pub mod view_bar {
     pub const BUTTON_RADIUS: f32 = 6.0;
     /// 단추 안 그림의 크기.
     pub const ICON_SIZE: f32 = 16.0;
-    /// 목록 모양 그림: 줄 굵기와 줄 사이, 들여쓴 줄의 들여쓰기 폭.
-    pub const LIST_LINE_HEIGHT: f32 = 2.0;
-    pub const LIST_LINE_GAP: f32 = 3.0;
-    pub const LIST_INDENT: f32 = 4.0;
-    /// 가지 모양 그림: 동그라미 크기와 왼쪽·오른쪽 동그라미의 가로 자리.
-    pub const BRANCH_CIRCLE: f32 = 5.0;
-    pub const BRANCH_LEFT: f32 = 2.0;
-    pub const BRANCH_RIGHT: f32 = 9.0;
 }
 
 /// 빠른 설정 패널: 보기 줄 톱니 아래에 뜨는 설정 모음.
@@ -822,10 +803,12 @@ pub mod quick_settings {
     pub const SELECT_CONTENT_GAP: f32 = 4.0;
     /// 펼친 선택지 목록과 아래 줄 사이.
     pub const OPTION_LIST_MARGIN_BOTTOM: f32 = 4.0;
-    /// 선택지 한 줄 안의 ✓ 칸과 이름 사이.
+    /// 선택지 한 줄 안의 체크 표시 칸과 이름 사이.
     pub const OPTION_GAP: f32 = 6.0;
-    /// 선택지 한 줄 맨 앞 ✓ 칸의 폭.
-    pub const OPTION_CHECK_WIDTH: f32 = 12.0;
+    /// 선택지 한 줄 맨 앞 체크 표시 칸의 폭(체크 그림의 한 변과 같다).
+    pub const OPTION_CHECK_WIDTH: f32 = 16.0;
+    /// −·＋ 단추와 선택상자 ▾ 안 그림의 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
     /// 소리 체크박스 둘레의 눌림 영역 여백.
     pub const SOUND_HIT_PADDING: f32 = 6.0;
     /// 펼친 선택지 한 줄의 높이.
@@ -953,6 +936,8 @@ pub mod terminal_find {
     pub const COUNT_SIZE: f32 = 12.0;
     /// ‹ › × 단추 하나의 크기.
     pub const BUTTON_SIZE: f32 = 24.0;
+    /// 단추 안 그림(이전·다음·닫기)의 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
     pub const BUTTON_RADIUS: f32 = 4.0;
 }
 
@@ -963,15 +948,9 @@ pub mod account_picker {
     pub const GAP: f32 = 6.0;
     pub const MAX_WIDTH: f32 = 210.0;
     pub const RADIUS: f32 = 4.0;
-    /// 옆의 가지 이름 단추와 같은 글자 크기.
-    pub const TEXT_SIZE: f32 = 12.0;
-    /// 계정 그림(머리 원 + 어깨)의 크기.
-    pub const ICON_SIZE: f32 = 14.0;
-    pub const HEAD_SIZE: f32 = 6.0;
-    pub const BODY_WIDTH: f32 = 10.0;
-    pub const BODY_HEIGHT: f32 = 5.0;
-    /// 머리와 어깨 사이.
-    pub const ICON_GAP: f32 = 1.0;
+    pub const TEXT_SIZE: f32 = 13.0;
+    /// 계정 그림과 아래 화살표 그림의 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
     /// 이름이 없을 때(현재 터미널에 계정이 없을 때) 보이는 글자.
     pub const EMPTY_LABEL: &str = "Accounts";
 }
@@ -1046,12 +1025,15 @@ pub mod tab {
     pub const GAP: f32 = 2.0;
     pub const RADIUS_TOP: f32 = 5.0;
     /// 탭 왼쪽에서 글자 시작까지.
-    pub const TEXT_PADDING_LEFT: f32 = 16.0;
+    pub const TEXT_PADDING_LEFT: f32 = 10.0;
     pub const PADDING_RIGHT: f32 = 6.0;
     pub const CLOSE_SIZE: f32 = 18.0;
     pub const CLOSE_RADIUS: f32 = 4.0;
-    /// 닫기 글리프 크기.
-    pub const CLOSE_GLYPH: f32 = 10.0;
+    /// 탭 줄 단추 안 그림(닫기·＋·넘김·칸 나누기·바깥 편집기)의 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
+    /// 저장하지 않은 파일 탭의 점. 탭 이름 뒤 닫기 단추 앞에 늘 보인다.
+    pub const UNSAVED_DOT_SIZE: f32 = 6.0;
+    pub const UNSAVED_DOT_MARGIN_X: f32 = 5.0;
     pub const ADD_WIDTH: f32 = 24.0;
     pub const ADD_HEIGHT: f32 = 22.0;
     pub const ADD_RADIUS: f32 = 5.0;
@@ -1065,12 +1047,8 @@ pub mod sidebar_toggle {
     pub const HEIGHT: f32 = 24.0;
     pub const MARGIN_X: f32 = 4.0;
     pub const RADIUS: f32 = 4.0;
-    /// 단추 안 그림(사이드바가 왼쪽에 있는 화면 모양)의 크기.
-    pub const ICON_WIDTH: f32 = 14.0;
-    pub const ICON_HEIGHT: f32 = 12.0;
-    pub const ICON_RADIUS: f32 = 2.0;
-    /// 그림 왼쪽 구획의 폭(사이드바를 뜻하는 부분).
-    pub const ICON_SIDEBAR_WIDTH: f32 = 5.0;
+    /// 단추 안 그림(사이드바가 왼쪽에 있는 화면 모양)의 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
 }
 
 /// 탭이 줄을 넘칠 때: 가장자리 흐림, 넘김 단추, 가려진 쪽에 알릴 탭이 있을 때의 점.
@@ -1091,12 +1069,9 @@ pub mod split_buttons {
     pub const HEIGHT: f32 = 22.0;
     pub const RADIUS: f32 = 5.0;
     pub const GAP: f32 = 2.0;
-    pub const PADDING_RIGHT: f32 = 8.0;
-    /// 단추 안 그림(칸 나눈 모양)의 크기.
-    pub const ICON_SIZE: f32 = 12.0;
-    pub const ICON_RADIUS: f32 = 2.0;
-    /// 그림 안 칸 나눔선의 굵기. 1px 선은 배율을 곱하지 않고 장치 픽셀에 맞춘다.
-    pub const DIVIDER_WIDTH: f32 = 1.0;
+    pub const PADDING_RIGHT: f32 = 6.0;
+    /// 단추 안 그림(칸 나눈 모양)의 한 변.
+    pub const ICON_SIZE: f32 = 16.0;
 }
 
 /// 본문의 칸 사이 경계선.
@@ -1140,8 +1115,8 @@ pub mod usage_group {
     pub const PADDING_RIGHT: f32 = 2.0;
     /// 묶음 안 표지·이름·계정 이름·게이지 사이.
     pub const GAP: f32 = 5.0;
-    /// 묶음 사이.
-    pub const GROUP_GAP: f32 = 8.0;
+    /// 묶음 사이. 상태 줄 오른쪽의 검토 메모 수·저장 표시 사이도 같다.
+    pub const GROUP_GAP: f32 = 12.0;
     /// 앞 구분선: 폭 1, 높이 14.
     pub const DIVIDER_HEIGHT: f32 = 14.0;
     /// 묶음에서 첫 게이지 앞 간격과 출처 이름 바로 뒤 게이지 앞 간격.
@@ -1155,6 +1130,25 @@ pub mod usage_group {
     pub const AGE_SIZE: f32 = 11.0;
     pub const STALE_OPACITY: f32 = 0.55;
     pub const NAME_SIZE: f32 = 12.0;
+    /// 출처 표지가 없는 공급자는 표지 자리를 비운다.
+    pub fn source_mark(provider: &str) -> Option<&'static SourceMark> {
+        SOURCE_MARKS.iter().find(|mark| mark.provider == provider)
+    }
+
+    /// 묶음 이름 앞의 출처 표지 하나. 색은 늘 흐린 글자색이다(색은 사용량 수준에만 쓴다).
+    pub struct SourceMark {
+        pub provider: &'static str,
+        pub glyph: &'static str,
+        pub size: f32,
+        /// 굵기 CSS 700.
+        pub bold: bool,
+    }
+
+    /// 공급자 id별 출처 표지. 새 공급자는 이 표에 한 줄을 더한다.
+    pub const SOURCE_MARKS: &[SourceMark] = &[
+        SourceMark { provider: "claude", glyph: "\u{2731}", size: 12.0, bold: true },
+        SourceMark { provider: "codex", glyph: "\u{25ce}", size: 11.0, bold: false },
+    ];
 }
 
 /// 게이지 하나: `5h ▰▰▱▱ 23%`. 막대는 사용한 만큼 채운다.

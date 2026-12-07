@@ -119,11 +119,11 @@ pub fn files_section(
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.toggle_files_section(window, cx)),
                 ),
         )
-        .child(action_button("files-new-file", Icon::FilePlus, palette.fg_muted).on_mouse_down(
+        .child(action_button("files-new-file", Icon::NewFile, palette.fg_muted).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_new_entry(None, false, window, cx)),
         ))
-        .child(action_button("files-new-folder", Icon::FolderPlus, palette.fg_muted).on_mouse_down(
+        .child(action_button("files-new-folder", Icon::NewFolder, palette.fg_muted).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_new_entry(None, true, window, cx)),
         ))

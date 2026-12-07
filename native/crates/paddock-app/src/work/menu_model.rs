@@ -5,6 +5,7 @@ use paddock_core::account_profile::provider_name;
 use paddock_core::account_session::{SwitchMode, SwitchSource, item_meta, menu_hint, switch_targets};
 use paddock_core::agent_account::{AccountProfile, Runtime};
 use paddock_core::menu_nav::MenuNav;
+use paddock_core::theme::folder_row;
 use paddock_core::theme::menu as size;
 use paddock_core::theme::text;
 use paddock_core::work_model::NewPlace;
@@ -457,10 +458,10 @@ pub fn row_click(click_count: usize) -> RowClick {
 /// --------
 /// | n_terminals | 결과   |
 /// |-------------|--------|
-/// | 0           | `>_ 0` |
-/// | 12          | `>_ 12`|
+/// | 0           | `›_ 0` |
+/// | 12          | `›_ 12`|
 pub fn count_label(n_terminals: usize) -> String {
-    format!(">_ {n_terminals}")
+    format!("{} {n_terminals}", folder_row::PROMPT_MARK)
 }
 
 /// 가려진 터미널을 펼치는 줄의 글자.
@@ -631,7 +632,7 @@ mod tests {
 
     #[test]
     fn test_row_texts() {
-        assert_eq!(count_label(3), ">_ 3");
+        assert_eq!(count_label(3), "\u{203a}_ 3");
         assert_eq!(more_label(12), "Show 12 more");
         assert_eq!(row_label("claude", "\u{b7}2"), "claude\u{b7}2");
         assert_eq!(row_label("claude", ""), "claude");

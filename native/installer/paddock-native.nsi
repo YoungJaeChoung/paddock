@@ -378,6 +378,8 @@ Section "Install"
   File "${SOURCE_DIR}\${APP_EXE}"
   File "${SOURCE_DIR}\${DAEMON_EXE}"
   File "${SOURCE_DIR}\${PEN_MCP_EXE}"
+  ; 아이콘(codicons, CC-BY-4.0)의 저작자 표시 의무를 지키는 고지 파일.
+  File "${__FILEDIR__}\..\crates\paddock-app\assets\icons\CODICONS-LICENSE"
   WriteUninstaller "$INSTDIR\${UNINSTALLER_EXE}"
 
   CreateShortcut "$SMPROGRAMS\${SHORTCUT_NAME}" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
@@ -582,6 +584,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\${DAEMON_EXE}"
   Delete "$INSTDIR\${PEN_MCP_EXE}"
+  Delete "$INSTDIR\CODICONS-LICENSE"
   Delete "$INSTDIR\${UNINSTALLER_EXE}"
   RMDir /r "$INSTDIR\${REPLACED_DIR}"
   ; 비었을 때만 지운다 — 사용자가 같은 폴더에 둔 다른 파일은 남긴다.

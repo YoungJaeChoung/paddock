@@ -10,8 +10,16 @@ use paddock_core::window_placement::{self, Rect, WindowPlacement};
 
 /// 처음 여는 창의 크기(논리 px).
 mod window_size {
-    pub const WIDTH: f32 = 1000.0;
-    pub const HEIGHT: f32 = 640.0;
+    pub const WIDTH: f32 = 1380.0;
+    pub const HEIGHT: f32 = 880.0;
+    /// 사용자가 창을 줄일 수 있는 최소 크기.
+    pub const MIN_WIDTH: f32 = 1000.0;
+    pub const MIN_HEIGHT: f32 = 650.0;
+    /// `--offscreen` 창의 크기. 자동 점검 대본의 화면 기준이 되므로 기본 크기가 바뀌어도 그대로 둔다.
+    #[cfg(feature = "automation")]
+    pub const OFFSCREEN_WIDTH: f32 = 1000.0;
+    #[cfg(feature = "automation")]
+    pub const OFFSCREEN_HEIGHT: f32 = 640.0;
     /// `--offscreen` 창이 대본의 `resize`로 커져도 화면에 걸치지 않도록 왼쪽으로 비켜 두는 폭.
     #[cfg(feature = "automation")]
     pub const OFFSCREEN_RESERVED_WIDTH: f32 = 4000.0;
@@ -61,9 +69,28 @@ fn window_options(cx: &App) -> WindowOptions {
         Some(saved) => restored_bounds(&saved, cx),
         None => (WindowBounds::centered(size(px(width), px(height)), cx), None),
     };
+    // 최소 크기는 창이 열릴 화면 기준으로 계산한다(저장한 화면이 없으면 주 화면). 같은 배율을 따르고,
+    // 작은 화면에서는 화면의 90%를 넘지 않는다(넘으면 창을 화면에 맞출 수 없다).
+    let opening_display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+    let opening_size = opening_display.map(|display| display.bounds().size);
+    let min_width = limit(window_size::MIN_WIDTH * zoom, opening_size.map(|size| f32::from(size.width)));
+    let min_height = limit(window_size::MIN_HEIGHT * zoom, opening_size.map(|size| f32::from(size.height)));
+    // 옛 버전이 저장한 창은 지금의 최소 크기보다 작을 수 있어, 작으면 최소 크기까지 키운다(위치는 그대로).
+    let raised = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
+        gpui_kit::Bounds::new(
+            bounds.origin,
+            size(px(f32::from(bounds.size.width).max(min_width)), px(f32::from(bounds.size.height).max(min_height))),
+        )
+    };
+    let bounds = match bounds {
+        WindowBounds::Windowed(rect) => WindowBounds::Windowed(raised(rect)),
+        WindowBounds::Maximized(rect) => WindowBounds::Maximized(raised(rect)),
+        other => other,
+    };
     // Windows는 제목줄을 앱이 직접 그린다(`titlebar`). 다른 OS는 시스템 제목줄을 그대로 쓴다.
     WindowOptions {
         window_bounds: Some(bounds),
+        window_min_size: Some(size(px(min_width), px(min_height))),
         // 보조 화면에 있던 창은 그 화면에서 열어야 화면 배율이 맞고, Windows가 창을 주 화면으로 옮기지 않는다.
         display_id,
         titlebar: Some(TitlebarOptions {
@@ -120,12 +147,14 @@ fn open_main_window(cx: &mut App) {
     #[cfg(feature = "automation")]
     if args.offscreen {
         options.focus = false;
+        // 대본의 `resize`가 최소 크기보다 작은 창도 쓴다.
+        options.window_min_size = None;
         options.window_bounds = Some(WindowBounds::Windowed(gpui_kit::Bounds::new(
             gpui_kit::point(
                 px(paddock_app::automation::offscreen_x(window_size::OFFSCREEN_RESERVED_WIDTH)),
                 px(window_size::OFFSCREEN_Y),
             ),
-            size(px(window_size::WIDTH), px(window_size::HEIGHT)),
+            size(px(window_size::OFFSCREEN_WIDTH), px(window_size::OFFSCREEN_HEIGHT)),
         )));
     }
     // 터미널·파일 관리자에서 실행한 macOS 앱은 활성 앱이 되지 못해 창이 다른 앱 창 뒤에 생긴다. 시작 때 앱을 활성화한다.

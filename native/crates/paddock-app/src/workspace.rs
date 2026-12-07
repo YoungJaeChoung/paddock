@@ -926,7 +926,7 @@ impl<T> Workspace<T> {
         self.view_ids().into_iter().map(TabRef::Terminal).chain((0..n_files).map(TabRef::File)).collect()
     }
 
-    /// state.json에 저장할 상태. 배치는 탭이 있는 터미널만 남긴다. 파일 목록 구획의 접힘(`files_collapsed`)과 상태 줄 사용량 선택(`usage_selection`)은 창이 쥐므로 호출자가 채운다.
+    /// state.json에 저장할 상태. 배치는 탭이 있는 터미널만 남긴다. Work·파일 목록 구획의 접힘(`work_collapsed`·`files_collapsed`)과 상태 줄 사용량 선택(`usage_selection`)은 창이 쥐므로 호출자가 채운다.
     ///
     /// 다른 창에 있는 파일 탭은 돌아올 묶음의 파일 칸 끝에 섞어 적는다(다음 시작에는 분리 창이 없으므로 그 자리로 돌아온다).
     pub fn to_state(&self) -> SessionState {
@@ -967,6 +967,7 @@ impl<T> Workspace<T> {
             layouts: self.layouts.iter().filter_map(|layout| layout.without_closed(&open)).collect(),
             sidebar_collapsed: self.sidebar_collapsed,
             files: self.files.clone(),
+            work_collapsed: false,
             files_collapsed: false,
             usage_selection: Default::default(),
         }

@@ -4,7 +4,7 @@
 //! 저장한 데몬과 지금 데몬이 다르면 저장 내용을 잇지 않는다. 파일이 깨져도 앱이 시작되도록 읽기는 실패하지 않으며,
 //! 모양이 틀린 항목은 그 항목만 버린다.
 //!
-//! 형식(버전 3): `{version, daemon, work: {folders, terminals, repos}, groups, selected_terminal, layouts, sidebar_collapsed, files_collapsed, usage_selection}`.
+//! 형식(버전 3): `{version, daemon, work: {folders, terminals, repos}, groups, selected_terminal, layouts, sidebar_collapsed, work_collapsed, files_collapsed, usage_selection}`.
 //! `usage_selection`(상태 줄에 도구별로 마지막에 고른 사용량 범위)은 터미널 번호와 무관해 데몬이 바뀌어도 남고, 없는 옛 파일은 빈 선택으로 읽는다.
 //! `layouts`는 칸 배치(분할) 목록이다. 배치는 묶음 이름이 아니라 든 터미널 번호로 묶음을 찾으므로, 묶음의 시작 터미널이
 //! 바뀌어도 배치가 이어진다. 버전 1(평평한 `terminals` 목록)은 폴더·묶음이 없는 파일이라 빈 목록으로 읽는다.
@@ -47,6 +47,8 @@ pub struct SessionState {
     pub sidebar_collapsed: bool,
     /// 묶음마다의 파일 칸(열린 파일 탭·선택·폭 비율).
     pub files: FilePanes,
+    /// 사이드바의 Work 목록 구획이 접혀 있다. 없는 옛 파일은 펼친 것으로 읽는다.
+    pub work_collapsed: bool,
     /// 사이드바의 파일 목록 구획이 접혀 있다.
     pub files_collapsed: bool,
     /// 상태 줄에 도구별로 마지막에 고른 사용량 범위. 터미널 번호와 무관해 데몬이 바뀌어도 남는다.
@@ -116,6 +118,7 @@ impl SessionState {
             "selected_terminal": self.selected,
             "layouts": self.layouts.iter().map(|layout| Layout::serialize(Some(layout))).collect::<Vec<_>>(),
             "sidebar_collapsed": self.sidebar_collapsed,
+            "work_collapsed": self.work_collapsed,
             "files_collapsed": self.files_collapsed,
         });
         let mut document = document;
@@ -165,6 +168,7 @@ impl SessionState {
             state.selected = as_id(parsed.get("selected_terminal")).filter(|id| seen.contains(id));
             state.layouts = restore_layouts(&parsed, &seen);
             state.sidebar_collapsed = parsed.get("sidebar_collapsed").and_then(Value::as_bool).unwrap_or(false);
+            state.work_collapsed = parsed.get("work_collapsed").and_then(Value::as_bool).unwrap_or(false);
             state.files_collapsed = parsed.get("files_collapsed").and_then(Value::as_bool).unwrap_or(false);
             state.usage_selection = restore_usage_selection(&parsed);
         }
@@ -247,6 +251,7 @@ impl SessionState {
             layouts: self.layouts.iter().filter_map(|layout| layout.renumbered(new_id)).collect(),
             sidebar_collapsed: self.sidebar_collapsed,
             files,
+            work_collapsed: self.work_collapsed,
             files_collapsed: self.files_collapsed,
             usage_selection: self.usage_selection.clone(),
         }
@@ -442,6 +447,7 @@ mod tests {
         state.files.open(&GroupKey::Folder("/home/me/app".into()), "/home/me/app/b.zip", FileKind::Binary);
         state.files.set_ratio(&GroupKey::Folder("/home/me/app".into()), 0.35);
         state.files.open(&GroupKey::Group(2), "/tmp/notes.md", FileKind::Markdown);
+        state.work_collapsed = true;
         state.files_collapsed = true;
         state
     }
@@ -454,6 +460,7 @@ mod tests {
         let pane = restored.files.get(&GroupKey::Folder("/home/me/app".into())).unwrap();
         assert_eq!((pane.selected, pane.ratio), (1, 0.35));
         assert!(restored.files_collapsed);
+        assert!(restored.work_collapsed);
     }
 
     #[test]

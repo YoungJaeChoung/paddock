@@ -74,6 +74,7 @@ use crate::scm::SidebarView;
 use crate::search::SearchState;
 use crate::settings::{Settings, key, write_native};
 use crate::shell_choice::{Environment, available_environments, default_shell, folder_want};
+use crate::sidebar_resize::SidebarDrag;
 use crate::startup::{
     OpenedTerminal, Startup, new_terminal_want, open_new_terminal, open_workspace, restore_terminals,
 };
@@ -406,6 +407,12 @@ pub struct WorkWindow {
     rendered_viewport: Cell<(f32, f32)>,
     /// 끌고 있는 칸 경계.
     divider_drag: Option<DividerDrag>,
+    /// 사이드바 폭(논리 px). 사용자가 경계선을 끌어 바꾸며 `window.json`에 저장한다.
+    pub(crate) sidebar_width: f32,
+    /// 끌고 있는 사이드바 경계선.
+    pub(crate) sidebar_drag: Option<SidebarDrag>,
+    /// Work 목록 구획이 펼쳐져 있다. 머리줄의 접기 표지가 바꾸고 `state.json`에 저장한다.
+    pub(crate) work_expanded: bool,
     /// 끌고 있는 탭(본 창에서 끌기 시작한 것). 창 밖에서 뗀 MouseUp이 이 상태로 새 창 열기를 정한다.
     pub(crate) tab_drag: Option<crate::tab_drag_model::TabDrag>,
     /// 끌어 온 탭이 놓일 자리 미리보기(이 창에서 끌거나 분리 창에서 끌어 왔다).
@@ -544,6 +551,14 @@ impl WorkWindow {
             body_size_used: Cell::new((0.0, 0.0)),
             rendered_viewport: Cell::new((0.0, 0.0)),
             divider_drag: None,
+            // 자동 점검의 화면 밖 창은 사용자가 저장한 폭을 쓰지 않는다(점검 결과가 사용자의 설정에 흔들리지 않게).
+            sidebar_width: if crate::windows::is_offscreen() {
+                sidebar::DEFAULT_WIDTH
+            } else {
+                state_store::load_window().and_then(|saved| saved.sidebar_width).unwrap_or(sidebar::DEFAULT_WIDTH)
+            },
+            sidebar_drag: None,
+            work_expanded: true,
             tab_drag: None,
             dock_preview: None,
             body_origin: Rc::new(Cell::new((0.0, 0.0))),
@@ -1046,6 +1061,7 @@ impl WorkWindow {
                 self.workspace.select_or_first(restored.selected);
                 self.workspace.set_files(restored.files);
                 self.files.files_expanded = !restored.files_collapsed;
+                self.work_expanded = !restored.work_collapsed;
                 self.phase = Phase::Ready;
                 self.load_visible_file(window, cx);
                 self.focus_selected(window, cx);
@@ -1227,9 +1243,10 @@ impl WorkWindow {
         }
     }
 
-    /// state.json에 저장할 상태: 작업 공간의 상태에 창이 쥔 파일 목록 구획 접힘을 더한 것.
+    /// state.json에 저장할 상태: 작업 공간의 상태에 창이 쥔 Work·파일 목록 구획 접힘을 더한 것.
     fn state_to_save(&self) -> paddock_core::session_state::SessionState {
         let mut state = self.workspace.to_state();
+        state.work_collapsed = !self.work_expanded;
         state.files_collapsed = !self.files.files_expanded;
         state.usage_selection = self.usage.selection_to_store();
         state
@@ -1542,6 +1559,18 @@ impl WorkWindow {
             self.git.note(crate::git::gate::Trigger::Change, now);
         }
         polled || changed
+    }
+
+    /// Work 머리줄의 접기 표지: 목록을 접으면 머리줄만 남고 파일 목록 구획이 그 자리를 쓴다.
+    pub(crate) fn toggle_work_section(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.work_expanded = !self.work_expanded;
+        self.persist();
+        self.focus_selected(window, cx);
+        cx.notify();
     }
 
     /// 파일 목록 머리줄의 접기 표지: 구획을 접으면 폴더를 읽지 않는다.
@@ -4099,7 +4128,8 @@ impl WorkWindow {
         let viewport = window.viewport_size();
         // 탭 줄과 칸 위치는 본문이 실제로 차지한 크기를 쓴다. 처음 그릴 때는 창 크기에서 사이드바를 뺀 값으로 어림한다.
         let measured = self.body_size.get();
-        let sidebar_width = if collapsed { 0.0 } else { crate::look::scaled(sidebar::WIDTH + sidebar::SPLIT_WIDTH) };
+        let sidebar_width =
+            if collapsed { 0.0 } else { crate::look::scaled(self.sidebar_width + sidebar::SPLIT_WIDTH) };
         let estimate_height = f32::from(viewport.height)
             - crate::look::scaled(paddock_core::theme::titlebar::HEIGHT + tab::BAR_HEIGHT + status_bar::HEIGHT);
         let viewport_now = (f32::from(viewport.width), f32::from(viewport.height));
@@ -4142,13 +4172,16 @@ impl WorkWindow {
             None => terminal_area,
         };
         let main = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(tab_bar(self, geometry, layout.as_ref(), cx))
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().child(body))
+            // 사이드바 경계선의 잡는 영역은 본문 왼쪽 가장자리에 겹쳐 놓는다(보이는 선은 아래 줄에 따로 있다).
+            .children((!collapsed).then(|| self.sidebar_divider(cx)));
         // 알릴 문제가 없으면 선택한 터미널이 쓰는 계정(없으면 `Local shell`)을 보인다.
         let git_problem = match self.git.repo() {
             Repo::Unavailable(message) => Some(message.clone()),
@@ -4200,7 +4233,7 @@ impl WorkWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(zpx(paddock_core::theme::editor::STATUS_GAP))
+                    .gap(zpx(paddock_core::theme::usage_group::GROUP_GAP))
                     .text_color(hsla(palette.status_bar_fg))
                     .children(crate::usage::bar::usage_elements(self, &usage_groups, usage_mode, cx))
                     .children(memory_shown.then(|| crate::usage::bar::memory_group(self.memory.gauge.as_ref())))
@@ -4323,10 +4356,16 @@ impl Render for WorkWindow {
                     this.tab_released_outside(event.position, window, cx)
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| this.drag_divider(event, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.drag_divider(event, cx);
+                this.drag_sidebar(event, window, cx);
+            }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _event: &MouseUpEvent, _window, cx| this.end_divider_drag(cx)),
+                cx.listener(|this, _event: &MouseUpEvent, window, cx| {
+                    this.end_divider_drag(cx);
+                    this.end_sidebar_drag(window, cx);
+                }),
             )
             .children(titlebar_view(window, "Paddock"))
             .child(div().flex_1().min_h_0().child(content))

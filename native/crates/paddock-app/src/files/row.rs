@@ -3,25 +3,18 @@ use gpui_kit::{
     Context, ExternalPaths, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, div,
 };
 use paddock_core::file_tree::FileRow;
-use paddock_core::theme::{drop_target, file_row as size, folder_row, text};
+use paddock_core::theme::{drop_target, file_row as size, text};
 
 use crate::chrome::zpx;
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
-use crate::work::folder_row::{chevron_glyph, folder_glyph};
+use crate::work::folder_row::{chevron_glyph, folder_glyph, icon_glyph};
 
-/// 쪽 모양의 작은 파일 선 그림. 폴더 그림과 같은 `ICON_BOX` 상자 가운데에 놓는다.
+/// 쪽 모양의 작은 파일 그림. 폴더 그림과 같은 `ICON_BOX` 상자 가운데에 놓는다.
 pub fn file_glyph(color: u32) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(zpx(folder_row::ICON_BOX))
-        .h(zpx(folder_row::ICON_BOX))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon(Icon::File, folder_row::ICON_SIZE, color))
+    icon_glyph(Icon::File, color)
 }
 
 /// 행에 붙는 Git 변경 표시: 이름 색(바뀐 파일·바뀐 파일을 품은 폴더)과 파일 행 오른쪽 상태 글자.

@@ -13,6 +13,7 @@ use paddock_core::theme::terminal_find as size;
 
 use super::find::{find_matches, show_match};
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -27,13 +28,14 @@ pub struct FindBar {
     pub matches: Vec<Match>,
 }
 
-/// ‹ › × 단추 하나.
+/// 이전(chevron-left)·다음(chevron-right)·닫기(close) 단추 하나.
 fn bar_button(
     id: &'static str,
-    glyph: &'static str,
+    picture: Icon,
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .group("find-bar-button")
         .flex_none()
         .w(zpx(size::BUTTON_SIZE))
         .h(zpx(size::BUTTON_SIZE))
@@ -41,10 +43,12 @@ fn bar_button(
         .items_center()
         .justify_center()
         .rounded(zpx(size::BUTTON_RADIUS))
-        .text_color(hsla(colors().fg_muted))
         .cursor_pointer()
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-        .child(glyph)
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .child(
+            icon(picture, size::ICON_SIZE, colors().fg_muted)
+                .group_hover("find-bar-button", |style| style.text_color(hsla(colors().fg_strong))),
+        )
 }
 
 /// 터미널 `terminal`에 붙은 찾기 띠가 있으면 그린 것. 띠 안의 누름은 터미널 칸 선택으로 번지지 않는다(번지면 포커스가 터미널로 돌아간다).
@@ -108,21 +112,21 @@ pub fn find_bar_view<T: 'static>(
                 .text_color(hsla(palette.fg_muted))
                 .child(count.to_string()),
         )
-        .child(bar_button("find-previous", "\u{2039}").on_mouse_down(
+        .child(bar_button("find-previous", Icon::ChevronLeft).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 step_back(this, false, window, cx);
             }),
         ))
-        .child(bar_button("find-next", "\u{203a}").on_mouse_down(
+        .child(bar_button("find-next", Icon::ChevronRight).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 step_forward(this, true, window, cx);
             }),
         ))
-        .child(bar_button("find-close", "\u{2715}").on_mouse_down(
+        .child(bar_button("find-close", Icon::Close).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();

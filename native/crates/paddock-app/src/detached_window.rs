@@ -20,7 +20,7 @@ use paddock_core::app_shortcut::{AppShortcut, app_shortcut, file_shortcut, previ
 use paddock_core::file_kind::file_name_of;
 use paddock_core::key_encoding::{KeyInput, ShortcutScheme};
 use paddock_core::tab_drop::{HINT_MOVE_BACK, HINT_MOVE_BACK_FILE};
-use paddock_core::theme::{editor, file_tab, menu as menu_size, tab, tab_drag as drag_size, text};
+use paddock_core::theme::{menu as menu_size, tab, tab_drag as drag_size, text};
 use paddock_core::window_point::is_outside;
 
 use crate::chrome::{ui_family, unseen_dot, zpx};
@@ -29,6 +29,7 @@ use crate::files::pane::{BodyHandlers, FileBodyModel, file_body_element};
 use crate::look::{colors, scaled};
 use crate::tab_drag::{drag_box, screen_bounds};
 use crate::tab_drag_model::DetachedDrag;
+use crate::tabs::{close_button, unsaved_dot};
 use crate::terminal::find_bar::find_bar_view;
 use crate::terminal::paint::hsla;
 use crate::terminal::view::TerminalView;
@@ -571,7 +572,7 @@ impl DetachedWindow {
         }
     }
 
-    /// 탭 하나짜리 탭 줄. 파일 창은 파일 그림이 앞에 있고, 저장하지 않은 변경이 있으면 × 자리에 점(`●`)이 보이다가 마우스를 올리면 ×가 된다.
+    /// 탭 하나짜리 탭 줄. 저장하지 않은 변경이 있는 파일 창은 이름 뒤 × 앞에 점이 늘 보인다(본 창의 파일 탭과 같다).
     fn tab_strip(
         &self,
         cx: &mut Context<Self>,
@@ -580,47 +581,13 @@ impl DetachedWindow {
         let title = self.shared.title.borrow().clone();
         let is_file = matches!(self.body, DetachedBody::File { .. });
         let show_dot = is_file && self.unsaved;
-        let glyph = if show_dot {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().group_hover("detached-tab-close", |style| style.hidden()).child(editor::UNSAVED_DOT))
-                .child(div().child("\u{2715}").hidden().group_hover("detached-tab-close", |style| style.block()))
-        } else {
-            div().child("\u{2715}")
-        };
-        let close = div()
-            .group("detached-tab-close")
-            .flex_none()
-            .w(zpx(tab::CLOSE_SIZE))
-            .h(zpx(tab::CLOSE_SIZE))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(zpx(tab::CLOSE_RADIUS))
-            .text_size(zpx(tab::CLOSE_GLYPH))
-            .text_color(hsla(if show_dot { palette.fg_strong } else { palette.fg_muted }))
-            .cursor_pointer()
-            .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-            .child(glyph)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
-                    cx.stop_propagation();
-                    this.request_close(cx);
-                }),
-            );
-        let file_icon = is_file.then(|| {
-            div()
-                .flex_none()
-                .w(zpx(file_tab::ICON_WIDTH))
-                .h(zpx(file_tab::ICON_HEIGHT))
-                .mr(zpx(file_tab::ICON_GAP))
-                .border_1()
-                .border_color(hsla(palette.fg_muted))
-                .rounded(zpx(file_tab::ICON_RADIUS))
-        });
+        let close = close_button(palette.fg_muted).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                this.request_close(cx);
+            }),
+        );
         let tab_item = div()
             .id("detached-tab")
             .flex()
@@ -629,7 +596,7 @@ impl DetachedWindow {
             .justify_between()
             .w(zpx(tab::WIDTH))
             .h(zpx(tab::HEIGHT))
-            .pl(zpx(if is_file { file_tab::PADDING_LEFT } else { tab::TEXT_PADDING_LEFT }))
+            .pl(zpx(tab::TEXT_PADDING_LEFT))
             .pr(zpx(tab::PADDING_RIGHT))
             .rounded_t(zpx(tab::RADIUS_TOP))
             .bg(hsla(palette.tab_active_bg))
@@ -641,11 +608,10 @@ impl DetachedWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .children(file_icon)
                     .child(div().min_w_0().truncate().child(title))
                     .children(self.unseen.then(unseen_dot)),
             )
-            .child(close)
+            .child(div().flex_none().flex().flex_row().items_center().children(show_dot.then(unsaved_dot)).child(close))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
