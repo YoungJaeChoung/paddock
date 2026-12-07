@@ -379,7 +379,8 @@ Section "Install"
   File "${SOURCE_DIR}\${DAEMON_EXE}"
   File "${SOURCE_DIR}\${PEN_MCP_EXE}"
   ; 아이콘(codicons, CC-BY-4.0)의 저작자 표시 의무를 지키는 고지 파일.
-  File "${__FILEDIR__}\..\crates\paddock-app\assets\icons\CODICONS-LICENSE"
+  ; makensis는 이 스크립트의 폴더로 옮겨 가 경로를 풀므로, 경로는 이 스크립트의 폴더(native/installer) 기준이다.
+  File "..\crates\paddock-app\assets\icons\CODICONS-LICENSE"
   WriteUninstaller "$INSTDIR\${UNINSTALLER_EXE}"
 
   CreateShortcut "$SMPROGRAMS\${SHORTCUT_NAME}" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
