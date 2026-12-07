@@ -38,7 +38,7 @@ impl fmt::Display for ProfileError {
         formatter: &mut fmt::Formatter<'_>,
     ) -> fmt::Result {
         let text = match self {
-            Self::InvalidProvider => "Choose Claude or Codex as the account provider.",
+            Self::InvalidProvider => "Choose Claude, Codex, or Antigravity as the account provider.",
             Self::InvalidRuntime => "Choose a native or WSL account environment.",
             Self::InvalidLabel => "Enter an account name between 1 and 64 characters without control characters.",
             Self::InvalidId => "The account identifier is invalid. Select an account from the list.",
@@ -67,11 +67,7 @@ pub struct NewAccount<'a> {
 
 /// 도구 이름(`claude` → `Claude`). 모르는 도구면 None이다.
 pub fn provider_name(provider: &str) -> Option<&'static str> {
-    match provider {
-        "claude" => Some("Claude"),
-        "codex" => Some("Codex"),
-        _ => None,
-    }
+    crate::agent_provider::Providers::find(provider).map(|found| found.title)
 }
 
 /// 자바스크립트 `String.prototype.trim`이 지우는 글자인지.
@@ -306,6 +302,14 @@ mod tests {
         assert_eq!(serialize_profile_list(&sample), SAMPLE);
         assert_eq!(parse_profile_list(SAMPLE).unwrap(), sample);
         assert_eq!(serialize_profile_list(&[]), "{\n  \"version\": 1,\n  \"profiles\": []\n}\n");
+    }
+
+    #[test]
+    fn test_agy_account_is_added_with_the_default_name_antigravity_1_and_survives_the_list_round_trip() {
+        let added = add_profile(&[], &new_account("agy"), FIRST_ID).unwrap();
+        assert_eq!((added[0].provider.as_str(), added[0].label.as_str()), ("agy", "Antigravity 1"));
+        assert_eq!(parse_profile_list(&serialize_profile_list(&added)).unwrap(), added);
+        assert_eq!(provider_name("agy"), Some("Antigravity"));
     }
 
     #[test]

@@ -19,7 +19,8 @@ pub struct UsageScopes;
 
 impl UsageScopes {
     /// 도구 이름과 상태 줄·목록 표기. 순서가 상태 줄 순서다. 이름 글자가 출처를 말하므로 따로 표지 글자를 두지 않는다.
-    pub const PROVIDERS: [(&'static str, &'static str); 2] = [("claude", "Claude"), ("codex", "Codex")];
+    pub const PROVIDERS: [(&'static str, &'static str); 3] =
+        [("claude", "Claude"), ("codex", "Codex"), ("agy", "Antigravity")];
     /// 계정이 이 수 이상이면 목록에 검색칸이 생긴다.
     pub const N_SEARCH_THRESHOLD: usize = 6;
     /// 상태 줄 값을 다시 읽는 주기(초).
@@ -79,6 +80,8 @@ pub struct UsageSelection {
     pub claude: Option<Scope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex: Option<Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy: Option<Scope>,
 }
 
 impl UsageSelection {
@@ -89,11 +92,12 @@ impl UsageSelection {
         match provider {
             "claude" => self.claude.as_ref(),
             "codex" => self.codex.as_ref(),
+            "agy" => self.agy.as_ref(),
             _ => None,
         }
     }
 
-    fn set(
+    pub(crate) fn set(
         &mut self,
         provider: &str,
         scope: Scope,
@@ -101,12 +105,13 @@ impl UsageSelection {
         match provider {
             "claude" => self.claude = Some(scope),
             "codex" => self.codex = Some(scope),
+            "agy" => self.agy = Some(scope),
             _ => {}
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.claude.is_none() && self.codex.is_none()
+        self.claude.is_none() && self.codex.is_none() && self.agy.is_none()
     }
 }
 
@@ -1464,8 +1469,11 @@ mod tests {
      {
         let claude = profile("a", "claude", "Main");
         let codex = profile("c", "codex", "Work");
-        let expected =
-            UsageSelection { claude: Some(Scope::provider("claude")), codex: Some(Scope::of_profile(&codex)) };
+        let expected = UsageSelection {
+            claude: Some(Scope::provider("claude")),
+            codex: Some(Scope::of_profile(&codex)),
+            agy: None,
+        };
         let mut saved = UsageBook::default();
         // 저장 값을 되살리기 전의 선택은 저장하지 않는다 — 아직 읽지 않은 다른 도구의 선택을 지우지 않기 위해서다.
         assert_eq!(saved.select(Some(Scope::of_profile(&claude))).save, None);
@@ -1490,12 +1498,31 @@ mod tests {
         removed.restore_selection(&UsageSelection {
             codex: Some(Scope::of_profile(&codex)),
             claude: Some(Scope::provider("codex")),
+            agy: None,
         });
         let change = removed.apply_profiles(Some(vec![claude]));
         // 지운 계정과 도구가 맞지 않는 항목은 되살리지 않는다.
         assert_eq!(removed.selected("codex"), None);
         assert_eq!(removed.selected("claude"), None);
         assert_eq!(change.save, Some(UsageSelection::default()));
+    }
+
+    #[test]
+    fn test_an_agy_selection_is_saved_and_restored_in_its_own_slot_and_leaves_the_codex_selection_alone() {
+        let codex = profile("c", "codex", "Work");
+        let agy = profile("g", "agy", "Lab");
+        let expected =
+            UsageSelection { claude: None, codex: Some(Scope::of_profile(&codex)), agy: Some(Scope::of_profile(&agy)) };
+        let mut saved = UsageBook::default();
+        saved.restore_selection(&UsageSelection::default());
+        saved.select(Some(Scope::of_profile(&codex)));
+        assert_eq!(saved.select(Some(Scope::of_profile(&agy))).save, Some(expected.clone()));
+
+        let mut after = UsageBook::default();
+        after.restore_selection(&expected);
+        assert_eq!(after.selected("agy"), Some(&Scope::of_profile(&agy)));
+        assert_eq!(after.selected("codex"), Some(&Scope::of_profile(&codex)));
+        assert_eq!(after.saved_selection().get("agy"), Some(&Scope::of_profile(&agy)));
     }
 
     #[test]

@@ -1,18 +1,19 @@
-//! 계정 터미널의 실행 명세: 등록 계정 하나를 Claude·Codex 공식 CLI가 도는 터미널로 띄우는 프로그램·인자·환경 변수.
+//! 계정 터미널의 실행 명세: 등록 계정 하나를 Claude·Codex·Antigravity 공식 CLI가 도는 터미널로 띄우는 프로그램·인자·환경 변수.
 //!
 //! 로그인을 우회할 수 있는 환경 변수(`AUTH_ENV`)는 값을 읽지 않고 이름만으로 지우고, 계정 폴더는 도구별 변수
-//! (`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)로만 알린다. 경로·인자는 셸이 해석하는 문자열에 끼우지 않고 따옴표로 감싼 글자나
+//! (`CLAUDE_CONFIG_DIR`·`CODEX_HOME`) 또는 실행 인자(Antigravity의 `--gemini_dir=<폴더>`)로만 알린다. 경로·인자는 셸이 해석하는 문자열에 끼우지 않고 따옴표로 감싼 글자나
 //! 프로세스 인자로만 넘기므로 공백·따옴표·`$(…)`가 든 경로도 글자 그대로 전달된다. 파일·프로세스 호출은 하지 않는다.
 use serde::{Deserialize, Serialize};
 
 use crate::account_session::Resume;
 use crate::agent_account::{AccountProfile, Runtime};
+use crate::agent_provider::{FolderBy, Providers};
 use crate::cwd_report::{POWERSHELL_SCRIPT, encode_powershell};
 use crate::shell_catalog::wsl_folder;
 use crate::work_model::same_folder;
 
 /// 로그인을 우회할 수 있는 환경 변수 이름. 계정 터미널에서는 모두 지운다.
-pub const AUTH_ENV: [&str; 13] = [
+pub const AUTH_ENV: [&str; 14] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
@@ -26,6 +27,7 @@ pub const AUTH_ENV: [&str; 13] = [
     "CODEX_API_KEY",
     "OPENAI_BASE_URL",
     "CODEX_AUTH_JSON",
+    "GEMINI_API_KEY",
 ];
 
 /// WSL 안에서 Windows 기본 브라우저를 여는 도우미의 이름. 계정 폴더의 `paddock-bin`에 있을 때만 쓴다.
@@ -84,7 +86,7 @@ impl std::fmt::Display for LaunchError {
         formatter: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         let text = match self {
-            Self::InvalidProvider => "Choose a Claude or Codex account.",
+            Self::InvalidProvider => "Choose a Claude, Codex, or Antigravity account.",
             Self::InvalidConfigPath => "The account configuration path is invalid.",
             Self::InvalidSettingsPath => "The account settings path is invalid.",
             Self::InvalidPermissions => "Choose ask, allowSkip, or skip for agent permissions.",
@@ -111,7 +113,7 @@ pub enum Permissions {
     /// CLI 기본대로 묻는다.
     #[default]
     Ask,
-    /// Claude가 대화 안에서 확인 생략으로 바꿀 수 있게 한다. Codex는 대화 안에서 바꾸므로 더하는 것이 없다.
+    /// Claude가 대화 안에서 확인 생략으로 바꿀 수 있게 한다. Codex는 대화 안에서 바꾸므로, Antigravity는 같은 이름의 플래그가 없으므로 더하는 것이 없다.
     AllowSkip,
     /// 처음부터 확인을 생략한다.
     Skip,
@@ -137,6 +139,7 @@ impl Permissions {
             (Self::AllowSkip, "claude") => &["--allow-dangerously-skip-permissions"],
             (Self::Skip, "claude") => &["--dangerously-skip-permissions"],
             (Self::Skip, "codex") => &["--dangerously-bypass-approvals-and-sandbox"],
+            (Self::Skip, "agy") => &["--dangerously-skip-permissions"],
             _ => &[],
         }
     }
@@ -207,9 +210,12 @@ pub fn quote_powershell(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// 도구의 설정 폴더를 정하는 환경 변수 이름.
-fn config_variable(provider: &str) -> &'static str {
-    if provider == "claude" { "CLAUDE_CONFIG_DIR" } else { "CODEX_HOME" }
+/// 도구의 설정 폴더를 정하는 환경 변수 이름. 환경 변수로 알리지 않는 도구(모르는 도구 포함)면 None이다.
+fn config_variable(provider: &str) -> Option<&'static str> {
+    match Providers::find(provider).map(|found| found.folder_by) {
+        Some(FolderBy::Environment(variable)) => Some(variable),
+        Some(FolderBy::Argument(_)) | None => None,
+    }
 }
 
 /// 조건이 거짓이면 `error`로 거부한다.
@@ -247,11 +253,12 @@ fn bash_arguments(
     mcp_config_file: Option<&Location>,
 ) -> Vec<String> {
     let name = provider_label(provider);
-    let mut lines = vec![
-        "if [ -f ~/.bashrc ]; then . ~/.bashrc; fi".to_string(),
-        format!("unset {}", AUTH_ENV.join(" ")),
-        format!("export {}={}", config_variable(provider), config_dir.posix_word()),
-    ];
+    let mut lines =
+        vec!["if [ -f ~/.bashrc ]; then . ~/.bashrc; fi".to_string(), format!("unset {}", AUTH_ENV.join(" "))];
+    if let Some(variable) = config_variable(provider) {
+        lines.push(format!("export {variable}={}", config_dir.posix_word()));
+    }
+    // 인자로 알리는 도구는 export할 변수가 없다. 폴더는 CLI를 시작하는 줄의 셸 함수가 쥔다.
     if let Some(directory) = browser_directory {
         // WSL에서는 공식 CLI가 로그인 흐름을 모두 맡고, 열어야 할 주소만 Windows 기본 브라우저로 넘긴다. 도우미가 있을 때만 쓴다.
         lines.push(format!(
@@ -292,8 +299,17 @@ fn bash_arguments(
     let flag = if flag_settings_file.is_some() { " \"${__paddock_flag[@]}\"" } else { "" };
     let pen = if mcp_config_file.is_some() { " \"${__paddock_pen[@]}\"" } else { "" };
     let arguments: String = cli_arguments.iter().map(|argument| format!(" {}", quote_posix(argument))).collect();
+    if matches!(Providers::find(provider).map(|found| found.folder_by), Some(FolderBy::Argument(_))) {
+        // 사용자의 같은 이름 별칭이 계정 함수를 가리지 않게 먼저 지운다(존재 확인에도 별칭이 잡히지 않는다).
+        lines.push(format!("unalias {provider} 2>/dev/null"));
+    }
+    // 존재 확인(`command -v`)은 함수를 정의하기 전에 한다. 함수가 먼저 있으면 실행 파일이 없어도 "있다"로 읽힌다.
+    let start = match Providers::find(provider).map(|found| found.folder_by) {
+        Some(FolderBy::Argument(option)) => bash_start_by_argument(provider, option, config_dir, flag, pen, &arguments),
+        Some(FolderBy::Environment(_)) | None => bash_start_by_environment(provider, flag, pen, &arguments),
+    };
     lines.push(format!(
-        "if command -v {provider} >/dev/null 2>&1; then command {provider}{flag}{pen}{arguments}; else printf '%s\\n' {}; fi",
+        "if command -v {provider} >/dev/null 2>&1; then {start}; else printf '%s\\n' {}; fi",
         quote_posix(&format!("{name} CLI was not found. Install it in this environment, then run {provider}."))
     ));
     lines.push("}".to_string());
@@ -304,6 +320,35 @@ fn bash_arguments(
         "-c".to_string(),
         format!("exec /bin/bash --rcfile <(printf '%s\\n' {}) -i", quote_posix(&script)),
     ]
+}
+
+/// 환경 변수로 폴더를 알리는 도구의 CLI 시작 명령(변수는 앞 줄에서 이미 export했다).
+fn bash_start_by_environment(
+    provider: &str,
+    flag: &str,
+    pen: &str,
+    arguments: &str,
+) -> String {
+    format!("command {provider}{flag}{pen}{arguments}")
+}
+
+/// 인자로 폴더를 알리는 도구의 CLI 시작 명령.
+///
+/// 같은 이름의 셸 함수를 정의해 계정 셸에 남긴다. CLI가 끝난 뒤 사용자가 손으로 다시 쳐도 같은 계정 폴더로 돈다.
+/// `function 이름 { …; }` 꼴로 정의하고 첫 실행은 `\이름`으로 적는다 — 사용자의 `alias agy=…`가 있으면 `agy() {…}`는
+/// 별칭이 먼저 풀려 문법 오류가 되고, 첫 실행 단어도 파싱할 때 별칭으로 바뀐다. 손으로 다시 치는 경우를 위한 별칭 해제는 호출 쪽이 한다.
+fn bash_start_by_argument(
+    provider: &str,
+    option: &str,
+    config_dir: &Location,
+    flag: &str,
+    pen: &str,
+    arguments: &str,
+) -> String {
+    format!(
+        "function {provider} {{ command {provider} {option}={} \"$@\"; }}; \\{provider}{flag}{pen}{arguments}",
+        config_dir.posix_word()
+    )
 }
 
 /// Windows 네이티브 계정은 PowerShell을 띄워 계정 환경을 적용한다. 응용 프로그램만 찾아 별칭·함수에 가로채이지 않는다.
@@ -317,7 +362,9 @@ fn powershell_arguments(
     let name = provider_label(provider);
     let mut parts = vec![POWERSHELL_SCRIPT.to_string()];
     parts.extend(AUTH_ENV.iter().map(|variable| format!("Remove-Item Env:{variable} -ErrorAction SilentlyContinue")));
-    parts.push(format!("$env:{} = {}", config_variable(provider), quote_powershell(config_dir)));
+    if let Some(variable) = config_variable(provider) {
+        parts.push(format!("$env:{variable} = {}", quote_powershell(config_dir)));
+    }
     parts.push(format!(
         "Write-Host {}",
         quote_powershell(&format!("{name} account environment. Sign in through the official CLI if prompted."))
@@ -342,8 +389,16 @@ fn powershell_arguments(
     let flag = if flag_settings_file.is_some() { " @paddockFlag" } else { "" };
     let pen = if mcp_config_file.is_some() { " @paddockPen" } else { "" };
     let arguments: String = cli_arguments.iter().map(|argument| format!(" {}", quote_powershell(argument))).collect();
+    // 인자로 폴더를 알리는 도구는 같은 이름의 함수를 정의해 계정 셸에 남긴다(Bash의 함수와 같은 역할).
+    let start = match Providers::find(provider).map(|found| found.folder_by) {
+        Some(FolderBy::Argument(option)) => format!(
+            "function global:{provider} {{ & $paddockCli.Source {} @args }}; {provider}{flag}{pen}{arguments}",
+            quote_powershell(&format!("{option}={config_dir}"))
+        ),
+        Some(FolderBy::Environment(_)) | None => format!("& $paddockCli.Source{flag}{pen}{arguments}"),
+    };
     parts.push(format!(
-        "if ($paddockCli) {{ & $paddockCli.Source{flag}{pen}{arguments} }} else {{ Write-Host {} }}",
+        "if ($paddockCli) {{ {start} }} else {{ Write-Host {} }}",
         quote_powershell(&format!("{name} CLI was not found. Install it in this environment, then run {provider}."))
     ));
     vec![
@@ -373,10 +428,11 @@ fn provider_label(provider: &str) -> &'static str {
 /// | codex · native        | true       | `powershell.exe` 전체 경로   | 입력 폴더   |
 /// | codex · WSL Ubuntu    | true       | `wsl.exe` 전체 경로          | None(`--cd`) |
 /// | codex · WSL Ubuntu    | false      | 오류 `WslNeedsWindows`       | -           |
+/// | agy · native          | false      | `/bin/bash`(환경 변수 없음, `--gemini_dir` 함수) | 입력 폴더 |
 pub fn account_terminal_spec(input: &AccountLaunchInput) -> Result<Launch, LaunchError> {
     let profile = input.profile;
     let provider = profile.provider.as_str();
-    ensure(provider == "claude" || provider == "codex", LaunchError::InvalidProvider)?;
+    ensure(Providers::find(provider).is_some(), LaunchError::InvalidProvider)?;
     let config_text = input.config_dir.text();
     ensure(!config_text.is_empty() && !has_control(config_text), LaunchError::InvalidConfigPath)?;
     if let Some(file) = &input.flag_settings_file {
@@ -393,9 +449,17 @@ pub fn account_terminal_spec(input: &AccountLaunchInput) -> Result<Launch, Launc
     }
     let mut cli_arguments: Vec<String> = input.permissions.flags(provider).iter().map(ToString::to_string).collect();
     if let Some(resume) = input.resume {
-        ensure(provider == "claude", LaunchError::ResumeTool)?;
+        // 대화를 짚는 이어 열기는 Claude만, 폴더의 가장 최근 대화 이어 열기는 agy만 받는다.
+        let is_supported = match resume {
+            Resume::SessionId(_) | Resume::TranscriptPath(_) => provider == "claude",
+            Resume::Latest => provider == "agy",
+        };
+        ensure(is_supported, LaunchError::ResumeTool)?;
         resume.check()?;
-        cli_arguments.extend(["--resume".to_string(), resume.argument().to_string()]);
+        match resume.argument() {
+            Some(value) => cli_arguments.extend(["--resume".to_string(), value.to_string()]),
+            None => cli_arguments.push("--continue".to_string()),
+        }
     }
     let mut env_remove: Vec<String> = AUTH_ENV.iter().map(ToString::to_string).collect();
     // 비대화형 셸 시작 파일이 첫 실행 명령을 가로채지 못하게 한다.
@@ -421,12 +485,13 @@ pub fn account_terminal_spec(input: &AccountLaunchInput) -> Result<Launch, Launc
             (WINDOWS_WSL.to_string(), args, Vec::new(), None)
         }
         Runtime::Native => {
-            let variable = (config_variable(provider).to_string(), config_text.to_string());
+            let variable: Vec<(String, String)> =
+                config_variable(provider).map(|name| (name.to_string(), config_text.to_string())).into_iter().collect();
             if input.is_windows {
                 let flag = input.flag_settings_file.as_ref().map(Location::text);
                 let pen = input.mcp_config_file.as_ref().map(Location::text);
                 let args = powershell_arguments(provider, config_text, &cli_arguments, flag, pen);
-                (WINDOWS_POWERSHELL.to_string(), args, vec![variable], Some(input.cwd.to_string()))
+                (WINDOWS_POWERSHELL.to_string(), args, variable, Some(input.cwd.to_string()))
             } else {
                 let args = bash_arguments(
                     provider,
@@ -436,7 +501,7 @@ pub fn account_terminal_spec(input: &AccountLaunchInput) -> Result<Launch, Launc
                     input.flag_settings_file.as_ref(),
                     input.mcp_config_file.as_ref(),
                 );
-                ("/bin/bash".to_string(), args, vec![variable], Some(input.cwd.to_string()))
+                ("/bin/bash".to_string(), args, variable, Some(input.cwd.to_string()))
             }
         }
     };
@@ -650,6 +715,9 @@ mod tests {
         assert!(!script_of(&codex, Permissions::AllowSkip).contains("dangerously"));
         assert!(script_of(&claude, Permissions::Skip).contains("'--dangerously-skip-permissions'"));
         assert!(script_of(&codex, Permissions::Skip).contains("'--dangerously-bypass-approvals-and-sandbox'"));
+        let agy = profile("agy", Runtime::Native);
+        assert!(script_of(&agy, Permissions::Skip).contains("'--dangerously-skip-permissions'"));
+        assert!(!script_of(&agy, Permissions::AllowSkip).contains("dangerously"));
         assert_eq!(Permissions::parse("ask"), Ok(Permissions::Ask));
         assert_eq!(Permissions::parse("allowSkip"), Ok(Permissions::AllowSkip));
         assert_eq!(Permissions::parse("skip"), Ok(Permissions::Skip));
@@ -671,6 +739,26 @@ mod tests {
         let mut other = input(&codex, "/tmp/account", "/tmp/work", false);
         other.resume = Some(&path);
         assert_eq!(account_terminal_spec(&other).unwrap_err(), LaunchError::ResumeTool);
+    }
+
+    #[test]
+    fn test_resume_latest_adds_continue_for_agy_only() {
+        let agy = profile("agy", Runtime::Native);
+        let mut request = input(&agy, "/tmp/account", "/tmp/work", false);
+        let latest = Resume::Latest;
+        request.resume = Some(&latest);
+        let script = rcfile_script(&account_terminal_spec(&request).unwrap());
+        assert!(script.contains("'--continue'"), "{script}");
+        assert!(!script.contains("--resume"), "{script}");
+        let session = Resume::SessionId(SESSION.to_string());
+        request.resume = Some(&session);
+        assert_eq!(account_terminal_spec(&request).unwrap_err(), LaunchError::ResumeTool);
+        for other in ["claude", "codex"] {
+            let profile = profile(other, Runtime::Native);
+            let mut request = input(&profile, "/tmp/account", "/tmp/work", false);
+            request.resume = Some(&latest);
+            assert_eq!(account_terminal_spec(&request).unwrap_err(), LaunchError::ResumeTool, "{other}");
+        }
     }
 
     #[test]
@@ -809,6 +897,148 @@ mod tests {
         let mut control = input(&claude, "/tmp/x", "/tmp", false);
         control.flag_settings_file = Some(Location::Absolute("/tmp/a\nb".into()));
         assert_eq!(account_terminal_spec(&control).unwrap_err(), LaunchError::InvalidSettingsPath);
+    }
+
+    #[test]
+    fn test_l11_agy_announces_the_account_folder_by_argument_not_by_environment_variable() {
+        let account = profile("agy", Runtime::Native);
+        let launch = account_terminal_spec(&input(&account, "/tmp/it's a path", "/tmp/work", false)).unwrap();
+        assert_eq!(launch.title.as_deref(), Some("Antigravity \u{b7} Main"));
+        assert!(launch.env.is_empty());
+        assert!(launch.env_remove.iter().any(|removed| removed == "GEMINI_API_KEY"));
+        let script = rcfile_script(&launch);
+        assert!(!script.contains("export CODEX_HOME") && !script.contains("CLAUDE_CONFIG_DIR"), "{script}");
+        assert!(!script.contains("export "), "{script}");
+        assert!(script.contains("unset ") && script.contains("GEMINI_API_KEY"), "{script}");
+        // 값은 따옴표 안의 한 단어이고, 작은따옴표가 든 폴더도 글자 그대로다.
+        assert!(
+            script.contains("function agy { command agy --gemini_dir='/tmp/it'\"'\"'s a path' \"$@\"; }; \\agy"),
+            "{script}"
+        );
+        // 존재 확인이 함수 정의보다 앞선다.
+        assert!(script.find("command -v agy").unwrap() < script.find("function agy {").unwrap(), "{script}");
+
+        let wsl_account = profile("agy", Runtime::Wsl);
+        let mut wsl = input(&wsl_account, "", "/home/test/work", true);
+        wsl.config_dir = Location::UnderHome(".paddock/agent-profiles/abc/agy".into());
+        let script = rcfile_script(&account_terminal_spec(&wsl).unwrap());
+        assert!(script.contains("--gemini_dir=\"$HOME\"'/.paddock/agent-profiles/abc/agy'"), "{script}");
+        assert!(!script.contains("export CODEX_HOME"), "{script}");
+    }
+
+    #[test]
+    fn test_l12_agy_in_powershell_defines_a_function_and_sets_no_environment_variable() {
+        let account = profile("agy", Runtime::Native);
+        let launch = account_terminal_spec(&input(&account, "C:\\Users\\O'Brien\\agy", "C:\\work", true)).unwrap();
+        let script = decoded(&launch);
+        assert!(
+            script.contains(
+                "function global:agy { & $paddockCli.Source '--gemini_dir=C:\\Users\\O''Brien\\agy' @args }; agy"
+            ),
+            "{script}"
+        );
+        assert!(!script.contains("$env:CODEX_HOME") && !script.contains("$env:CLAUDE_CONFIG_DIR"), "{script}");
+        assert!(!script.contains("$env:"), "{script}");
+        assert!(script.contains("Remove-Item Env:GEMINI_API_KEY"));
+        assert!(launch.env.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_l13_agy_function_keeps_the_account_folder_for_the_first_run_and_for_a_command_typed_by_hand() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let directory = std::env::temp_dir().join(format!("paddock agy launch {}", std::process::id()));
+        let bin = directory.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("agy");
+        std::fs::write(&fake, "#!/bin/sh\nprintf 'ARGS|%s\\n' \"$*\"\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let account_folder = directory.join("account's agy");
+        let account = profile("agy", Runtime::Native);
+        let work = directory.to_string_lossy().into_owned();
+        let mut request = input(&account, &account_folder.to_string_lossy(), &work, false);
+        request.permissions = Permissions::Skip;
+        let launch = account_terminal_spec(&request).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let mut command = Command::new(&launch.program);
+        command
+            .args(&launch.args)
+            .current_dir(&directory)
+            .env("HOME", &directory)
+            .env("PATH", path)
+            .env("HISTFILE", directory.join("history"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("bash");
+        child.stdin.take().unwrap().write_all(b"agy usage\nexit\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| line.starts_with("ARGS|"))
+            .map(str::to_string)
+            .collect();
+        let folder = format!("--gemini_dir={}", account_folder.display());
+        assert_eq!(lines, [format!("ARGS|{folder} --dangerously-skip-permissions"), format!("ARGS|{folder} usage")]);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_l14_agy_function_beats_a_user_alias_of_the_same_name_for_the_first_run_and_for_a_command_typed_by_hand() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let directory = std::env::temp_dir().join(format!("paddock agy alias {}", std::process::id()));
+        let bin = directory.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("agy");
+        std::fs::write(&fake, "#!/bin/sh\nprintf 'ARGS|%s\\n' \"$*\"\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // 사용자의 ~/.bashrc에 같은 이름의 별칭이 있다.
+        std::fs::write(directory.join(".bashrc"), "alias agy='agy --from-alias'\n").unwrap();
+        let account_folder = directory.join("account's agy");
+        let account = profile("agy", Runtime::Native);
+        let work = directory.to_string_lossy().into_owned();
+        let request = input(&account, &account_folder.to_string_lossy(), &work, false);
+        let launch = account_terminal_spec(&request).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let mut command = Command::new(&launch.program);
+        command
+            .args(&launch.args)
+            .current_dir(&directory)
+            .env("HOME", &directory)
+            .env("PATH", path)
+            .env("HISTFILE", directory.join("history"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().expect("bash");
+        child.stdin.take().unwrap().write_all(b"agy usage\nexit\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("syntax error"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| line.starts_with("ARGS|"))
+            .map(str::to_string)
+            .collect();
+        let folder = format!("--gemini_dir={}", account_folder.display());
+        assert_eq!(lines, [format!("ARGS|{folder}"), format!("ARGS|{folder} usage")]);
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

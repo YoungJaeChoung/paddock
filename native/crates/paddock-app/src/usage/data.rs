@@ -15,7 +15,7 @@ use paddock_core::usage_scopes::{
 };
 
 use super::files::{ReadContext, read_scope};
-use super::{codex::CodexReader, wsl};
+use super::{agy::AgyReader, codex::CodexReader, wsl};
 use crate::accounts::store::read_profiles;
 use crate::app_log;
 
@@ -27,6 +27,7 @@ const HIDDEN_POLL: Duration = Duration::from_secs(600);
 pub struct StatusItems {
     pub claude: bool,
     pub codex: bool,
+    pub agy: bool,
     pub memory: bool,
 }
 
@@ -35,6 +36,7 @@ impl StatusItems {
         Self {
             claude: values.status_item(key::STATUS_BAR_CLAUDE),
             codex: values.status_item(key::STATUS_BAR_CODEX),
+            agy: values.status_item(key::STATUS_BAR_AGY),
             memory: values.status_item(key::STATUS_BAR_MEMORY),
         }
     }
@@ -47,8 +49,14 @@ impl StatusItems {
         match provider {
             "claude" => self.claude,
             "codex" => self.codex,
+            "agy" => self.agy,
             _ => false,
         }
+    }
+
+    /// 사용량 묶음이 하나라도 켜져 있는지(Memory는 사용량이 아니다).
+    pub fn any_usage(&self) -> bool {
+        self.claude || self.codex || self.agy
     }
 }
 
@@ -98,7 +106,11 @@ impl UsageData {
         items: StatusItems,
     ) -> Self {
         let (sender, results) = mpsc::channel();
-        let context = ReadContext { wsl: Box::new(wsl::mapping_of), codex: Arc::new(CodexReader::default()) };
+        let context = ReadContext {
+            wsl: Box::new(wsl::mapping_of),
+            codex: Arc::new(CodexReader::default()),
+            agy: Arc::new(AgyReader::default()),
+        };
         let mut book = UsageBook::default();
         let restored = book.restore_selection(saved);
         Self {
@@ -340,7 +352,7 @@ mod tests {
     use crate::test_support::TempHome;
 
     fn items() -> StatusItems {
-        StatusItems { claude: true, codex: true, memory: true }
+        StatusItems { claude: true, codex: true, agy: true, memory: true }
     }
 
     fn write(
@@ -418,6 +430,23 @@ mod tests {
     }
 
     #[test]
+    fn test_an_antigravity_tool_turned_off_in_quick_settings_is_not_read() {
+        let _home = TempHome::new();
+        let mut data = UsageData::new(&UsageSelection::default(), StatusItems { agy: false, ..items() });
+        data.observe(Some(1), None, Some("agy"), (Runtime::Native, None));
+        wait_for_reads(&mut data);
+        assert_eq!(
+            data.book.snapshot(&Scope::provider("agy")),
+            paddock_core::usage_scopes::Snapshot::Loading,
+            "Antigravity is off, so its default CLI is not read"
+        );
+        data.set_items(items());
+        assert!(data.is_reading(), "turning it back on reads right away");
+        wait_for_reads(&mut data);
+        assert!(data.book.selected("agy").is_some(), "the running agy terminal selected the Antigravity scope");
+    }
+
+    #[test]
     fn test_c_d74_a_removed_saved_account_stays_unavailable_and_never_borrows_the_default_value() {
         let _home = TempHome::new();
         let config = paddock_protocol::shared_config::config_dir();
@@ -432,7 +461,7 @@ mod tests {
             runtime: Runtime::Native,
             wsl_distribution: None,
         };
-        let saved = UsageSelection { claude: Some(Scope::of_profile(&gone)), codex: None };
+        let saved = UsageSelection { claude: Some(Scope::of_profile(&gone)), codex: None, agy: None };
         let mut data = UsageData::new(&saved, items());
         data.refresh(true);
         wait_for_reads(&mut data);
@@ -466,7 +495,8 @@ mod tests {
             runtime: Runtime::Native,
             wsl_distribution: None,
         };
-        let mut data = UsageData::new(&UsageSelection { claude: Some(Scope::of_profile(&old)), codex: None }, items());
+        let mut data =
+            UsageData::new(&UsageSelection { claude: Some(Scope::of_profile(&old)), codex: None, agy: None }, items());
         data.refresh(false);
         wait_for_reads(&mut data);
         let groups = paddock_core::usage_scopes::bar_groups(&data.book, &|provider| items().provider(provider), now);

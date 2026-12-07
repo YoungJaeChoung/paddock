@@ -2,6 +2,7 @@
 //!
 //! 저장해 둔 기록(화면·셸·폴더·에이전트 대화)에서 새 터미널의 실행 방식, 새 셸에 입력할 이어하기 명령, 화면에 보일 안내 문구를 만든다.
 use crate::account_launch::{Launch, quote_posix};
+use crate::account_session::Resume;
 use crate::shell_catalog::wsl_folder;
 use crate::terminal_history::HistoryRecord;
 
@@ -30,9 +31,10 @@ impl RestoreRules {
 pub enum RestoreTarget {
     /// 일반 터미널: 기록의 셸 이름·배포판으로, 시작 폴더는 `cwd`로 연다.
     Shell { shell: String, wsl_distribution: Option<String>, cwd: Option<String> },
-    /// 계정 터미널: 계정 터미널을 다시 만든다. `resume_session_id`가 있으면 그 Claude 대화를 이어 연다.
+    /// 계정 터미널: 계정 터미널을 다시 만든다. `resume`이 있으면 그 대화를 이어 연다(Claude는 대화 식별자, agy는 폴더의 가장 최근 대화).
     /// 계정을 더 쓸 수 없으면 `launch`(기록된 실행 명세)로 대신 연다.
-    Account { launch: Launch, resume_session_id: Option<String> },
+    /// `folder`는 다시 열 폴더다. WSL 계정은 `launch.cwd`가 없고 폴더가 `--cd` 인자에만 있어 따로 꺼내 둔다. None이면 홈에서 연다.
+    Account { launch: Box<Launch>, resume: Option<Resume>, folder: Option<String> },
 }
 
 /// 되살리기 계획.
@@ -58,6 +60,13 @@ pub fn is_posix_shell(shell: &str) -> bool {
     !RestoreRules::NON_POSIX_SHELLS.contains(&name.as_str())
 }
 
+/// 기록된 계정 실행 명세의 처음 폴더. `cwd`가 없으면 WSL 실행 인자의 `--cd` 값이다. 둘 다 없으면 None이다.
+fn start_folder(launch: &Launch) -> Option<String> {
+    let from_argument =
+        launch.args.iter().position(|argument| argument == "--cd").and_then(|at| launch.args.get(at + 1)).cloned();
+    launch.cwd.clone().or(from_argument)
+}
+
 /// 이어하기 명령. 모르는 도구면 None이다. 대화 식별자는 UUID로 검증한 값만 들어온다.
 fn resume_command(
     provider: &str,
@@ -70,14 +79,20 @@ fn resume_command(
     }
 }
 
+/// agy를 이어 여는 명령. agy는 대화 식별자를 남기지 않아 작업 폴더의 가장 최근 대화를 연다.
+const AGY_RESUME_COMMAND: &str = "agy --continue";
+
 /// 도구 이름의 표시 글자.
 fn display_name(provider: &str) -> &'static str {
-    if provider == "claude" { "Claude" } else { "Codex" }
+    crate::account_profile::provider_name(provider).unwrap_or("")
 }
 
 /// 저장 기록으로 새 터미널의 실행 방식과 이어하기를 정한다.
 ///
 /// - 계정 터미널(`launch`에 계정이 있는 것)이고 Claude 대화가 있으면 그 대화를 이어 열도록 계획한다. 시작 폴더는 처음 폴더를 유지한다.
+///   agy 계정 터미널은 앞쪽이 agy였을 때 `--continue`로 연다(폴더의 가장 최근 대화). 폴더 단위라 agy가 마지막으로 돌던 폴더
+///   (기록의 현재 폴더, 없으면 처음 폴더)에서 열고, 둘 다 모르면 이어 열지 않고 안내만 한다.
+///   WSL 계정은 처음 폴더가 실행 인자의 `--cd`에만 있어 거기서 꺼내 쓴다.
 /// - 일반 터미널은 기록의 셸·배포판으로 열고 시작 폴더를 기록의 현재 폴더로 바꾼다(기록이 없으면 처음 폴더).
 ///   WSL 공유 경로(`\\wsl.localhost\...`)의 폴더는 그 배포판과 Linux 경로로 나눈다. 대화가 있으면 새 셸이 뜬 뒤 입력할 명령을 돌려준다 —
 ///   사용자 셸의 PATH·별칭을 그대로 쓰도록 직접 입력한다.
@@ -90,6 +105,8 @@ fn display_name(provider: &str) -> &'static str {
 /// | claude, 대화 있음               | 일반        | `command: claude --resume <id>`                    |
 /// | claude, 대화 있음               | 계정        | 대화를 이어 여는 계정 터미널, `command: None`      |
 /// | codex, 대화 있음                | 일반        | `command: codex resume <id>`                       |
+/// | 앞쪽 프로그램이 agy             | 일반        | `command: agy --continue`                          |
+/// | 앞쪽 프로그램이 agy             | agy 계정    | `--continue`로 여는 계정 터미널, `command: None`   |
 /// | codex, 대화 있음                | 계정        | 이어하지 않음, 안내에 `codex resume`               |
 /// | None, 앞쪽 프로그램이 codex     | 일반        | 이어하지 않음, 안내에 `codex resume`               |
 /// | None, 셸만                      | 일반        | 이어하지 않음, 안내는 화면 복원만                  |
@@ -97,15 +114,32 @@ pub fn plan_restore(record: &HistoryRecord) -> RestorePlan {
     let agent = record.agent.as_ref().filter(|agent| resume_command(&agent.provider, &agent.session_id).is_some());
     let account_launch = record.launch.as_ref().filter(|launch| launch.account.is_some());
     let mut command = None;
-    let mut resumed_with = None;
+    let mut resumed_tool: Option<&str> = None;
+    let is_agy_in_front = record.foreground.as_deref() == Some("agy");
     let target = match account_launch {
         Some(launch) => {
-            let resume = agent.filter(|agent| agent.provider == "claude");
-            resumed_with = resume;
-            RestoreTarget::Account {
-                launch: launch.clone(),
-                resume_session_id: resume.map(|agent| agent.session_id.clone()),
-            }
+            let claude = agent.filter(|agent| agent.provider == "claude");
+            let is_agy_account = launch.account.as_ref().is_some_and(|account| account.provider == "agy");
+            let start = start_folder(launch);
+            // `--continue`는 폴더 단위라 agy가 마지막으로 돌던 폴더에서 열어야 같은 대화를 찾는다. 그 폴더도 처음 폴더도 모르면 이어 열지 않는다.
+            let agy_folder = Some(record.cwd_now.clone()).filter(|cwd| !cwd.is_empty()).or_else(|| start.clone());
+            let resume = match claude {
+                Some(agent) => Some(Resume::SessionId(agent.session_id.clone())),
+                None if is_agy_account && is_agy_in_front && agy_folder.is_some() => Some(Resume::Latest),
+                None => None,
+            };
+            let folder = match (&resume, is_agy_account) {
+                (Some(Resume::Latest), true) => agy_folder,
+                _ => start,
+            };
+            // `~`는 홈이라 폴더를 따로 정하지 않는 것과 같다.
+            let folder = folder.filter(|folder| folder != "~");
+            resumed_tool = match (claude, &resume) {
+                (Some(agent), _) => Some(agent.provider.as_str()),
+                (None, Some(_)) => Some("agy"),
+                (None, None) => None,
+            };
+            RestoreTarget::Account { launch: Box::new(launch.clone()), resume, folder }
         }
         None => {
             let folder = Some(record.cwd_now.as_str()).filter(|cwd| !cwd.is_empty()).or(record.cwd_start.as_deref());
@@ -122,7 +156,10 @@ pub fn plan_restore(record: &HistoryRecord) -> RestorePlan {
                 {
                     command = command.map(|text| format!("CLAUDE_CONFIG_DIR={} {text}", quote_posix(config_dir)));
                 }
-                resumed_with = Some(agent);
+                resumed_tool = Some(agent.provider.as_str());
+            } else if is_agy_in_front {
+                command = Some(AGY_RESUME_COMMAND.to_string());
+                resumed_tool = Some("agy");
             }
             RestoreTarget::Shell { shell: record.shell.clone(), wsl_distribution, cwd }
         }
@@ -131,10 +168,13 @@ pub fn plan_restore(record: &HistoryRecord) -> RestorePlan {
     let manual = record.foreground.as_deref().and_then(|name| match name {
         "claude" => Some("claude --resume"),
         "codex" => Some("codex resume"),
+        "agy" => Some(AGY_RESUME_COMMAND),
         _ => None,
     });
-    if let Some(agent) = resumed_with {
-        notice.push_str(&format!(" Continuing the {} conversation.", display_name(&agent.provider)));
+    if resumed_tool == Some("agy") {
+        notice.push_str(" Continuing the most recent Antigravity conversation in this folder.");
+    } else if let Some(provider) = resumed_tool {
+        notice.push_str(&format!(" Continuing the {} conversation.", display_name(provider)));
     } else if let (Some(name), Some(manual)) = (record.foreground.as_deref(), manual) {
         notice.push_str(&format!(
             " {} was running but its conversation could not be identified; run `{manual}` to choose one.",
@@ -327,7 +367,11 @@ mod tests {
         assert_eq!(plan.command, None);
         assert_eq!(
             plan.target,
-            RestoreTarget::Account { launch: account_launch("claude"), resume_session_id: Some(SESSION.into()) }
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("claude")),
+                resume: Some(Resume::SessionId(SESSION.into())),
+                folder: Some("/work/app".into()),
+            }
         );
         assert!(plan.notice.ends_with("Continuing the Claude conversation."));
     }
@@ -340,12 +384,108 @@ mod tests {
             foreground: Some("codex".into()),
             ..record()
         });
-        assert_eq!(codex.target, RestoreTarget::Account { launch: account_launch("codex"), resume_session_id: None });
+        assert_eq!(
+            codex.target,
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("codex")),
+                resume: None,
+                folder: Some("/work/app".into())
+            }
+        );
         assert_eq!(codex.command, None);
         assert!(codex.notice.contains("Codex was running but its conversation could not be identified"));
         let idle = plan_restore(&HistoryRecord { launch: Some(account_launch("claude")), ..record() });
-        assert_eq!(idle.target, RestoreTarget::Account { launch: account_launch("claude"), resume_session_id: None });
+        assert_eq!(
+            idle.target,
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("claude")),
+                resume: None,
+                folder: Some("/work/app".into())
+            }
+        );
         assert_eq!(idle.notice, RestoreRules::BASE_NOTICE);
+    }
+
+    #[test]
+    fn test_c_restore_7b_an_agy_in_front_continues_the_latest_conversation_only_when_it_was_in_front() {
+        let typed = plan_restore(&HistoryRecord { foreground: Some("agy".into()), ..record() });
+        assert_eq!(typed.command.as_deref(), Some("agy --continue"));
+        assert!(typed.notice.ends_with("Continuing the most recent Antigravity conversation in this folder."));
+        let account = plan_restore(&HistoryRecord {
+            launch: Some(account_launch("agy")),
+            foreground: Some("agy".into()),
+            ..record()
+        });
+        assert_eq!(account.command, None);
+        assert_eq!(
+            account.target,
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("agy")),
+                resume: Some(Resume::Latest),
+                folder: Some("/work/app/sub".into())
+            }
+        );
+        assert!(account.notice.ends_with("Continuing the most recent Antigravity conversation in this folder."));
+        let idle = plan_restore(&HistoryRecord { launch: Some(account_launch("agy")), ..record() });
+        assert_eq!(
+            idle.target,
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("agy")),
+                resume: None,
+                folder: Some("/work/app".into())
+            }
+        );
+        assert_eq!(idle.notice, RestoreRules::BASE_NOTICE);
+        let plain = plan_restore(&record());
+        assert_eq!(plain.command, None);
+        // 다른 도구의 계정 터미널에서 돌던 agy는 계정 폴더가 달라 이어 열지 않고 안내만 한다.
+        let other = plan_restore(&HistoryRecord {
+            launch: Some(account_launch("claude")),
+            foreground: Some("agy".into()),
+            ..record()
+        });
+        assert_eq!(
+            other.target,
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("claude")),
+                resume: None,
+                folder: Some("/work/app".into())
+            }
+        );
+        assert!(other.notice.contains("run `agy --continue`"), "{}", other.notice);
+    }
+
+    #[test]
+    fn test_c_restore_7c_an_agy_account_continues_in_the_folder_it_last_ran_in_and_wsl_falls_back_to_its_cd_argument() {
+        let mut wsl = account_launch("agy");
+        wsl.cwd = None;
+        wsl.args =
+            vec!["-d".into(), "Ubuntu".into(), "--cd".into(), "/home/me/app".into(), "-e".into(), "/bin/bash".into()];
+        let folder_of = |plan: &RestorePlan| match &plan.target {
+            RestoreTarget::Account { resume, folder, .. } => (resume.clone(), folder.clone()),
+            RestoreTarget::Shell { .. } => panic!("expected an account terminal"),
+        };
+        let base = HistoryRecord { launch: Some(wsl.clone()), foreground: Some("agy".into()), ..record() };
+        // 기록의 현재 폴더가 있으면 거기서, 없으면 `--cd` 값에서 연다.
+        let moved = plan_restore(&base);
+        assert_eq!(folder_of(&moved), (Some(Resume::Latest), Some("/work/app/sub".into())));
+        let unmoved = plan_restore(&HistoryRecord { cwd_now: String::new(), ..base.clone() });
+        assert_eq!(folder_of(&unmoved), (Some(Resume::Latest), Some("/home/me/app".into())));
+        // 처음 폴더가 홈(`~`)이면 폴더를 정하지 않는다(홈에서 연다).
+        wsl.args[3] = "~".into();
+        let home = plan_restore(&HistoryRecord { launch: Some(wsl.clone()), cwd_now: String::new(), ..base.clone() });
+        assert_eq!(folder_of(&home), (Some(Resume::Latest), None));
+        // 폴더를 알 길이 없으면 이어 열지 않고 안내만 한다.
+        wsl.args.clear();
+        let unknown = plan_restore(&HistoryRecord { launch: Some(wsl), cwd_now: String::new(), ..base });
+        assert_eq!(folder_of(&unknown), (None, None));
+        assert!(unknown.notice.contains("run `agy --continue`"), "{}", unknown.notice);
+        // Claude 계정의 WSL 복원도 같은 `--cd` 값에서 연다.
+        let mut claude = account_launch("claude");
+        claude.cwd = None;
+        claude.args = vec!["--cd".into(), "/home/me/app".into()];
+        let plan = plan_restore(&HistoryRecord { launch: Some(claude), ..record() });
+        assert_eq!(folder_of(&plan), (None, Some("/home/me/app".into())));
     }
 
     #[test]

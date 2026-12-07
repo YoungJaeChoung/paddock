@@ -398,7 +398,7 @@ pub fn usage_elements(
     mode: BarMode,
     cx: &mut Context<WorkWindow>,
 ) -> Vec<gpui_kit::AnyElement> {
-    let any_enabled = view.usage_items().claude || view.usage_items().codex;
+    let any_enabled = view.usage_items().any_usage();
     if paddock_core::usage_scopes::compact_button_visible(mode, groups, any_enabled) {
         vec![compact_button(cx).into_any_element()]
     } else {

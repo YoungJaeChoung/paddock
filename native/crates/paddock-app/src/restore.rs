@@ -27,7 +27,6 @@ use crate::settings::Settings;
 use crate::state_store;
 use crate::terminal::grid::Grid;
 use crate::terminal::session::{TerminalSession, Want, start_session_with_screen};
-use paddock_core::account_session::Resume;
 
 /// 프롬프트가 뜨기를 확인하는 간격.
 const PROMPT_POLL: Duration = Duration::from_millis(100);
@@ -87,9 +86,12 @@ pub fn want_of(plan: &RestorePlan) -> Want {
             let usable = cwd.clone().filter(|folder| folder_is_usable(folder, shell == "wsl"));
             Want::New { shell: shell.clone(), cwd: usable, wsl_distribution: wsl_distribution.clone() }
         }
-        RestoreTarget::Account { launch, resume_session_id } => {
+        RestoreTarget::Account { launch, resume, folder } => {
             let is_wsl = launch.account.as_ref().is_some_and(|account| account.runtime == Runtime::Wsl);
-            let usable = launch.cwd.clone().filter(|folder| folder_is_usable(folder, is_wsl));
+            // 다시 열 폴더(WSL 계정은 `--cd` 인자에서 꺼낸 값)가 우선이고, 기록된 실행 명세로 열 때는 그 명세의 폴더만 쓴다.
+            let usable =
+                folder.clone().or_else(|| launch.cwd.clone()).filter(|folder| folder_is_usable(folder, is_wsl));
+            let recorded = launch.cwd.clone().filter(|folder| folder_is_usable(folder, is_wsl));
             let current = launch.account.as_ref().map(|opened| {
                 registered_profiles()
                     .into_iter()
@@ -104,12 +106,12 @@ pub fn want_of(plan: &RestorePlan) -> Want {
                     &home,
                     Settings::load().agent_permissions(),
                     cfg!(windows),
-                    resume_session_id.clone().map(Resume::SessionId).as_ref(),
+                    resume.as_ref(),
                 )
                 .ok()
             });
             rebuilt.unwrap_or_else(|| {
-                let launch = Launch { cwd: usable, ..launch.clone() };
+                let launch = Launch { cwd: recorded, ..(**launch).clone() };
                 Want::Launch {
                     shell: fallback_shell(&launch).to_string(),
                     wsl_distribution: None,
@@ -231,6 +233,7 @@ pub fn finish(
 
 #[cfg(test)]
 mod tests {
+    use paddock_core::account_session::Resume;
     use paddock_core::agent_account::AccountProfile;
 
     use super::*;
@@ -281,7 +284,11 @@ mod tests {
         };
         let session = "0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10";
         let plan = |resume: Option<&str>| RestorePlan {
-            target: RestoreTarget::Account { launch: launch.clone(), resume_session_id: resume.map(str::to_string) },
+            target: RestoreTarget::Account {
+                launch: Box::new(launch.clone()),
+                resume: resume.map(|id| Resume::SessionId(id.to_string())),
+                folder: None,
+            },
             command: None,
             notice: String::new(),
         };
@@ -333,7 +340,11 @@ mod tests {
             ..Launch::default()
         };
         let plan = |launch: Launch| RestorePlan {
-            target: RestoreTarget::Account { launch, resume_session_id: Some(session.to_string()) },
+            target: RestoreTarget::Account {
+                launch: Box::new(launch),
+                resume: Some(Resume::SessionId(session.to_string())),
+                folder: None,
+            },
             command: None,
             notice: String::new(),
         };

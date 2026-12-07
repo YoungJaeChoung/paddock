@@ -26,7 +26,7 @@ Changed files are **marked M or U in the file tree and open beside the terminal*
 
 ### 3. See every account's usage
 
-Keep several Claude and Codex accounts, each signed in through its own CLI. **Each account's 5-hour and weekly usage** shows in the status bar once an agent on it has replied, as its CLI reports it.
+Keep several Claude, Codex and Antigravity accounts, each signed in through its own CLI. **Each account's usage** (5-hour and weekly; weekly for Antigravity) shows in the status bar once an agent on it has replied, as its CLI reports it.
 
 ![The status bar shows each Claude and Codex account's 5-hour and weekly usage](docs/accounts-usage.png)
 
@@ -34,7 +34,7 @@ Keep several Claude and Codex accounts, each signed in through its own CLI. **Ea
 
 #### 4-1. Start a new conversation
 
-Pick an account from the account button at the top right and **New conversation…** opens a new tab in the same folder under it. The old tab stays as it is. This works for Claude and Codex accounts.
+Pick an account from the account button at the top right and **New conversation…** opens a new tab in the same folder under it. The old tab stays as it is. This works for Claude, Codex and Antigravity accounts.
 
 ![Top: Claude · Personal is at 91% of its 5-hour usage and New conversation… lists the accounts to open a new terminal with. Bottom: a new Claude · Work tab with a fresh conversation next to the Personal tab](docs/accounts-new.png)
 

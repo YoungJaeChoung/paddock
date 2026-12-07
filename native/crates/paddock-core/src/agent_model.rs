@@ -28,8 +28,21 @@ pub mod program_status {
 }
 
 /// 에이전트로 알아보는 프로그램 이름. 실행 파일 이름이나 스크립트 경로의 한 부분과 맞춘다.
-pub const AGENT_NAMES: [&str; 11] =
-    ["claude", "codex", "gemini", "opencode", "cursor-agent", "aider", "copilot", "amp", "droid", "kimi", "qwen"];
+/// `agy`는 Antigravity CLI의 실행 파일 이름이다.
+pub const AGENT_NAMES: [&str; 12] = [
+    "claude",
+    "codex",
+    "gemini",
+    "agy",
+    "opencode",
+    "cursor-agent",
+    "aider",
+    "copilot",
+    "amp",
+    "droid",
+    "kimi",
+    "qwen",
+];
 
 /// 스크립트를 실행하는 런타임·셸. 이 경우 실제 프로그램 이름은 스크립트 쪽에서 찾는다(`#!/bin/bash` 스크립트는 명령줄이 `/bin/bash 스크립트`다).
 /// 스크립트 없이 셸만 떠 있으면 셸 이름이다.

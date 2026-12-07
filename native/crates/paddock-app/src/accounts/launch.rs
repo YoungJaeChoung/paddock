@@ -157,6 +157,28 @@ mod tests {
     }
 
     #[test]
+    fn test_an_agy_account_gets_its_folder_as_an_argument_and_no_environment_variable() {
+        let home = TempHome::new();
+        let folder = home.dir.path().to_string_lossy().into_owned();
+        let agy = profile(Runtime::Native, "agy");
+        let want = account_want(&agy, Some(&folder), &folder, Permissions::Skip, false, None);
+        let Ok(Want::Launch { launch, .. }) = want else { panic!("{want:?}") };
+        assert!(launch.env.is_empty());
+        assert_eq!(launch.title.as_deref(), Some("Antigravity \u{b7} Main"));
+        let script = launch.args.last().unwrap().replace("'\"'\"'", "'");
+        let expected = native_profile_directory(&agy);
+        assert!(script.contains(&format!("--gemini_dir='{expected}'")), "{script}");
+        assert!(script.contains("'--dangerously-skip-permissions'"), "{script}");
+        assert!(!script.contains("--settings") && !script.contains("--mcp-config"), "{script}");
+        if let Ok(Want::Launch { launch, .. }) =
+            account_want(&profile(Runtime::Wsl, "agy"), Some("/home/me/app"), "~", Permissions::Ask, true, None)
+        {
+            let script = launch.args.last().unwrap().replace("'\"'\"'", "'");
+            assert!(script.contains("--gemini_dir=\"$HOME\"'/.paddock/agent-profiles/"), "{script}");
+        }
+    }
+
+    #[test]
     fn test_a_missing_folder_or_an_account_for_another_environment_is_refused_with_a_sentence() {
         let home = TempHome::new();
         let missing = home.dir.path().join("nope").to_string_lossy().into_owned();

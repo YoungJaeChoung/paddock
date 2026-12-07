@@ -222,6 +222,12 @@ fn add_form(
         }
         fields = fields.child(labelled("Run in", runtimes));
     }
+    // Electron판(v0.2.0 이전)은 claude·codex 외 도구가 계정 목록에 있으면 목록 전체를 읽지 못한다. agy 계정은 그 판에서 열 수 없으므로 안내하지 않는다.
+    let hint = if model.provider == "agy" {
+        "Sign in with agy in the new terminal. Antigravity accounts can't be opened in the Electron Paddock."
+    } else {
+        "Open the account once in the Electron Paddock to link skills and settings. Sign in through the tool's own CLI in the new terminal."
+    };
     let mut actions = div().flex().flex_row().gap(zpx(size::BUTTON_GAP)).child(
         small_button("Add & Open", ButtonKind::Primary).on_mouse_down(
             MouseButton::Left,
@@ -243,12 +249,7 @@ fn add_form(
         .border_color(hsla(palette.border))
         .child(div().text_size(zpx(size::FORM_HEADING_SIZE)).font_weight(FontWeight::SEMIBOLD).child("Add account"))
         .child(fields)
-        .child(
-            div()
-                .text_size(zpx(size::HINT_SIZE))
-                .text_color(hsla(palette.fg_muted))
-                .child("Open the account once in the Electron Paddock to link skills and settings. Sign in through Claude or Codex in the new terminal."),
-        )
+        .child(div().text_size(zpx(size::HINT_SIZE)).text_color(hsla(palette.fg_muted)).child(hint))
         .child(actions)
 }
 

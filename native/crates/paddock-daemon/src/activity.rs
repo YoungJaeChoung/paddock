@@ -44,15 +44,15 @@ pub struct Observed {
     pub cwd: Option<String>,
     /// 앞쪽 프로그램 이름.
     pub program: Option<String>,
-    /// 앞쪽 프로그램이 claude·codex일 때 그 계정 범위.
+    /// 앞쪽 프로그램이 claude·codex·agy일 때 그 계정 범위.
     pub account: Option<Scope>,
-    /// 앞쪽 프로그램이 claude·codex일 때 찾은 대화. 조사가 프로그램을 읽었는데 에이전트가 아니면 None이다.
+    /// 앞쪽 프로그램이 claude·codex·agy일 때 찾은 대화. 조사가 프로그램을 읽었는데 에이전트가 아니면 None이다.
     pub agent: Option<AgentSeen>,
 }
 
 /// 조사 원본(`Reading`)을 상태에 쓰는 값으로 바꾼다.
 ///
-/// 환경으로 계정을 판정하는 것은 앞쪽 프로그램이 claude·codex일 때뿐이다. 환경을 읽지 못했으면(Windows 네이티브) 도구만 가리키는 기본 범위가 되고,
+/// 환경(agy는 명령줄)으로 계정을 판정하는 것은 앞쪽 프로그램이 claude·codex·agy일 때뿐이다. 환경을 읽지 못했으면(Windows 네이티브) 도구만 가리키는 기본 범위가 되고,
 /// 계정 버튼으로 연 터미널(`launch`)이면 앞쪽이 셸일 때도 그 계정이 범위다. 계정 이름은 지금의 계정 목록(`profiles`)을 따른다.
 pub fn observe(
     reading: &Reading,
@@ -78,6 +78,7 @@ pub fn observe(
                 runtime: reading.runtime,
                 wsl_distribution: &reading.distribution,
                 env,
+                argv: &reading.argv,
                 profiles,
                 profile_directory: &profile_directory,
                 default_directories: &[],
@@ -455,6 +456,23 @@ mod tests {
     }
 
     #[test]
+    fn test_an_agy_run_is_an_agent_and_announces_the_finish_once_like_the_other_tools() {
+        let mut tracker = shell_terminal();
+        tracker.note_input(b"agy\r", 1000);
+        tracker.apply_probe(observed("agy"));
+        let waiting = tracker.evaluate(ID, 1100).expect("agent detected");
+        assert_eq!((waiting.is_agent, waiting.activity), (true, Some(ActivityState::Waiting)));
+        // 6초 동안 출력이 이어진 뒤 멎으면 끝남을 한 번 알린다.
+        for now in (1500..=7000).step_by(500) {
+            tracker.note_output(b"thinking...\r", now);
+            tracker.evaluate(ID, now);
+        }
+        let done = tracker.evaluate(ID, 7000 + limit::QUIET_MS).expect("quiet and finished");
+        assert!(done.finished);
+        assert_eq!(tracker.evaluate(ID, 7000 + limit::QUIET_MS + 2000), None, "finish is announced once");
+    }
+
+    #[test]
     fn test_a_blocked_report_from_the_agent_announces_at_once() {
         let mut tracker = shell_terminal();
         tracker.apply_probe(observed("claude"));
@@ -627,6 +645,47 @@ mod tests {
         assert_eq!(account.profile.as_ref().map(|profile| profile.label.as_str()), Some("Work Claude"));
         // 다른 설정 폴더는 미등록 폴더다.
         assert!(account_of(Runtime::Wsl, "/tmp/other", &profile).custom);
+    }
+
+    /// 앞쪽 프로그램이 `agy --gemini_dir=<폴더>`인 조사 결과의 계정 범위. 환경에는 홈만 있다.
+    fn agy_account_of(
+        runtime: Runtime,
+        folder: &str,
+        profile: &AccountProfile,
+    ) -> Scope {
+        let env = AccountEnv { home: Some("/home/me".to_string()), ..AccountEnv::default() };
+        let option = format!("--gemini_dir={folder}");
+        let reading =
+            Reading { runtime, distribution: "Ubuntu".to_string(), ..reading(&["agy", option.as_str()], Some(env)) };
+        observe(&reading, std::slice::from_ref(profile), None).account.expect("a scope")
+    }
+
+    #[test]
+    fn test_observe_attributes_the_account_of_a_wsl_agy_from_its_command_line() {
+        let profile = AccountProfile {
+            provider: "agy".to_string(),
+            label: "Work Agy".to_string(),
+            runtime: Runtime::Wsl,
+            wsl_distribution: Some("Ubuntu".to_string()),
+            ..claude_profile()
+        };
+        let directory = format!("/home/me/.paddock/agent-profiles/{}/agy", profile.id);
+        let account = agy_account_of(Runtime::Wsl, &directory, &profile);
+        assert_eq!(account.profile.as_ref().map(|profile| profile.label.as_str()), Some("Work Agy"));
+        assert!(agy_account_of(Runtime::Wsl, "/tmp/other", &profile).custom);
+        let default = agy_account_of(Runtime::Wsl, "/home/me/.gemini", &profile);
+        assert_eq!((default.provider.as_str(), default.profile.is_none(), default.custom), ("agy", true, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_observe_attributes_the_account_of_a_native_agy_from_its_command_line() {
+        let _home = crate::test_home::TempHome::new();
+        let profile = AccountProfile { provider: "agy".to_string(), label: "Work Agy".to_string(), ..claude_profile() };
+        let directory = paddock_protocol::shared_config::native_profile_directory(&profile);
+        let account = agy_account_of(Runtime::Native, &directory, &profile);
+        assert_eq!(account.profile.as_ref().map(|profile| profile.label.as_str()), Some("Work Agy"));
+        assert!(agy_account_of(Runtime::Native, "/tmp/other", &profile).custom);
     }
 
     #[cfg(unix)]

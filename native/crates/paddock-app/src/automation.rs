@@ -71,7 +71,7 @@
 //! `foldertoggle N`(폴더 행 누름), `repotoggle N`(N번째 저장소 묶음 행 누름), `folderadd N`(폴더 행 ＋), `showmore N`(`Show N more`), `selectgroup N`(묶음 행 누름),
 //! `closegroup N`(묶음 행 ×), `selecttab N`(N번째 탭의 터미널 행 누름), `tabadd`(탭 줄 ＋), `confirm`·`cancel`(묻기 창 버튼), `quitstop`(종료 묻기의 Stop all and quit),
 //! `plusmenu`(탭 ＋: 등록 계정이 있으면 메뉴, 없으면 바로 새 터미널)·`pickermenu`(탭 줄 오른쪽 계정 고르기 메뉴),
-//! `accounts`(Accounts 창 열기)와 그 창 안의 `acct provider claude|codex`·`acct name 글자`·`acct add`·`acct showform`·
+//! `accounts`(Accounts 창 열기)와 그 창 안의 `acct provider claude|codex|agy`·`acct name 글자`·`acct add`·`acct showform`·
 //! `acct rename N 글자`·`acct remove N`·`acct open N`·`acct close`(N은 목록의 N번째 계정),
 //! `splitright`·`splitdown`(칸 나누기 단추), `sidebar`(사이드바 접기 단추), `setsplit PATH SIZE…`(칸 경계를 끌어 비율을 바꾼 결과;
 //! PATH는 분할의 자리를 `0.1`처럼 점으로 이은 자식 번호이고 루트는 `-`),

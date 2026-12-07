@@ -48,6 +48,8 @@ pub enum Row {
     ClaudeUsage,
     /// 상태 줄 `Codex usage` 묶음 켬/끔.
     CodexUsage,
+    /// 상태 줄 `Antigravity usage` 묶음 켬/끔.
+    AgyUsage,
     /// 상태 줄 `Memory` 묶음 켬/끔.
     Memory,
     /// 메모리가 부족할 때 Claude Code 에이전트에게 알리는 훅 켬/끔.
@@ -61,7 +63,7 @@ pub enum Row {
 
 impl Row {
     /// 패널에 보이는 순서. 마지막 줄은 앱을 끝내는 줄이다.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Theme,
         Self::Zoom,
         Self::FontSize,
@@ -76,6 +78,7 @@ impl Row {
         Self::AgentPermissions,
         Self::ClaudeUsage,
         Self::CodexUsage,
+        Self::AgyUsage,
         Self::Memory,
         Self::MemoryNotice,
         Self::MemoryNoticeMinimumMb,
@@ -99,6 +102,7 @@ impl Row {
             Self::AgentPermissions => "Agent permissions",
             Self::ClaudeUsage => "Claude usage",
             Self::CodexUsage => "Codex usage",
+            Self::AgyUsage => "Antigravity usage",
             Self::Memory => "Memory",
             Self::MemoryNotice => "Memory notice",
             Self::MemoryNoticeMinimumMb => "Memory notice limit",
@@ -120,7 +124,7 @@ impl Row {
             Self::OnQuit => "Next time you quit",
             Self::RestoreOnRestart => "Next time Paddock starts",
             Self::AgentPermissions => "New agent terminals",
-            Self::ClaudeUsage | Self::CodexUsage | Self::Memory => "Status bar, right away",
+            Self::ClaudeUsage | Self::CodexUsage | Self::AgyUsage | Self::Memory => "Status bar, right away",
             Self::MemoryNotice => "Claude started after the change",
             Self::MemoryNoticeMinimumMb => "Tells agents below this much free memory",
             Self::WslClaudeLauncher => "Regular WSL terminals, ~/.bashrc line",
@@ -135,6 +139,7 @@ impl Row {
         match self {
             Self::ClaudeUsage => Some(key::STATUS_BAR_CLAUDE),
             Self::CodexUsage => Some(key::STATUS_BAR_CODEX),
+            Self::AgyUsage => Some(key::STATUS_BAR_AGY),
             Self::Memory => Some(key::STATUS_BAR_MEMORY),
             _ => None,
         }
@@ -385,23 +390,26 @@ mod tests {
     }
 
     #[test]
-    fn test_c_d79_the_three_status_bar_rows_sit_before_quit_and_write_the_shared_status_bar_keys() {
+    fn test_c_d79_the_four_status_bar_rows_sit_before_quit_and_write_the_shared_status_bar_keys() {
         let at = |row: Row| Row::ALL.iter().position(|other| *other == row).unwrap();
         assert_eq!(at(Row::CodexUsage), at(Row::ClaudeUsage) + 1);
-        assert_eq!(at(Row::Memory), at(Row::CodexUsage) + 1);
+        assert_eq!(at(Row::AgyUsage), at(Row::CodexUsage) + 1);
+        assert_eq!(at(Row::Memory), at(Row::AgyUsage) + 1);
         assert_eq!(at(Row::MemoryNotice), at(Row::Memory) + 1);
         assert_eq!(at(Row::MemoryNoticeMinimumMb), at(Row::MemoryNotice) + 1);
         assert_eq!(at(Row::WslClaudeLauncher), at(Row::MemoryNoticeMinimumMb) + 1);
         assert_eq!(at(Row::QuitAndStopAll), at(Row::WslClaudeLauncher) + 1);
         assert_eq!(
-            [Row::ClaudeUsage, Row::CodexUsage, Row::Memory].map(|row| (row.label(), row.status_item_key())),
+            [Row::ClaudeUsage, Row::CodexUsage, Row::AgyUsage, Row::Memory]
+                .map(|row| (row.label(), row.status_item_key())),
             [
                 ("Claude usage", Some("paddock.statusBar.claude")),
                 ("Codex usage", Some("paddock.statusBar.codex")),
+                ("Antigravity usage", Some("paddock.statusBar.agy")),
                 ("Memory", Some("paddock.statusBar.memory")),
             ]
         );
-        for row in [Row::ClaudeUsage, Row::CodexUsage, Row::Memory] {
+        for row in [Row::ClaudeUsage, Row::CodexUsage, Row::AgyUsage, Row::Memory] {
             assert_eq!(row.applies_to(), "Status bar, right away");
         }
         assert_eq!(Row::Theme.status_item_key(), None);
@@ -418,7 +426,7 @@ mod tests {
             ("Sidebar indent", "Work and file lists")
         );
         assert_eq!(Row::CopyOnSelection.label(), "Copy on selection");
-        assert_eq!(Row::ALL.len(), 19);
+        assert_eq!(Row::ALL.len(), 20);
     }
 
     #[test]
