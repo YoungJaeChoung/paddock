@@ -1,6 +1,6 @@
 //! Work 목록의 터미널 행: 작업 폴더 안의 터미널 하나, 또는 Unassigned 묶음 하나.
 //!
-//! 묶음 행은 묶음의 시작 터미널 이름을 보이고 묶음에 터미널이 둘 이상이면 `>_ N`을 붙이며, 누르면 묶음에서 마지막으로 쓴
+//! 묶음 행은 묶음의 시작 터미널 이름을 보이고 묶음에 터미널이 둘 이상이면 `›_ N`을 붙이며, 누르면 묶음에서 마지막으로 쓴
 //! 터미널로 돌아가고 ×는 묶음 전체를 닫는다. 폴더 안 터미널 행에는 ×가 없다(탭 줄의 ×나 우클릭 메뉴로 닫는다).
 use gpui_kit::{
     AppContext, ClickEvent, Context, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
@@ -13,7 +13,7 @@ use super::menu_model::{MenuKind, count_label};
 use crate::agent_view::Status;
 use crate::chrome::{agent_status, unseen_dot, zpx};
 use crate::icons::{Icon, icon};
-use crate::look::colors;
+use crate::look::{colors, terminal_family};
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
 
@@ -135,7 +135,14 @@ pub fn terminal_row(
         .text_color(hsla(foreground))
         .text_size(zpx(text::UI))
         .hover(move |style| if selected { style } else { style.bg(hsla(colors().hover_bg)) })
-        .child(icon(Icon::Terminal, folder_row::TERMINAL_ICON_SIZE, foreground))
+        .child(
+            div()
+                .flex_none()
+                .font_family(terminal_family())
+                .text_size(zpx(folder_row::PROMPT_MARK_SIZE))
+                .text_color(hsla(palette.fg_muted))
+                .child(folder_row::PROMPT_MARK),
+        )
         .child(
             div()
                 .flex_1()
@@ -183,10 +190,12 @@ pub fn terminal_row(
                 .items_center()
                 .justify_center()
                 .rounded(zpx(sidebar::ACTION_RADIUS))
-                .text_size(zpx(text::SMALL))
-                .text_color(hsla(palette.fg_muted))
-                .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-                .child("\u{2715}")
+                .group("work-group-close")
+                .hover(|style| style.bg(hsla(colors().hover_bg)))
+                .child(
+                    icon(Icon::Close, sidebar::ACTION_ICON_SIZE, palette.fg_muted)
+                        .group_hover("work-group-close", |style| style.text_color(hsla(colors().fg_strong))),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _event: &MouseDownEvent, window, cx| {

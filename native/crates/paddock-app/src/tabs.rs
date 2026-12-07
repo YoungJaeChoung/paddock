@@ -1,4 +1,6 @@
 //! 본문 위 탭 줄: 사이드바 접기 단추, 선택한 터미널이 속한 묶음(작업 폴더 또는 Unassigned 묶음)의 탭, 파일 탭 열, 칸 나누기 단추 둘.
+//! 단추 그림은 기존 앱과 같은 codicons다(사이드바 접기 layout-sidebar-left(접힘은 -off)·닫기 close·새 터미널 add·넘김 chevron-left/right·
+//! 계정 account+chevron-down·가지 git-branch·칸 나누기 split-horizontal/vertical).
 //!
 //! 칸이 나뉘어 있으면 탭은 그 터미널이 든 칸 바로 위에 놓인다. 왼쪽 가장자리가 같은 칸들이 한 열이고, 열마다 탭 묶음이
 //! 그 열의 가로 구간에 놓이며, 열의 맨 위 칸이 아닌 칸은 자기 위에 탭 줄을 따로 가진다(`pane_tab_row`). 탭이 열의 폭을
@@ -16,11 +18,12 @@ use paddock_core::layout_model::{Layout, Orientation};
 use paddock_core::markdown_view::View;
 use paddock_core::pane_columns::{Column, column_spans, columns_with_file, scroll_step_offset, tab_columns};
 use paddock_core::theme::{
-    account_picker, branch_button, editor, external_editor_button, file_tab, image_view, markdown_view_actions,
-    pdf_view, sidebar_toggle, split_buttons, tab, tab_detached, tab_overflow, text,
+    account_picker, branch_button, external_editor_button, image_view, markdown_view_actions, pdf_view, sidebar_toggle,
+    split_buttons, tab, tab_detached, tab_overflow, text,
 };
 
 use crate::chrome::{unseen_dot, zpx};
+use crate::icons::{Icon, icon};
 use crate::look::{colors, scaled};
 use crate::tab_drag::{DragFileTab, DragTab};
 use crate::terminal::paint::hsla;
@@ -114,27 +117,14 @@ fn tab_item(
     };
     let foreground =
         if look == TabLook::Detached { hsla(foreground).opacity(tab_detached::FG_ALPHA) } else { hsla(foreground) };
-    let close = div()
-        .flex_none()
-        .w(zpx(tab::CLOSE_SIZE))
-        .h(zpx(tab::CLOSE_SIZE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(zpx(tab::CLOSE_RADIUS))
-        .text_size(zpx(tab::CLOSE_GLYPH))
-        .text_color(hsla(palette.fg_muted))
-        .cursor_pointer()
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-        .child("\u{2715}")
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
-                // 탭 선택으로 번지지 않게 한다.
-                cx.stop_propagation();
-                this.request_close(id, window, cx);
-            }),
-        );
+    let close = close_button(palette.fg_muted).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+            // 탭 선택으로 번지지 않게 한다.
+            cx.stop_propagation();
+            this.request_close(id, window, cx);
+        }),
+    );
     let item = div()
         .id(("tab", id))
         .relative()
@@ -190,8 +180,38 @@ fn tab_item(
     }
 }
 
-/// 파일 탭 하나. 파일 그림과 이름이 있고, 누르면 선택하고 ×는 닫는다(저장하지 않은 변경이 있으면 묻고 닫는다). 터미널 탭과 같은 폭·강조를 쓴다.
-/// 저장하지 않은 파일은 × 자리에 점(`●`)을 보이고, 마우스를 올리면 ×가 된다.
+/// 탭 닫기 단추: `tab::CLOSE_SIZE` 상자 안의 close 그림. 누름 처리는 호출자가 붙인다. 위에 올리면 바탕이 생기고 그림이 진해진다.
+pub(crate) fn close_button(color: u32) -> Div {
+    div()
+        .group("tab-close")
+        .flex_none()
+        .w(zpx(tab::CLOSE_SIZE))
+        .h(zpx(tab::CLOSE_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(zpx(tab::CLOSE_RADIUS))
+        .cursor_pointer()
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .child(
+            icon(Icon::Close, tab::ICON_SIZE, color)
+                .group_hover("tab-close", |style| style.text_color(hsla(colors().fg_strong))),
+        )
+}
+
+/// 저장하지 않은 변경이 있는 파일 탭의 표지: 닫기 단추 앞에 늘 보이는 작은 점.
+pub(crate) fn unsaved_dot() -> Div {
+    div()
+        .flex_none()
+        .w(zpx(tab::UNSAVED_DOT_SIZE))
+        .h(zpx(tab::UNSAVED_DOT_SIZE))
+        .mx(zpx(tab::UNSAVED_DOT_MARGIN_X))
+        .rounded(zpx(tab::UNSAVED_DOT_SIZE / 2.0))
+        .bg(hsla(colors().fg_strong))
+}
+
+/// 파일 탭 하나. 이름이 있고(파일 그림은 없다), 누르면 선택하고 ×는 닫는다(저장하지 않은 변경이 있으면 묻고 닫는다). 터미널 탭과 같은 폭·강조를 쓴다.
+/// 저장하지 않은 파일은 이름 뒤 × 앞에 점이 늘 보인다.
 fn file_tab_item(
     index: usize,
     label: String,
@@ -207,49 +227,15 @@ fn file_tab_item(
         TabLook::Current => (palette.tab_active_bg, palette.fg),
         TabLook::Inactive | TabLook::Detached => (palette.tab_inactive_bg, palette.tab_inactive_fg),
     };
-    let group = format!("file-tab-close-{index}");
-    let cross = div().child("\u{2715}");
-    let glyph = if unsaved {
-        // 점이 보이고 ×는 숨어 있다가, 마우스를 올리면 서로 바뀐다.
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().group_hover(group.clone(), |style| style.hidden()).child(editor::UNSAVED_DOT))
-            .child(cross.hidden().group_hover(group.clone(), |style| style.block()))
-    } else {
-        div().child(cross)
-    };
-    let close = div()
-        .group(group)
-        .flex_none()
-        .w(zpx(tab::CLOSE_SIZE))
-        .h(zpx(tab::CLOSE_SIZE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(zpx(tab::CLOSE_RADIUS))
-        .text_size(zpx(tab::CLOSE_GLYPH))
-        .text_color(hsla(if unsaved { palette.fg_strong } else { palette.fg_muted }))
-        .cursor_pointer()
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-        .child(glyph)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
-                // 탭 선택으로 번지지 않게 한다.
-                cx.stop_propagation();
-                this.close_file_tab(index, window, cx);
-            }),
-        );
+    let close = close_button(palette.fg_muted).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+            // 탭 선택으로 번지지 않게 한다.
+            cx.stop_propagation();
+            this.close_file_tab(index, window, cx);
+        }),
+    );
     let drag_label = label.clone();
-    let icon = div()
-        .flex_none()
-        .w(zpx(file_tab::ICON_WIDTH))
-        .h(zpx(file_tab::ICON_HEIGHT))
-        .border_1()
-        .border_color(hsla(palette.fg_muted))
-        .rounded(zpx(file_tab::ICON_RADIUS));
     div()
         .id(("file-tab", index))
         .relative()
@@ -261,23 +247,14 @@ fn file_tab_item(
         .min_w(zpx(tab::MIN_WIDTH))
         .flex_shrink(if shrinks { 1.0 } else { 0.0 })
         .h(zpx(tab::HEIGHT))
-        .pl(zpx(file_tab::PADDING_LEFT))
+        .pl(zpx(tab::TEXT_PADDING_LEFT))
         .pr(zpx(tab::PADDING_RIGHT))
         .rounded_t(zpx(tab::RADIUS_TOP))
         .bg(hsla(background))
         .text_color(hsla(foreground))
         .cursor_pointer()
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(zpx(file_tab::ICON_GAP))
-                .child(icon)
-                .child(div().min_w_0().truncate().child(label)),
-        )
-        .child(close)
+        .child(div().min_w_0().truncate().child(label))
+        .child(div().flex_none().flex().flex_row().items_center().children(unsaved.then(unsaved_dot)).child(close))
         .children(outlined.then(focus_outline))
         .on_mouse_down(
             MouseButton::Left,
@@ -297,16 +274,17 @@ fn file_tab_item(
         .on_drag(DragFileTab { index, label: drag_label }, |dragged, _offset, _window, cx| cx.new(|_| dragged.clone()))
 }
 
-/// 24×22 글자 단추(＋·‹·›). 누름 처리는 호출자가 붙인다.
+/// 24×22 그림 단추(＋·‹·›·↗). 그림은 `tab::ICON_SIZE`다. 누름 처리는 호출자가 붙인다.
 fn glyph_button(
     id: impl Into<gpui_kit::ElementId>,
-    glyph: &'static str,
+    picture: Icon,
     width: f32,
     height: f32,
     radius: f32,
 ) -> gpui_kit::Stateful<Div> {
     div()
         .id(id)
+        .group("tab-glyph-button")
         .flex_none()
         .w(zpx(width))
         .h(zpx(height))
@@ -314,11 +292,12 @@ fn glyph_button(
         .items_center()
         .justify_center()
         .rounded(zpx(radius))
-        .text_size(zpx(text::UI))
-        .text_color(hsla(colors().fg_muted))
         .cursor_pointer()
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-        .child(glyph)
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .child(
+            icon(picture, tab::ICON_SIZE, colors().fg_muted)
+                .group_hover("tab-glyph-button", |style| style.text_color(hsla(colors().fg_strong))),
+        )
 }
 
 /// 새 터미널 ＋ 단추. 누르면 그 칸의 선택 탭을 고른 뒤 같은 자리에 새 터미널을 연다.
@@ -327,7 +306,7 @@ fn add_button(
     pane_current: Option<u32>,
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<Div> {
-    glyph_button(id, "+", tab::ADD_WIDTH, tab::ADD_HEIGHT, tab::ADD_RADIUS)
+    glyph_button(id, Icon::Add, tab::ADD_WIDTH, tab::ADD_HEIGHT, tab::ADD_RADIUS)
         .mb(zpx(tab::ADD_MARGIN_BOTTOM))
         .on_mouse_down(
             MouseButton::Left,
@@ -343,28 +322,15 @@ fn add_button(
         )
 }
 
-/// 사이드바 접기 단추: 사이드바가 왼쪽에 있는 화면 모양 그림.
-fn sidebar_toggle_button(cx: &mut Context<WorkWindow>) -> gpui_kit::Stateful<Div> {
-    let palette = colors();
-    let icon = div()
-        .flex_none()
-        .w(zpx(sidebar_toggle::ICON_WIDTH))
-        .h(zpx(sidebar_toggle::ICON_HEIGHT))
-        .flex()
-        .flex_row()
-        .rounded(zpx(sidebar_toggle::ICON_RADIUS))
-        .border_1()
-        .border_color(hsla(palette.fg_muted))
-        .child(
-            div()
-                .flex_none()
-                .w(zpx(sidebar_toggle::ICON_SIDEBAR_WIDTH))
-                .h_full()
-                .border_r_1()
-                .border_color(hsla(palette.fg_muted)),
-        );
+/// 사이드바 접기 단추: 사이드바가 왼쪽에 있는 화면 모양 그림(layout-sidebar-left). 사이드바를 접은 동안은 사이드바 칸이 빈 그림(-off)이다.
+fn sidebar_toggle_button(
+    collapsed: bool,
+    cx: &mut Context<WorkWindow>,
+) -> gpui_kit::Stateful<Div> {
+    let picture = if collapsed { Icon::LayoutSidebarLeftOff } else { Icon::LayoutSidebarLeft };
     div()
         .id("sidebar-toggle")
+        .group("sidebar-toggle")
         .flex_none()
         .mx(zpx(sidebar_toggle::MARGIN_X))
         .w(zpx(sidebar_toggle::WIDTH))
@@ -376,46 +342,25 @@ fn sidebar_toggle_button(cx: &mut Context<WorkWindow>) -> gpui_kit::Stateful<Div
         .rounded(zpx(sidebar_toggle::RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
-        .child(icon)
+        .child(
+            icon(picture, sidebar_toggle::ICON_SIZE, colors().fg_muted)
+                .group_hover("sidebar-toggle", |style| style.text_color(hsla(colors().fg_strong))),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.toggle_sidebar(window, cx)),
         )
 }
 
-/// 계정 고르기: 계정 그림, 지금 터미널의 `도구 · 계정` 이름(없으면 `Accounts`), 아래 화살표. 누르면 같은 자리에 열 터미널을 고르는 메뉴가 열린다.
+/// 계정 고르기: 계정 그림(account), 지금 터미널의 `도구 · 계정` 이름(없으면 `Accounts`), 아래 화살표(chevron-down). 누르면 같은 자리에 열 터미널을 고르는 메뉴가 열린다.
 fn account_picker_button(
     window_view: &WorkWindow,
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<Div> {
     let palette = colors();
-    let person = div()
-        .flex_none()
-        .w(zpx(account_picker::ICON_SIZE))
-        .h(zpx(account_picker::ICON_SIZE))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(zpx(account_picker::ICON_GAP))
-        .child(
-            div()
-                .w(zpx(account_picker::HEAD_SIZE))
-                .h(zpx(account_picker::HEAD_SIZE))
-                .rounded(zpx(account_picker::HEAD_SIZE / 2.0))
-                .border_1()
-                .border_color(hsla(palette.fg_muted)),
-        )
-        .child(
-            div()
-                .w(zpx(account_picker::BODY_WIDTH))
-                .h(zpx(account_picker::BODY_HEIGHT))
-                .rounded_t(zpx(account_picker::BODY_WIDTH / 2.0))
-                .border_1()
-                .border_color(hsla(palette.fg_muted)),
-        );
     div()
         .id("account-picker")
+        .group("account-picker")
         .flex_none()
         .max_w(zpx(account_picker::MAX_WIDTH))
         .h(zpx(account_picker::HEIGHT))
@@ -430,9 +375,15 @@ fn account_picker_button(
         .text_color(hsla(palette.fg_muted))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
-        .child(person)
+        .child(
+            icon(Icon::Account, account_picker::ICON_SIZE, palette.fg_muted)
+                .group_hover("account-picker", |style| style.text_color(hsla(colors().fg))),
+        )
         .child(div().min_w_0().truncate().child(window_view.picker_label()))
-        .child(div().flex_none().child("\u{25be}"))
+        .child(
+            icon(Icon::ChevronDown, account_picker::ICON_SIZE, palette.fg_muted)
+                .group_hover("account-picker", |style| style.text_color(hsla(colors().fg))),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -441,11 +392,11 @@ fn account_picker_button(
         )
 }
 
-/// 파일 탭이 활성일 때만 보이는 `Open in external editor` 단추(↗). 누르면 그 파일을 바깥 편집기로 연다.
+/// 파일 탭이 활성일 때만 보이는 `Open in external editor` 단추(link-external). 누르면 그 파일을 바깥 편집기로 연다.
 fn external_editor_action(cx: &mut Context<WorkWindow>) -> gpui_kit::Stateful<Div> {
     glyph_button(
         "external-editor",
-        "\u{2197}",
+        Icon::LinkExternal,
         external_editor_button::WIDTH,
         external_editor_button::HEIGHT,
         external_editor_button::RADIUS,
@@ -543,13 +494,19 @@ fn image_zoom_actions_row(
     row
 }
 
-/// PDF 탭이 활성일 때 보이는 `−`·`+` 배율 단추와 `Open with default app`.
+/// PDF 탭이 활성일 때 보이는 zoom-out·zoom-in 배율 단추와 `Open with default app`.
 fn pdf_actions_row(
     is_fit: bool,
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<Div> {
-    let zoom_button = |id: &'static str, glyph: &'static str| {
-        glyph_button(id, glyph, pdf_view::ZOOM_BUTTON_WIDTH, pdf_view::ZOOM_BUTTON_HEIGHT, pdf_view::ZOOM_BUTTON_RADIUS)
+    let zoom_button = |id: &'static str, picture: Icon| {
+        glyph_button(
+            id,
+            picture,
+            pdf_view::ZOOM_BUTTON_WIDTH,
+            pdf_view::ZOOM_BUTTON_HEIGHT,
+            pdf_view::ZOOM_BUTTON_RADIUS,
+        )
     };
     div()
         .id("pdf-actions")
@@ -559,11 +516,11 @@ fn pdf_actions_row(
         .items_end()
         .gap(zpx(split_buttons::GAP))
         .mb(zpx(tab::ADD_MARGIN_BOTTOM))
-        .child(zoom_button("pdf-zoom-out", "\u{2212}").on_mouse_down(
+        .child(zoom_button("pdf-zoom-out", Icon::ZoomOut).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.zoom_pdf(Some(false), window, cx)),
         ))
-        .child(zoom_button("pdf-zoom-in", "+").on_mouse_down(
+        .child(zoom_button("pdf-zoom-in", Icon::ZoomIn).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.zoom_pdf(Some(true), window, cx)),
         ))
@@ -619,10 +576,14 @@ fn branch_label_button(
     let palette = colors();
     div()
         .id("branch-button")
+        .group("branch-button")
         .flex_none()
         .max_w(zpx(branch_button::MAX_WIDTH))
         .h(zpx(branch_button::HEIGHT))
         .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+        // 계정 고르기와 붙어 놓이도록 가운데 줄 간격(`split_buttons::GAP`)만큼 왼쪽으로 당긴다.
+        .ml(zpx(-split_buttons::GAP))
+        .mr(zpx(branch_button::MARGIN_RIGHT))
         .px(zpx(branch_button::PADDING_X))
         .flex()
         .flex_row()
@@ -632,8 +593,11 @@ fn branch_label_button(
         .text_size(zpx(branch_button::TEXT_SIZE))
         .text_color(hsla(palette.fg_muted))
         .cursor_pointer()
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
-        .child(crate::view_bar::branch_icon(palette.fg_muted, branch_button::ICON_SIZE))
+        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
+        .child(
+            icon(Icon::GitBranch, branch_button::ICON_SIZE, palette.fg_muted)
+                .group_hover("branch-button", |style| style.text_color(hsla(colors().fg_strong))),
+        )
         .child(div().min_w_0().truncate().child(label))
         .on_mouse_down(
             MouseButton::Left,
@@ -641,36 +605,19 @@ fn branch_label_button(
         )
 }
 
-/// 칸 나누기 단추: 한 칸을 나눈 모양 그림. 가로면 옆 칸, 세로면 아래 칸을 연다.
+/// 칸 나누기 단추: 가로면 옆 칸(split-horizontal), 세로면 아래 칸(split-vertical)을 연다.
 fn split_button(
     id: &'static str,
     orientation: Orientation,
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<Div> {
-    let palette = colors();
-    let divider = div().flex_none().bg(hsla(palette.fg_muted));
-    let icon = div()
-        .flex_none()
-        .w(zpx(split_buttons::ICON_SIZE))
-        .h(zpx(split_buttons::ICON_SIZE))
-        .flex()
-        .rounded(zpx(split_buttons::ICON_RADIUS))
-        .border_1()
-        .border_color(hsla(palette.fg_muted));
-    let icon = match orientation {
-        Orientation::Horizontal => icon
-            .flex_row()
-            .child(div().flex_1().h_full())
-            .child(divider.w(px(split_buttons::DIVIDER_WIDTH)).h_full())
-            .child(div().flex_1().h_full()),
-        Orientation::Vertical => icon
-            .flex_col()
-            .child(div().flex_1().w_full())
-            .child(divider.h(px(split_buttons::DIVIDER_WIDTH)).w_full())
-            .child(div().flex_1().w_full()),
+    let picture = match orientation {
+        Orientation::Horizontal => Icon::SplitHorizontal,
+        Orientation::Vertical => Icon::SplitVertical,
     };
     div()
         .id(id)
+        .group(id)
         .flex_none()
         .w(zpx(split_buttons::WIDTH))
         .h(zpx(split_buttons::HEIGHT))
@@ -681,7 +628,10 @@ fn split_button(
         .rounded(zpx(split_buttons::RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
-        .child(icon)
+        .child(
+            icon(picture, split_buttons::ICON_SIZE, colors().fg_muted)
+                .group_hover(id, |style| style.text_color(hsla(colors().fg_strong))),
+        )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event: &MouseDownEvent, window, cx| this.split_selected(orientation, window, cx)),
@@ -777,12 +727,12 @@ fn scrolling_tabs(
         ));
         if at_right { edge.right_0() } else { edge.left_0() }
     };
-    let scroller = |at_right: bool, id: &'static str, glyph: &'static str| {
+    let scroller = |at_right: bool, id: &'static str, picture: Icon| {
         let handle = handle.clone();
         let marked = hidden_has_unseen(window_view, &handle, &ids, at_right);
         let button = glyph_button(
             (id, key),
-            glyph,
+            picture,
             tab_overflow::BUTTON_SIZE,
             tab_overflow::BUTTON_SIZE,
             tab_overflow::BUTTON_RADIUS,
@@ -813,7 +763,7 @@ fn scrolling_tabs(
         .flex_row()
         .items_end()
         .min_w_0()
-        .children(look.hidden_left.then(|| scroller(false, "tab-scroll-left", "\u{2039}")))
+        .children(look.hidden_left.then(|| scroller(false, "tab-scroll-left", Icon::ChevronLeft)))
         .child(
             div()
                 .relative()
@@ -824,7 +774,7 @@ fn scrolling_tabs(
                 .children(look.hidden_left.then(|| fade(false)))
                 .children(look.hidden_right.then(|| fade(true))),
         )
-        .children(look.hidden_right.then(|| scroller(true, "tab-scroll-right", "\u{203a}")))
+        .children(look.hidden_right.then(|| scroller(true, "tab-scroll-right", Icon::ChevronRight)))
 }
 
 /// 칸에서 선택된 터미널이 `focused`인지에 따라 칸의 탭들의 강조를 정한다.
@@ -926,7 +876,7 @@ pub fn tab_bar(
         _ => 0.0,
     };
     let branch = window_view.git.branch_label();
-    let branch_width = if branch.is_some() { branch_button::MAX_WIDTH + split_buttons::GAP } else { 0.0 };
+    let branch_width = if branch.is_some() { branch_button::MAX_WIDTH + branch_button::MARGIN_RIGHT } else { 0.0 };
     let right_width = scaled(
         account_picker::MAX_WIDTH
             + split_buttons::GAP
@@ -1051,7 +1001,7 @@ pub fn tab_bar(
         .border_color(hsla(palette.border))
         .bg(hsla(window_view.tab_bar_background()))
         .text_size(zpx(text::SMALL))
-        .child(sidebar_toggle_button(cx))
+        .child(sidebar_toggle_button(window_view.workspace.sidebar_collapsed(), cx))
         .child(strip)
         .child(
             div()
@@ -1061,12 +1011,6 @@ pub fn tab_bar(
                 .items_end()
                 .gap(zpx(split_buttons::GAP))
                 .pr(zpx(split_buttons::PADDING_RIGHT))
-                .children(
-                    window_view
-                        .selected_markdown_view()
-                        .filter(|_| file_active)
-                        .map(|view| markdown_view_actions_row(view, cx)),
-                )
                 .children(
                     window_view
                         .selected_pdf_is_fit(cx)
@@ -1080,10 +1024,17 @@ pub fn tab_bar(
                         .map(|zoom| image_zoom_actions_row(zoom, cx)),
                 )
                 .children(editor_active.then(|| external_editor_action(cx)))
-                .children(branch.map(|label| branch_label_button(label, cx)))
                 .child(account_picker_button(window_view, cx))
-                .child(split_button("split-right", Orientation::Horizontal, cx))
-                .child(split_button("split-down", Orientation::Vertical, cx)),
+                // 계정 → Markdown 보기 → 가지 → 아래 → 옆 순서(Electron과 같다).
+                .children(
+                    window_view
+                        .selected_markdown_view()
+                        .filter(|_| file_active)
+                        .map(|view| markdown_view_actions_row(view, cx)),
+                )
+                .children(branch.map(|label| branch_label_button(label, cx)))
+                .child(split_button("split-down", Orientation::Vertical, cx))
+                .child(split_button("split-right", Orientation::Horizontal, cx)),
         )
 }
 

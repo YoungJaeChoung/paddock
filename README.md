@@ -72,3 +72,5 @@ The installers aren't code-signed yet, so your system warns on first run:
 - **Windows:** in SmartScreen, choose **More info → Run anyway**.
 
 [Settings and details](docs/settings.md) · [Build from source](docs/building.md) · [MIT License](LICENSE)
+
+Icons are [VS Code codicons](https://github.com/microsoft/vscode-codicons) (© Microsoft Corporation, CC-BY-4.0); see [the notice](native/crates/paddock-app/assets/icons/CODICONS-LICENSE).

@@ -145,6 +145,11 @@ fn group_element(
                 .h(zpx(usage_group::DIVIDER_HEIGHT))
                 .bg(hsla(palette.border)),
         )
+        .children(usage_group::source_mark(&group.provider).map(|mark| {
+            let glyph =
+                div().flex_none().text_size(zpx(mark.size)).text_color(hsla(palette.fg_muted)).child(mark.glyph);
+            if mark.bold { glyph.font_weight(FontWeight::BOLD) } else { glyph }
+        }))
         .child(
             div()
                 .flex_none()
@@ -356,16 +361,17 @@ pub fn other_right_width(
     use paddock_core::theme::editor;
     use paddock_core::unsaved::{STATUS_SAVED, STATUS_UNSAVED, SaveStatus};
     let chars = |text: &str| text.chars().count() as f32 * usage_compact::CHAR_WIDTH;
-    let notes = review_notes.map_or(0.0, |text| chars(text) + editor::STATUS_GAP);
+    // 오른쪽 묶음의 항목 사이는 `GROUP_GAP`이고, 저장 표시 안(글자·`Save` 단추 사이)은 `editor::STATUS_GAP`이다.
+    let notes = review_notes.map_or(0.0, |text| chars(text) + usage_group::GROUP_GAP);
     let saved = match save {
         Some(SaveStatus::Unsaved) => {
             chars(STATUS_UNSAVED)
                 + editor::STATUS_GAP
                 + 2.0 * editor::BUTTON_PADDING_X
                 + chars("Save")
-                + editor::STATUS_GAP
+                + usage_group::GROUP_GAP
         }
-        Some(SaveStatus::Saved) => chars(STATUS_SAVED) + editor::STATUS_GAP,
+        Some(SaveStatus::Saved) => chars(STATUS_SAVED) + usage_group::GROUP_GAP,
         None => 0.0,
     };
     notes + saved

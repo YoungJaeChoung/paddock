@@ -4,16 +4,17 @@
 use gpui_kit::{
     Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, Window, WindowControlArea, div,
 };
-use paddock_core::theme::{font, text, titlebar};
+use paddock_core::theme::{text, titlebar};
 
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 
-/// 창 버튼 하나(글리프 한 글자).
+/// 창 버튼 하나(12×12 선 그림 하나). 마우스를 올리면 바탕과 그림 색이 함께 바뀐다.
 fn control(
     id: &'static str,
-    glyph: &'static str,
+    picture: Icon,
     area: WindowControlArea,
 ) -> impl IntoElement {
     let palette = colors();
@@ -24,18 +25,19 @@ fn control(
     };
     div()
         .id(id)
+        .group(id)
         .w(zpx(titlebar::CONTROL_WIDTH))
         .h_full()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .text_color(hsla(palette.titlebar_fg))
-        .font_family(font::CONTROL_ICON_FAMILY)
-        .text_size(zpx(text::CONTROL_ICON))
         .window_control_area(area)
-        .hover(move |style| style.bg(hsla(hover_bg)).text_color(hsla(hover_fg)))
-        .child(glyph)
+        .hover(move |style| style.bg(hsla(hover_bg)))
+        .child(
+            icon(picture, titlebar::CONTROL_ICON_SIZE, palette.titlebar_fg)
+                .group_hover(id, move |style| style.text_color(hsla(hover_fg))),
+        )
 }
 
 /// 제목줄. `title`은 왼쪽에 보이는 이름이다(본 창은 앱 이름, 분리 창은 탭 이름). 시스템 제목줄을 쓰는 OS에서는 None이다.
@@ -46,9 +48,9 @@ pub fn titlebar_view(
     let palette = colors();
     cfg!(windows).then(|| {
         let maximize = if window.is_maximized() {
-            control("window-restore", font::CONTROL_RESTORE, WindowControlArea::Max)
+            control("window-restore", Icon::WindowRestore, WindowControlArea::Max)
         } else {
-            control("window-maximize", font::CONTROL_MAXIMIZE, WindowControlArea::Max)
+            control("window-maximize", Icon::WindowMaximize, WindowControlArea::Max)
         };
         div()
             .flex_none()
@@ -72,8 +74,8 @@ pub fn titlebar_view(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_string()),
             )
-            .child(control("window-minimize", font::CONTROL_MINIMIZE, WindowControlArea::Min))
+            .child(control("window-minimize", Icon::WindowMinimize, WindowControlArea::Min))
             .child(maximize)
-            .child(control("window-close", font::CONTROL_CLOSE, WindowControlArea::Close))
+            .child(control("window-close", Icon::WindowClose, WindowControlArea::Close))
     })
 }

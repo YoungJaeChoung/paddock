@@ -12,6 +12,7 @@ use super::model::{
     outdated_daemon_hint, panel_rect,
 };
 use crate::chrome::{checkbox, zpx};
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::settings::Settings;
 use crate::shell_choice::{
@@ -102,10 +103,10 @@ fn row_box() -> Div {
         .py(zpx(size::ROW_PADDING_Y))
 }
 
-/// 28x28 ± 단추. 끝에 닿아 더 못 바꾸면 `disabled`로 흐리게 하고 눌러도 아무 일도 없다.
+/// 28x28 remove(−)·add(＋) 단추. 끝에 닿아 더 못 바꾸면 `disabled`로 흐리게 하고 눌러도 아무 일도 없다.
 fn step_button(
     id: &'static str,
-    glyph: &'static str,
+    picture: Icon,
     disabled: bool,
 ) -> gpui_kit::Stateful<Div> {
     let palette = colors();
@@ -121,8 +122,7 @@ fn step_button(
         .border_1()
         .border_color(hsla(palette.control_border))
         .bg(hsla(palette.control_bg))
-        .text_color(hsla(palette.fg))
-        .child(glyph);
+        .child(icon(picture, size::ICON_SIZE, palette.fg));
     if disabled {
         button.opacity(0.4)
     } else {
@@ -163,7 +163,7 @@ fn stepper_row(
     row_box()
         .child(label_cell(row))
         .child(
-            step_button(less_id, "\u{2212}", !can_decrease)
+            step_button(less_id, Icon::Remove, !can_decrease)
                 .on_mouse_down(MouseButton::Left, step_listener(row, -1, can_decrease, cx)),
         )
         .child(
@@ -177,7 +177,7 @@ fn stepper_row(
                 .child(value),
         )
         .child(
-            step_button(more_id, "+", !can_increase)
+            step_button(more_id, Icon::Add, !can_increase)
                 .on_mouse_down(MouseButton::Left, step_listener(row, 1, can_increase, cx)),
         )
 }
@@ -208,7 +208,7 @@ fn select_row(
         .text_color(hsla(palette.fg_strong))
         .cursor_pointer()
         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(shown)))
-        .child(div().flex_none().text_color(hsla(palette.fg_muted)).child("\u{25be}"))
+        .child(icon(Icon::ChevronDown, size::ICON_SIZE, palette.fg_muted))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
@@ -251,7 +251,12 @@ fn options_list(
                 .text_color(hsla(if chosen { palette.accent } else { palette.fg_strong }))
                 .cursor_pointer()
                 .hover(|style| style.bg(hsla(colors().selected_bg)))
-                .child(div().flex_none().w(zpx(size::OPTION_CHECK_WIDTH)).child(if chosen { "\u{2713}" } else { "" }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(zpx(size::OPTION_CHECK_WIDTH))
+                        .children(chosen.then(|| icon(Icon::Check, size::ICON_SIZE, palette.accent))),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(option.label)))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -348,7 +353,7 @@ pub fn quick_panel(
     let values = settings.values();
     let appearance = values.appearance();
     let zoom_level = appearance.zoom_level;
-    let rect = panel_rect(viewport, crate::look::zoom());
+    let rect = panel_rect(viewport, crate::look::zoom(), window_view.sidebar_width);
     let expanded = window_view.quick.expanded;
     let installed = window_view.installed_fonts();
 

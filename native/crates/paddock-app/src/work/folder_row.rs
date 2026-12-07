@@ -1,4 +1,4 @@
-//! Work 목록의 작업 폴더 행: 펼침 표지·폴더 그림·이름·`>_ N`과, 마우스를 올렸을 때 나오는 ＋·⋯ 단추.
+//! Work 목록의 작업 폴더 행: 펼침 표지·폴더 그림·이름·`›_ N`과, 마우스를 올렸을 때 나오는 add(＋)·ellipsis(⋯) 단추.
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     StatefulInteractiveElement, Styled, div,
@@ -30,17 +30,24 @@ pub struct FolderRowSpec {
     pub nested: bool,
 }
 
-/// 닫힌(또는 열린) 폴더 선 그림을 `ICON_BOX` 상자 가운데에 놓는다. 색은 `color`다.
+/// 행 앞에 놓는 그림(폴더·파일·저장소)을 `ICON_BOX` 상자 가운데에 놓는다. 색은 `color`다.
+pub(crate) fn icon_glyph(
+    picture: Icon,
+    color: u32,
+) -> impl IntoElement {
+    div().flex_none().w(zpx(size::ICON_BOX)).h(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(icon(
+        picture,
+        size::ICON_SIZE,
+        color,
+    ))
+}
+
+/// 닫힌(또는 열린) 폴더 그림을 `ICON_BOX` 상자 가운데에 놓는다. 색은 `color`다.
 pub(crate) fn folder_glyph(
     color: u32,
     open: bool,
 ) -> impl IntoElement {
-    let kind = if open { Icon::FolderOpen } else { Icon::Folder };
-    div().flex_none().w(zpx(size::ICON_BOX)).h(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(icon(
-        kind,
-        size::ICON_SIZE,
-        color,
-    ))
+    icon_glyph(if open { Icon::FolderOpened } else { Icon::Folder }, color)
 }
 
 /// 접힘이면 오른쪽, 펼침이면 아래를 가리키는 셰브론을 `ICON_BOX` 폭 상자 가운데에 놓는다. 색은 `color`다.
@@ -58,9 +65,13 @@ pub(crate) fn chevron_glyph(
     div().flex_none().w(zpx(size::ICON_BOX)).flex().items_center().justify_center().child(chevron)
 }
 
-/// 호버 때 보이는 20×20 단추.
-fn action_button(label: &'static str) -> gpui_kit::Div {
+/// 호버 때 보이는 20×20 단추. `group`은 이 단추를 올렸을 때 그림 색을 바꾸는 데 쓰는 이름이다.
+fn action_button(
+    picture: Icon,
+    group: &'static str,
+) -> gpui_kit::Div {
     div()
+        .group(group)
         .flex_none()
         .w(zpx(size::ACTION_SIZE))
         .h(zpx(size::ACTION_SIZE))
@@ -69,10 +80,11 @@ fn action_button(label: &'static str) -> gpui_kit::Div {
         .items_center()
         .justify_center()
         .rounded(zpx(sidebar::ACTION_RADIUS))
-        .text_size(zpx(text::SMALL))
-        .text_color(hsla(colors().fg_muted))
-        .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
-        .child(label)
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .child(
+            icon(picture, size::ICON_SIZE, colors().fg_muted)
+                .group_hover(group, |style| style.text_color(hsla(colors().fg_strong))),
+        )
 }
 
 /// 작업 폴더 행을 만든다. 행을 누르면 접고 펼치며, 오른쪽 누름과 ⋯는 폴더 메뉴, ＋는 그 폴더에 새 터미널을 연다.
@@ -127,12 +139,14 @@ pub fn folder_row(
         )
         .child(
             div()
+                // id가 없는 요소는 호버 때 표시 방식이 바뀌면 gpui가 그리기 준비 없이 그리려다 패닉하므로 행마다 겹치지 않는 id를 둔다.
+                .id(("work-folder-actions", spec.index))
                 .flex_none()
-                .flex()
                 .flex_row()
-                .opacity(0.0)
-                .group_hover("work-folder-row", |style| style.opacity(1.0))
-                .child(action_button("+").on_mouse_down(
+                // 평소에는 자리를 차지하지 않아(숨김) 개수 글자가 오른쪽 끝에 붙고, 행에 마우스를 올리면 나타나며 개수 글자를 왼쪽으로 민다.
+                .hidden()
+                .group_hover("work-folder-row", |style| style.flex())
+                .child(action_button(Icon::Add, "work-folder-add").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
@@ -145,7 +159,7 @@ pub fn folder_row(
                         );
                     }),
                 ))
-                .child(action_button("\u{22ef}").on_mouse_down(
+                .child(action_button(Icon::Ellipsis, "work-folder-more").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();

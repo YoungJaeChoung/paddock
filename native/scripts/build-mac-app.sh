@@ -4,6 +4,7 @@
 #
 #   cargo build --release → Contents/MacOS/에 세 실행 파일
 #   Windows 아이콘(.ico) → sips로 PNG → iconutil로 Contents/Resources/paddock-native.icns
+#   codicons 고지(CODICONS-LICENSE) → Contents/Resources/
 #   Info.plist 작성 → codesign --force --deep -s - → 서명 검사
 #
 # 세 실행 파일은 Windows 설치 폴더와 같이 한 폴더(Contents/MacOS)에 나란히 둔다. 앱은 자기 실행 파일 옆에서
@@ -92,6 +93,8 @@ for exe in paddock-app paddock-daemon paddock-pen-mcp; do
     cp "$release_dir/$exe" "$bundle/Contents/MacOS/$exe"
 done
 make_icns "$bundle/Contents/Resources/paddock-native.icns"
+# 아이콘(codicons, CC-BY-4.0)의 저작자 표시 의무를 지키는 고지 파일. 서명 전에 넣어 봉인에 포함시킨다.
+cp "$native_dir/crates/paddock-app/assets/icons/CODICONS-LICENSE" "$bundle/Contents/Resources/CODICONS-LICENSE"
 write_info_plist
 
 codesign --force --deep -s - "$bundle"

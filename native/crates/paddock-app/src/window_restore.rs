@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui_kit::{Context, Window, WindowBounds};
-use paddock_core::theme::window_restore as limit;
+use paddock_core::theme::{sidebar, window_restore as limit};
 use paddock_core::window_placement::{Rect, WindowPlacement};
 
 use crate::window_view::WorkWindow;
@@ -54,6 +54,8 @@ impl WorkWindow {
                     height: f32::from(bounds.size.height),
                 },
                 maximized,
+                // 기본 폭이면 저장하지 않는다(파일에 없으면 기본 폭이다).
+                sidebar_width: (self.sidebar_width != sidebar::DEFAULT_WIDTH).then_some(self.sidebar_width),
             };
             if let Err(error) = state_store::save_window(&placement) {
                 app_log::event(&format!("could not save window.json: {error}"));

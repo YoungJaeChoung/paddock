@@ -44,6 +44,8 @@ pub mod scm;
 pub mod search;
 pub mod settings;
 pub mod shell_choice;
+#[cfg(feature = "gui")]
+pub mod sidebar_resize;
 pub mod startup;
 pub mod state_store;
 #[cfg(feature = "gui")]

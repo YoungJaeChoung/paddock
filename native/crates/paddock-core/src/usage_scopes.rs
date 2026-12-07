@@ -956,8 +956,10 @@ pub enum BarMode {
 pub fn group_width(group: &GroupView) -> f32 {
     let name_width =
         (group.name.chars().count() as f32 * usage_compact::CHAR_WIDTH).min(usage_group::ACCOUNT_NAME_MAX_WIDTH);
+    let mark_width = usage_group::source_mark(&group.provider).map_or(0.0, |mark| mark.size + usage_group::GAP);
     let head = usage_group::PADDING_LEFT
         + usage_group::PADDING_RIGHT
+        + mark_width
         + group.title.chars().count() as f32 * usage_compact::CHAR_WIDTH
         + usage_group::GAP
         + name_width;

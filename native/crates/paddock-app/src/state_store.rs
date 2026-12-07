@@ -88,6 +88,7 @@ mod tests {
             layouts: vec![Layout::pane(vec![5, 2], 1)],
             sidebar_collapsed: true,
             files,
+            work_collapsed: true,
             files_collapsed: true,
             ..SessionState::default()
         };
@@ -116,8 +117,11 @@ mod tests {
         use paddock_core::window_placement::Rect;
         let _home = TempHome::new();
         assert_eq!(load_window(), None);
-        let placement =
-            WindowPlacement { bounds: Rect { left: -20.0, top: 30.0, width: 900.0, height: 600.0 }, maximized: true };
+        let placement = WindowPlacement {
+            bounds: Rect { left: -20.0, top: 30.0, width: 900.0, height: 600.0 },
+            maximized: true,
+            sidebar_width: Some(300.0),
+        };
         save_window(&placement).unwrap();
         assert_eq!(load_window(), Some(placement));
         // 터미널 상태를 저장해도 창 상태는 그대로다.

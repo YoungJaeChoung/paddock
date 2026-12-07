@@ -1,4 +1,4 @@
-//! Work 목록의 저장소 묶음 행: 같은 git 저장소의 작업 폴더 둘 이상을 한 줄로 묶는다. 펼침 표지·저장소 이름·폴더 수만 있다.
+//! Work 목록의 저장소 묶음 행: 같은 git 저장소의 작업 폴더 둘 이상을 한 줄로 묶는다. 펼침 표지·저장소 그림(repo)·저장소 이름·폴더 수만 있다.
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     StatefulInteractiveElement, Styled, div,
@@ -6,6 +6,7 @@ use gpui_kit::{
 use paddock_core::theme::{folder_row as size, sidebar, text};
 
 use crate::chrome::{unseen_dot, zpx};
+use crate::icons::Icon;
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -61,6 +62,7 @@ pub fn repo_row(
         .hover(move |style| if spec.current { style } else { style.bg(hsla(colors().hover_bg)) })
         .tooltip(crate::usage::bar::tooltip(spec.tip))
         .child(super::folder_row::chevron_glyph(spec.expanded, palette.fg, None))
+        .child(super::folder_row::icon_glyph(Icon::Repo, foreground))
         .child(
             div()
                 .flex_1()

@@ -20,6 +20,7 @@ use super::repo_row::{RepoRowSpec, repo_row};
 use super::terminal_row::{RowTarget, TerminalRowSpec, terminal_row};
 use crate::agent_view::{self, meta_text, status_of};
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::scm::SidebarView;
 use crate::terminal::paint::hsla;
@@ -33,21 +34,23 @@ fn home_dir() -> Option<String> {
 /// 머리줄의 24×24 단추. 누름 처리는 호출자가 붙인다.
 fn header_button(
     id: &'static str,
-    glyph: &'static str,
+    picture: Icon,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
+        .group(id)
         .w(zpx(sidebar::ACTION_SIZE))
         .h(zpx(sidebar::ACTION_SIZE))
         .flex()
         .items_center()
         .justify_center()
         .rounded(zpx(sidebar::ACTION_RADIUS))
-        .text_size(zpx(text::UI))
-        .text_color(hsla(colors().fg_strong))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
-        .child(glyph)
+        .child(
+            icon(picture, sidebar::ACTION_ICON_SIZE, colors().fg_muted)
+                .group_hover(id, |style| style.text_color(hsla(colors().fg_strong))),
+        )
 }
 
 /// 터미널 번호의 지금 상태(데몬이 알린 값). 이 창에 그 터미널의 탭이 없으면 None이다.
@@ -134,14 +137,14 @@ fn row_look(
     }
 }
 
-/// 사이드바의 바깥 틀: 폭·바탕·오른쪽 선·글자색. 안은 호출자가 채운다.
-fn sidebar_frame() -> gpui_kit::Div {
+/// 사이드바의 바깥 틀: 폭(`width`, 논리 px)·바탕·오른쪽 선·글자색. 안은 호출자가 채운다.
+fn sidebar_frame(width: f32) -> gpui_kit::Div {
     let palette = colors();
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .w(zpx(sidebar::WIDTH))
+        .w(zpx(width))
         .h_full()
         .bg(hsla(palette.sidebar_bg))
         .border_r_1()
@@ -155,7 +158,7 @@ pub fn work_list(
     cx: &mut Context<WorkWindow>,
 ) -> impl IntoElement {
     match window_view.scm.view {
-        SidebarView::SourceControl => sidebar_frame()
+        SidebarView::SourceControl => sidebar_frame(window_view.sidebar_width)
             .child(crate::view_bar::view_bar(window_view, cx))
             .child(crate::scm::view::scm_content(window_view, cx)),
         SidebarView::Work => work_sidebar(window_view, cx),
@@ -178,16 +181,35 @@ fn work_sidebar(
         .justify_between()
         .h(zpx(sidebar::HEADER_HEIGHT))
         .pl(zpx(sidebar::HEADER_PADDING_LEFT))
-        .pr(zpx(sidebar::HEADER_PADDING_RIGHT))
+        .pr(zpx(sidebar::ACTIONS_PADDING_RIGHT))
         .gap(zpx(sidebar::HEADER_GAP))
         .border_b_1()
         .border_color(hsla(palette.border_subtle))
+        // 접기 표지와 제목이 남는 폭을 모두 차지하는 한 덩어리다. 어디를 눌러도 Work 목록을 접고 편다.
         .child(
             div()
+                .id("work-toggle")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(zpx(sidebar::HEADER_GAP))
+                .cursor_pointer()
                 .text_size(zpx(text::SMALL))
                 .font_weight(FontWeight::BOLD)
                 .text_color(hsla(palette.fg_muted))
-                .child("WORK"),
+                .child(icon(
+                    if window_view.work_expanded { Icon::ChevronDown } else { Icon::ChevronRight },
+                    folder_row::CHEVRON_SIZE,
+                    palette.fg_muted,
+                ))
+                .child("WORK")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.toggle_work_section(window, cx)),
+                ),
         )
         .child(
             div()
@@ -195,13 +217,15 @@ fn work_sidebar(
                 .flex()
                 .flex_row()
                 .gap(zpx(sidebar::ACTIONS_GAP))
-                .child(header_button("work-add", "+").on_mouse_down(
+                .child(header_button("work-add", Icon::Add).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                        // 접힌 목록에는 새 터미널이 보이지 않으므로 펼친다.
+                        this.work_expanded = true;
                         this.new_terminal_in_new_group(None, window, cx)
                     }),
                 ))
-                .child(header_button("work-environments", "\u{25be}").on_mouse_down(
+                .child(header_button("work-environments", Icon::ChevronDown).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         this.open_menu(MenuKind::Environments, event.position, window, cx)
@@ -291,7 +315,7 @@ fn work_sidebar(
                         .text_color(hsla(palette.fg_muted))
                         .cursor_pointer()
                         .hover(|style| style.bg(hsla(colors().hover_bg)))
-                        .child("\u{25be}")
+                        .child(icon(Icon::ChevronDown, sidebar::ACTION_ICON_SIZE, palette.fg_muted))
                         .child(more_label(n_hidden))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -339,18 +363,20 @@ fn work_sidebar(
     let files_folder = window_view.files.folder();
     // 파일 구획이 없는 폴더(홈 폴더의 터미널 등)에서도 검색이 열려 있으면 검색만 보이는 구획이 파일 구획 자리를 쓴다.
     let search_only = window_view.search.open && files_folder.is_none();
-    sidebar_frame()
+    // Work 목록이 접혀 있으면 머리줄만 남기고 목록은 그리지 않는다(파일 구획이 그 자리를 쓴다).
+    let list = window_view.work_expanded.then(|| match files_folder {
+        // 파일 구획이 펼쳐져 있으면 Work 목록은 내용 높이만큼만 차지하되 사이드바 높이의 절반을 넘지 않고, 나머지를 파일 구획이 쓴다.
+        Some(_) if window_view.files.files_expanded => {
+            list.flex_none().max_h(gpui_kit::relative(sidebar::WORK_MAX_HEIGHT_WITH_FILES))
+        }
+        None if search_only => list.flex_none().max_h(gpui_kit::relative(sidebar::WORK_MAX_HEIGHT_WITH_FILES)),
+        // 파일 구획이 없거나 접혀 있으면 Work 목록이 남는 높이를 모두 쓴다.
+        _ => list.flex_1().min_h_0(),
+    });
+    sidebar_frame(window_view.sidebar_width)
         .child(crate::view_bar::view_bar(window_view, cx))
         .child(header)
-        .child(match files_folder {
-            // 파일 구획이 펼쳐져 있으면 Work 목록은 내용 높이만큼만 차지하되 사이드바 높이의 절반을 넘지 않고, 나머지를 파일 구획이 쓴다.
-            Some(_) if window_view.files.files_expanded => {
-                list.flex_none().max_h(gpui_kit::relative(sidebar::WORK_MAX_HEIGHT_WITH_FILES))
-            }
-            None if search_only => list.flex_none().max_h(gpui_kit::relative(sidebar::WORK_MAX_HEIGHT_WITH_FILES)),
-            // 파일 구획이 없거나 접혀 있으면 Work 목록이 남는 높이를 모두 쓴다.
-            _ => list.flex_1().min_h_0(),
-        })
+        .children(list)
         .children(files_folder.map(|folder| crate::files::list_view::files_section(window_view, folder, cx)))
         .children(search_only.then(|| crate::search::view::search_section(window_view, cx)))
 }
