@@ -1,5 +1,4 @@
 //! 빠른 열기 보기: 대화상자 틀 안에 입력칸과 점수 순 목록(이름 + 폴더), 색인 중·일치 없음·상한 안내.
-use gpui_kit::component::input::Input;
 use gpui_kit::{
     Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     StatefulInteractiveElement, Styled, div,
@@ -7,7 +6,7 @@ use gpui_kit::{
 use paddock_core::quick_open::{CAPPED_NOTICE, NO_MATCH, display};
 use paddock_core::theme::{dialog as dialog_size, quick_open as size, rename, text};
 
-use crate::chrome::{dialog_sized, zpx};
+use crate::chrome::{boxed_input, dialog_sized, zpx};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -94,7 +93,7 @@ pub fn quick_open_dialog(
                     .rounded(zpx(rename::INPUT_RADIUS))
                     .border_1()
                     .border_color(hsla(palette.accent))
-                    .child(Input::new(&quick.input).appearance(false)),
+                    .child(boxed_input(&quick.input)),
             )
             .child(list)
             .children(note.map(|note| div().text_size(zpx(text::SMALL)).text_color(hsla(palette.fg_muted)).child(note)))

@@ -2,7 +2,7 @@
 //!
 //! 상태와 문구 규칙은 `model`이, 파일 읽기·쓰기는 `store`가 쥔다. 이 파일은 상태를 그림으로 바꾸고 누름을 창(`WorkWindow`)의
 //! `accounts_*` 동작에 이어 줄 뿐이다. 이름 입력칸은 gpui-component의 입력칸이라 한글 조합 중 Enter는 입력칸이 알리는 확정 사건으로 받는다.
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
     Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, StatefulInteractiveElement, Styled, div,
@@ -11,7 +11,7 @@ use paddock_core::theme::accounts_dialog as size;
 use paddock_core::theme::text;
 
 use super::model::{AccountsModel, Editing, PROVIDERS, runtime_text, title_of};
-use crate::chrome::{ButtonKind, button, dialog_sized, zpx};
+use crate::chrome::{ButtonKind, boxed_input, button, dialog_sized, zpx};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -32,22 +32,36 @@ fn field_box(input: &Entity<InputState>) -> Div {
         .border_1()
         .border_color(hsla(palette.accent))
         .bg(hsla(palette.control_bg))
-        .child(Input::new(input).appearance(false))
+        .child(boxed_input(input))
 }
 
-/// 이름표가 붙은 칸 하나.
-fn labelled(
+/// 이름표가 붙은 칸의 뼈대. 폭은 부르는 쪽이 정한다.
+fn field_column(
     label: &'static str,
     content: impl IntoElement,
 ) -> Div {
     div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_w(zpx(size::FIELD_MIN_WIDTH))
         .gap(zpx(size::FIELD_LABEL_GAP))
         .child(div().text_size(zpx(size::FIELD_LABEL_SIZE)).text_color(hsla(colors().fg_muted)).child(label))
         .child(content)
+}
+
+/// 내용 폭을 지키는 칸(단추 묶음). 줄어들지 않아 옆 칸과 겹치지 않고, 한 줄에 안 들어가면 칸째 다음 줄로 내려간다.
+fn labelled(
+    label: &'static str,
+    content: impl IntoElement,
+) -> Div {
+    field_column(label, content).flex_none().max_w_full()
+}
+
+/// 남은 폭을 채우는 칸(입력칸). 최소 폭 아래로는 줄어들지 않는다.
+fn labelled_fill(
+    label: &'static str,
+    content: impl IntoElement,
+) -> Div {
+    field_column(label, content).flex_1().min_w(zpx(size::FIELD_MIN_WIDTH))
 }
 
 /// 목록 안 버튼(보조 크기 30).
@@ -68,7 +82,9 @@ fn choice_button(
         .h(zpx(size::BUTTON_HEIGHT))
         .px(zpx(size::BUTTON_PADDING_X))
         .flex()
+        .flex_none()
         .items_center()
+        .whitespace_nowrap()
         .rounded(zpx(size::BUTTON_RADIUS))
         .border_1()
         .border_color(hsla(if selected { palette.accent } else { palette.border }))
@@ -112,7 +128,7 @@ fn profile_row(
             let (save_id, cancel_id) = (id.clone(), id);
             let mut form = div().flex().flex_row().items_end().gap(zpx(size::BUTTON_GAP)).w_full();
             if let Some(input) = rename_input {
-                form = form.child(labelled("Account name", field_box(input)));
+                form = form.child(labelled_fill("Account name", field_box(input)));
             }
             row.child(
                 form.child(small_button("Save", ButtonKind::Primary).on_mouse_down(
@@ -208,7 +224,7 @@ fn add_form(
     }
     let mut fields = div().flex().flex_row().flex_wrap().gap(zpx(size::FIELD_GAP)).child(labelled("Tool", providers));
     if let Some(input) = name_input {
-        fields = fields.child(labelled("Account name", field_box(input)));
+        fields = fields.child(labelled_fill("Account name", field_box(input)));
     }
     if model.choices.len() > 1 {
         let mut runtimes = div().flex().flex_row().flex_wrap().gap(zpx(size::BUTTON_GAP));

@@ -990,6 +990,15 @@ pub mod accounts_dialog {
     pub const SCREEN_MARGIN: f32 = 48.0;
 }
 
+/// 테두리 상자 안에 놓는 입력칸(이름 바꾸기·빠른 열기·계정 검색·계정 이름)의 글자와 좌우 여백.
+/// gpui-component 입력칸은 글자·여백·줄 높이를 화면 배율과 무관한 rem으로 정하므로, 배율을 곱한 값으로 덮어쓴다.
+pub mod dialog_input {
+    pub const PADDING_X: f32 = 10.0;
+    pub const TEXT_SIZE: f32 = 14.0;
+    /// 글자 크기에 대한 줄 높이 배수.
+    pub const LINE_HEIGHT: f32 = 1.25;
+}
+
 /// 이름 바꾸기 창의 입력칸.
 pub mod rename {
     pub const INPUT_HEIGHT: f32 = 32.0;

@@ -2,7 +2,7 @@
 //!
 //! 입력칸은 gpui-component의 입력칸이다 — 한글 조합 중 Enter가 마지막 글자와 함께 한 번만 확정되는 동작을 검증한 부품이라
 //! 이 창은 Enter를 직접 가로채지 않고 입력칸이 알리는 확정 사건을 받는다. 창 전체의 키 처리기는 이 창이 떠 있는 동안 Esc만 다룬다.
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled,
     Window, div,
@@ -10,7 +10,7 @@ use gpui_kit::{
 use paddock_core::entry_name::{EntryNameCheck, validate_entry_name};
 use paddock_core::theme::{dialog as dialog_size, files_header, rename, text};
 
-use crate::chrome::{ButtonKind, button, dialog, zpx};
+use crate::chrome::{ButtonKind, boxed_input, button, dialog, zpx};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
 use crate::window_view::{RenameTarget, WorkWindow};
@@ -78,7 +78,7 @@ pub fn name_dialog(
                 .rounded(zpx(rename::INPUT_RADIUS))
                 .border_1()
                 .border_color(hsla(palette.accent))
-                .child(Input::new(input).appearance(false)),
+                .child(boxed_input(input)),
         )
         .children(
             reason.map(|reason| div().text_size(zpx(text::SMALL)).text_color(hsla(palette.warning)).child(reason)),

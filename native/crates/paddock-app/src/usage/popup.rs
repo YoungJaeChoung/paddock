@@ -2,7 +2,7 @@
 //!
 //! 도구별 절 안에 행마다 이름·배지(`In status bar`·`Default`)·환경·창별 게이지·`Open in new terminal`이 있고, 계정이 6개 이상이면
 //! 검색칸이 생긴다. 열려 있는 동안 모든 계정을 읽는다. 읽기 실패 행이 있으면 `Retry`가 보인다. 무엇을 보일지는 core의 `popup_sections`가 정한다.
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -15,7 +15,7 @@ use paddock_core::usage_scopes::{
 };
 
 use super::bar::tooltip;
-use crate::chrome::zpx;
+use crate::chrome::{boxed_input, zpx};
 use crate::look::{colors, terminal_family};
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -480,7 +480,7 @@ pub fn usage_popup_view(
                 .border_1()
                 .border_color(hsla(palette.popup_border))
                 .bg(hsla(palette.control_bg))
-                .child(Input::new(&popup.search).appearance(false)),
+                .child(boxed_input(&popup.search)),
         );
     }
     if !notice.is_empty() {

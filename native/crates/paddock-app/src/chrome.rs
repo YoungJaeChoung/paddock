@@ -2,11 +2,12 @@
 //! 터미널 격자 자체의 색은 `terminal::palette`가 정한다.
 //!
 //! 1px 선(`border_*_1`)은 확대 배율을 곱하지 않고 GPUI가 장치 픽셀에 맞춰 얇게 그린다. 선 굵기 값을 따로 두지 않는 근거다.
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
-    Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, div,
-    px,
+    Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled, div, px,
 };
-use paddock_core::theme::{agent_row, dialog as dialog_size, text};
+use paddock_core::theme::{agent_row, dialog as dialog_size, dialog_input, text};
 
 use crate::agent_view::{Status, Tone};
 use crate::look::{colors, scaled};
@@ -15,6 +16,21 @@ use crate::terminal::paint::hsla;
 /// 100% 배율의 크기를 이 실행의 배율로 키운 화면 크기.
 pub fn zpx(size: f32) -> Pixels {
     px(scaled(size))
+}
+
+/// 테두리 상자 안에 꽉 채워 놓는 입력칸.
+///
+/// gpui-component 입력칸은 높이·좌우 여백·글자 크기를 화면 배율과 무관한 rem으로 정한다. 바깥 상자(`zpx` 높이)만 배율을
+/// 따르면 배율이 1이 아닐 때 글자가 주변 글자보다 작아지고 상자 왼쪽 위로 붙는다. 그래서 상자 높이를 채우고, 여백·글자·줄 높이를
+/// 배율을 곱한 값으로 덮어써 글자가 세로 가운데에 놓이게 한다.
+pub fn boxed_input(input: &Entity<InputState>) -> Input {
+    Input::new(input)
+        .appearance(false)
+        .h_full()
+        .px(zpx(dialog_input::PADDING_X))
+        .py_0()
+        .text_size(zpx(dialog_input::TEXT_SIZE))
+        .line_height(gpui_kit::relative(dialog_input::LINE_HEIGHT))
 }
 
 /// 버튼의 종류. 색은 종류가 정한다.
