@@ -91,6 +91,8 @@ pub struct UsageData {
     was_active: bool,
     /// 계정 목록을 읽는 중이면 그 뒤 모든 계정도 읽을지.
     profiles_pending: Option<bool>,
+    /// 계정 목록을 읽는 도중 계정 추가·이름 변경·제거가 일어나 끝나자마자 한 번 더 읽어야 하는지.
+    profiles_stale: bool,
     /// 기본 CLI가 도는 터미널(로그인을 대조할 대상). 갱신 때마다 같은 대조를 다시 한다.
     link_target: Option<LinkTarget>,
     /// 가장 최근 갱신이 건너뛴 등록 계정(기본 응답에서 연결이 풀리면 이어서 읽는다).
@@ -125,6 +127,7 @@ impl UsageData {
             plan: None,
             link_target: None,
             profiles_pending: None,
+            profiles_stale: false,
             unsaved_selection: restored.save,
         }
     }
@@ -179,8 +182,10 @@ impl UsageData {
         self.refresh(false);
     }
 
-    /// 다시 시도: 진행 중인 응답을 버리고 모든 계정을 새로 읽는다.
+    /// 다시 시도: 진행 중인 응답과 조회 캐시를 버리고 모든 계정을 새로 읽는다.
     pub fn retry(&mut self) {
+        self.context.codex.clear_cache();
+        self.context.agy.clear_cache();
         self.book.preferences_changed();
         self.refresh(true);
     }
@@ -208,32 +213,51 @@ impl UsageData {
         }
     }
 
-    /// 갱신을 시작한다: 계정 목록을 작업 스레드가 읽고(목록이 열렸거나 아직 한 번도 못 읽었을 때), 읽은 뒤 범위마다 읽기를 시작한다.
+    /// 계정 목록 파일이 바뀌었다(계정 추가·이름 변경·제거). 작업 스레드에서 목록을 다시 읽고 상태 줄 범위를 갱신한다.
+    /// 이미 목록을 읽는 중이면 그 읽기가 끝나자마자 한 번 더 읽어, 저장 직전의 낡은 목록으로 덮어쓰지 않는다.
+    pub fn reload_profiles(&mut self) {
+        self.last_refresh = Some(Instant::now());
+        if self.profiles_pending.is_some() {
+            self.profiles_stale = true;
+        } else {
+            self.spawn_profiles(false);
+        }
+    }
+
+    /// 갱신을 시작한다: 계정 목록을 작업 스레드가 읽고(목록이 열렸거나 아직 한 번도 못 읽었거나, 고른 등록 계정이 지금 목록에 없을 때), 읽은 뒤 범위마다 읽기를 시작한다.
     /// `all`이면(목록이 열림) 모든 계정도 읽는다. 목록을 읽는 중에 다시 불리면 한 번만 읽고 `all`은 합친다.
     pub fn refresh(
         &mut self,
         all: bool,
     ) {
         self.last_refresh = Some(Instant::now());
-        if all || !self.book.profiles_known() {
-            let already = self.profiles_pending.is_some();
-            let wanted_all = self.profiles_pending.unwrap_or(false) || all;
-            self.profiles_pending = Some(wanted_all);
-            if !already {
-                let sender = self.sender.clone();
-                let spawned = std::thread::Builder::new().name("usage-profiles".to_string()).spawn(move || {
-                    let listed = read_profiles().ok();
-                    if listed.is_none() {
-                        app_log::event("usage: the account list could not be read");
-                    }
-                    let _ = sender.send(Finished::Profiles(listed));
-                });
-                if spawned.is_err() {
-                    self.profiles_pending = None;
-                }
-            }
+        if all || !self.book.profiles_known() || self.book.has_unlisted_selection() {
+            self.spawn_profiles(all);
         } else {
             self.start_reads(all);
+        }
+    }
+
+    /// 작업 스레드에서 계정 목록을 읽고, 끝나면 `start_reads`로 이어 준다.
+    fn spawn_profiles(
+        &mut self,
+        all: bool,
+    ) {
+        let already = self.profiles_pending.is_some();
+        let wanted_all = self.profiles_pending.unwrap_or(false) || all;
+        self.profiles_pending = Some(wanted_all);
+        if !already {
+            let sender = self.sender.clone();
+            let spawned = std::thread::Builder::new().name("usage-profiles".to_string()).spawn(move || {
+                let listed = read_profiles().ok();
+                if listed.is_none() {
+                    app_log::event("usage: the account list could not be read");
+                }
+                let _ = sender.send(Finished::Profiles(listed));
+            });
+            if spawned.is_err() {
+                self.profiles_pending = None;
+            }
         }
     }
 
@@ -297,7 +321,11 @@ impl UsageData {
                     self.take(change);
                     redraw = true;
                     if let Some(all) = self.profiles_pending.take() {
-                        self.start_reads(all);
+                        if std::mem::take(&mut self.profiles_stale) {
+                            self.spawn_profiles(all);
+                        } else {
+                            self.start_reads(all);
+                        }
                     }
                 }
                 Finished::Link { key, linked } => {
@@ -558,5 +586,96 @@ mod tests {
             "the choice is stored for the next start"
         );
         wait_for_reads(&mut data);
+    }
+
+    #[test]
+    fn test_an_account_added_after_startup_is_loaded_and_read_without_opening_the_popup() {
+        let _home = TempHome::new();
+        let config = paddock_protocol::shared_config::config_dir();
+        let mut data = UsageData::new(&UsageSelection::default(), items());
+        // 앱 시작 시 빈 계정 목록을 이미 읽었다.
+        data.observe(Some(1), None, Some("bash"), (Runtime::Native, None));
+        wait_for_reads(&mut data);
+        assert!(data.book.profiles_known() && data.book.profiles().is_empty());
+
+        // 이후 새 계정을 추가해 account-profiles.json에 저장하고 그 터미널을 관찰한다(팝업 열기 없음).
+        let id = "11111111-1111-4111-8111-111111111111";
+        let now = chrono::Utc::now().timestamp();
+        write(
+            &config.join("account-profiles.json"),
+            &format!(
+                r#"{{"version":1,"profiles":[{{"id":"{id}","provider":"claude","label":"Fresh","runtime":"native"}}]}}"#
+            ),
+        );
+        write(
+            &config.join(format!("agent-profiles/{id}/claude/paddock-usage/claude.json")),
+            &format!(
+                r#"{{"rate_limits":{{"five_hour":{{"used_percentage":37,"resets_at":9999999999}}}},"updated_at":{now}}}"#
+            ),
+        );
+        let added = AccountProfile {
+            id: id.to_string(),
+            provider: "claude".to_string(),
+            label: "Fresh".to_string(),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
+        };
+        let scope = Scope::of_profile(&added);
+        data.observe(Some(2), Some(&scope), Some("claude"), (Runtime::Native, None));
+        wait_for_reads(&mut data);
+        let groups = paddock_core::usage_scopes::bar_groups(&data.book, &|provider| items().provider(provider), now);
+        assert_eq!(paddock_core::usage_scopes::group_summary(&groups[0]), "claude=Fresh:5h=37");
+
+        // 이름을 바꾼 뒤 `reload_profiles`를 부르면 팝업을 열지 않아도 상태 줄 이름이 갱신된다.
+        write(
+            &config.join("account-profiles.json"),
+            &format!(
+                r#"{{"version":1,"profiles":[{{"id":"{id}","provider":"claude","label":"Renamed","runtime":"native"}}]}}"#
+            ),
+        );
+        data.reload_profiles();
+        wait_for_reads(&mut data);
+        let groups = paddock_core::usage_scopes::bar_groups(&data.book, &|provider| items().provider(provider), now);
+        assert_eq!(paddock_core::usage_scopes::group_summary(&groups[0]), "claude=Renamed:5h=37");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_an_antigravity_account_added_after_startup_shows_its_usage_without_opening_the_popup() {
+        let home = TempHome::new();
+        let config = paddock_protocol::shared_config::config_dir();
+        let mut data = UsageData::new(&UsageSelection::default(), items());
+        data.observe(Some(1), None, Some("bash"), (Runtime::Native, None));
+        wait_for_reads(&mut data);
+
+        let id = "22222222-2222-4222-8222-222222222222";
+        write(
+            &config.join("account-profiles.json"),
+            &format!(
+                r#"{{"version":1,"profiles":[{{"id":"{id}","provider":"agy","label":"Antigravity 1","runtime":"native"}}]}}"#
+            ),
+        );
+        std::fs::create_dir_all(config.join(format!("agent-profiles/{id}/agy/antigravity-cli"))).unwrap();
+        let bin = home.dir.path().join("bin");
+        write(
+            &bin.join("agy"),
+            "#!/bin/bash\necho '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.75}]}]}}}'\n",
+        );
+        std::fs::set_permissions(bin.join("agy"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        write(&home.dir.path().join(".profile"), &format!("export PATH='{}':\"$PATH\"\n", bin.display()));
+
+        let added = AccountProfile {
+            id: id.to_string(),
+            provider: "agy".to_string(),
+            label: "Antigravity 1".to_string(),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
+        };
+        let scope = Scope::of_profile(&added);
+        data.observe(Some(2), Some(&scope), Some("agy"), (Runtime::Native, None));
+        wait_for_reads(&mut data);
+        let now = chrono::Utc::now().timestamp();
+        let groups = paddock_core::usage_scopes::bar_groups(&data.book, &|provider| items().provider(provider), now);
+        assert_eq!(paddock_core::usage_scopes::group_summary(&groups[0]), "agy=Antigravity 1:week=25");
     }
 }

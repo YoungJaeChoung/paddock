@@ -1117,7 +1117,7 @@ pub mod status_bar {
     pub const BORDER_WIDTH: f32 = 1.0;
 }
 
-/// 상태 줄 오른쪽의 사용량 묶음(Claude·Codex·Memory): 앞 구분선, 표지·이름, 창별 게이지.
+/// 상태 줄 오른쪽의 사용량 묶음(Claude·Codex·Antigravity·Memory): 앞 구분선, 이름, 창별 게이지.
 pub mod usage_group {
     /// 묶음 왼쪽 여백(앞 구분선이 이 안에 선다)과 오른쪽 여백.
     pub const PADDING_LEFT: f32 = 16.0;
@@ -1139,30 +1139,11 @@ pub mod usage_group {
     pub const AGE_SIZE: f32 = 11.0;
     pub const STALE_OPACITY: f32 = 0.55;
     pub const NAME_SIZE: f32 = 12.0;
-    /// 출처 표지가 없는 공급자는 표지 자리를 비운다.
-    pub fn source_mark(provider: &str) -> Option<&'static SourceMark> {
-        SOURCE_MARKS.iter().find(|mark| mark.provider == provider)
-    }
-
-    /// 묶음 이름 앞의 출처 표지 하나. 색은 늘 흐린 글자색이다(색은 사용량 수준에만 쓴다).
-    pub struct SourceMark {
-        pub provider: &'static str,
-        pub glyph: &'static str,
-        pub size: f32,
-        /// 굵기 CSS 700.
-        pub bold: bool,
-    }
-
-    /// 공급자 id별 출처 표지. 새 공급자는 이 표에 한 줄을 더한다.
-    pub const SOURCE_MARKS: &[SourceMark] = &[
-        SourceMark { provider: "claude", glyph: "\u{2731}", size: 12.0, bold: true },
-        SourceMark { provider: "codex", glyph: "\u{25ce}", size: 11.0, bold: false },
-    ];
 }
 
 /// 게이지 하나: `5h ▰▰▱▱ 23%`. 막대는 사용한 만큼 채운다.
 pub mod meter {
-    /// 막대 폭: Claude·Codex 28, Memory 36. 높이 4, 모서리 3.
+    /// 막대 폭: 사용량 28, Memory 36. 높이 4, 모서리 3.
     pub const BAR_WIDTH: f32 = 28.0;
     pub const MEMORY_BAR_WIDTH: f32 = 36.0;
     pub const BAR_HEIGHT: f32 = 4.0;
@@ -1193,7 +1174,9 @@ pub mod usage_compact {
 /// 사용량 목록(팝업): 상태 줄 묶음을 누르면 오른쪽 아래에 뜨는 창. 도구별 절 안에 계정마다 한 행(이름·배지·환경·창별 게이지·`Open in new terminal`).
 pub mod usage_popup {
     pub const WIDTH: f32 = 560.0;
-    pub const MAX_HEIGHT: f32 = 640.0;
+    /// 도구 절을 옆으로 나란히 놓을 때 한 열의 폭. 3개 도구(Claude·Codex·Antigravity)를 스크롤 없이 한눈에 본다.
+    pub const COLUMN_WIDTH: f32 = 380.0;
+    pub const MAX_HEIGHT: f32 = 860.0;
     /// 창 오른쪽 가장자리에서 12, 아래(상태 줄 위)에서 34 떨어진 자리에 붙는다. 위·옆으로 이 여백만큼 창 안에 남는다.
     pub const RIGHT_MARGIN: f32 = 12.0;
     pub const BOTTOM_MARGIN: f32 = 34.0;
@@ -1211,18 +1194,18 @@ pub mod usage_popup {
     pub const SECTION_PADDING_X: f32 = 10.0;
     pub const SECTION_PADDING_Y: f32 = 8.0;
     pub const SECTION_RADIUS: f32 = 6.0;
-    pub const SECTION_GAP: f32 = 12.0;
+    pub const SECTION_GAP: f32 = 10.0;
     pub const SECTION_TITLE_SIZE: f32 = 13.0;
-    pub const ROW_PADDING_Y: f32 = 12.0;
-    pub const ROW_GAP: f32 = 6.0;
+    pub const ROW_PADDING_Y: f32 = 8.0;
+    pub const ROW_GAP: f32 = 5.0;
     pub const NAME_SIZE: f32 = 13.0;
     pub const BADGE_SIZE: f32 = 10.0;
     pub const BADGE_PADDING_X: f32 = 5.0;
     pub const BADGE_RADIUS: f32 = 3.0;
     pub const ENVIRONMENT_SIZE: f32 = 11.0;
     /// 값 칸의 최소 높이와 게이지 줄 간격.
-    pub const VALUES_MIN_HEIGHT: f32 = 42.0;
-    pub const VALUES_GAP: f32 = 8.0;
+    pub const VALUES_MIN_HEIGHT: f32 = 32.0;
+    pub const VALUES_GAP: f32 = 5.0;
     /// 게이지 격자: 이름표 44 · 막대(남는 폭, 높이 6) · 퍼센트 42(오른쪽 맞춤).
     pub const GRID_LABEL_WIDTH: f32 = 44.0;
     pub const GRID_PERCENT_WIDTH: f32 = 42.0;

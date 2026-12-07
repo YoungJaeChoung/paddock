@@ -60,6 +60,8 @@ pub mod titlebar;
 pub mod usage;
 #[cfg(feature = "gui")]
 pub mod view_bar;
+#[cfg(all(feature = "gui", feature = "automation"))]
+pub mod window_automation;
 #[cfg(feature = "gui")]
 pub mod window_restore;
 #[cfg(feature = "gui")]

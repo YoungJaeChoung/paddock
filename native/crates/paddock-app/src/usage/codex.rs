@@ -3,11 +3,9 @@
 //! 조회 하나는 작업 스레드에서 도는 짧은 수명(최대 15초)의 자식 프로세스다. 출력은 1 MB까지만 받고, 끝나면 입력을 닫아
 //! CLI가 스스로 끝나게 한 뒤 1초 안에 안 끝나면 이 조회가 만든 프로세스만 강제로 끝낸다. 앱이 끝날 때 남은 자식도 끝낸다.
 //! 같은 계정 폴더의 동시 요청은 하나로 합치고, 성공한 값은 2분 동안 다시 쓴다. 실패 사유는 CLI의 원문을 담지 않는다.
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
 use std::process::Child;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use paddock_core::codex_usage::{
@@ -16,7 +14,7 @@ use paddock_core::codex_usage::{
 };
 use paddock_core::usage_model::Reading;
 
-use super::child::{RUNNING, kill_process, spawn};
+use super::child::{LookupCache, OutputChunk, run_child, spawn_line_reader};
 use crate::app_log;
 
 /// 조회 시간 제한. 운영 값은 `CodexUsage`의 상수다.
@@ -34,14 +32,10 @@ impl Default for Timing {
     }
 }
 
-/// 같은 계정 폴더의 동시 요청이 기다리는 결과 칸.
-type Slot = Arc<(Mutex<Option<Result<Reading, LookupFailed>>>, Condvar)>;
-
 /// 조회기: 계정 폴더별 합치기와 2분 캐시를 쥔다.
 #[derive(Default)]
 pub struct CodexReader {
-    cached: Mutex<BTreeMap<String, (Instant, Reading)>>,
-    pending: Mutex<BTreeMap<String, Slot>>,
+    cache: LookupCache,
     timing: Timing,
 }
 
@@ -59,6 +53,11 @@ impl CodexReader {
         Self { timing: Timing { n_output_bytes, ..Timing::default() }, ..Self::default() }
     }
 
+    /// 캐시를 비워 다음 조회가 CLI에서 최신 한도를 바로 읽게 한다(다시 시도).
+    pub fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
     /// 계정 폴더(`env`)의 한도를 읽는다. 2분 안의 성공 값은 그대로 쓰고, 같은 폴더를 읽는 중이면 그 결과를 기다린다.
     pub fn read(
         &self,
@@ -73,57 +72,9 @@ impl CodexReader {
         now: Instant,
     ) -> Result<Reading, LookupFailed> {
         let key = env.cache_key();
-        let cached = self.cached.lock().ok().and_then(|cache| {
-            cache
-                .get(&key)
-                .filter(|(read_at, _)| now.duration_since(*read_at).as_secs() < CodexUsage::CACHE_SECONDS)
-                .map(|(_, value)| value.clone())
-        });
-        match cached {
-            Some(value) => Ok(value),
-            None => self.read_uncached(env, &key, now),
-        }
-    }
-
-    /// 캐시에 없는 폴더를 읽는다: 같은 폴더를 읽는 중이면 그 결과를 기다리고, 아니면 이 호출이 CLI를 띄운다.
-    fn read_uncached(
-        &self,
-        env: &CodexEnv,
-        key: &str,
-        now: Instant,
-    ) -> Result<Reading, LookupFailed> {
-        let (slot, leader) = {
-            let mut pending = self.pending.lock().map_err(|_| LookupFailed)?;
-            match pending.get(key) {
-                Some(slot) => (slot.clone(), false),
-                None => {
-                    let slot: Slot = Arc::new((Mutex::new(None), Condvar::new()));
-                    pending.insert(key.to_string(), slot.clone());
-                    (slot, true)
-                }
-            }
-        };
-        if leader {
-            let result = run_lookup(&codex_usage_command(env, cfg!(windows)), self.timing);
-            if let (Ok(value), Ok(mut cache)) = (&result, self.cached.lock()) {
-                cache.insert(key.to_string(), (now, value.clone()));
-            }
-            if let Ok(mut pending) = self.pending.lock() {
-                pending.remove(key);
-            }
-            if let Ok(mut filled) = slot.0.lock() {
-                *filled = Some(result.clone());
-            }
-            slot.1.notify_all();
-            result
-        } else {
-            let (lock, signal) = &*slot;
-            let mut filled = lock.lock().map_err(|_| LookupFailed)?;
-            while filled.is_none() {
-                filled = signal.wait(filled).map_err(|_| LookupFailed)?;
-            }
-            filled.clone().unwrap_or(Err(LookupFailed))
-        }
+        self.cache.get_or_fetch(&key, now, CodexUsage::CACHE_SECONDS, || {
+            run_lookup(&codex_usage_command(env, cfg!(windows)), self.timing)
+        })
     }
 }
 
@@ -132,39 +83,7 @@ fn run_lookup(
     invocation: &Invocation,
     timing: Timing,
 ) -> Result<Reading, LookupFailed> {
-    let mut child = spawn(invocation).map_err(|_| {
-        app_log::event("codex usage: could not start the CLI");
-        LookupFailed
-    })?;
-    let pid = child.id();
-    if let Ok(mut running) = RUNNING.lock() {
-        running.push((pid, invocation.own_process_group, invocation.kill_tree));
-    }
-    let outcome = converse(&mut child, timing);
-    // 입력을 닫으면 CLI는 보통 스스로 끝난다. 짧게 기다려 안 끝나면 이 조회의 프로세스만 강제로 끝낸다.
-    drop(child.stdin.take());
-    let deadline = Instant::now() + timing.cleanup;
-    let mut ended = false;
-    while Instant::now() < deadline {
-        if child.try_wait().ok().flatten().is_some() {
-            ended = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if !ended {
-        // 먼저 트리(프로세스 그룹)를 끝내고 기다린 뒤에 직접 자식을 거둔다.
-        kill_process(pid, invocation.own_process_group, invocation.kill_tree);
-        let _ = child.kill();
-        let _ = child.wait();
-    } else if invocation.own_process_group {
-        // 자식은 끝났어도 같은 프로세스 그룹에 남은 손자가 없게 한다.
-        kill_process(pid, true, false);
-    }
-    if let Ok(mut running) = RUNNING.lock() {
-        running.retain(|(running_pid, _, _)| *running_pid != pid);
-    }
-    outcome
+    run_child(invocation, timing.cleanup, "codex usage: could not start the CLI", |child| converse(child, timing))
 }
 
 fn converse(
@@ -173,34 +92,7 @@ fn converse(
 ) -> Result<Reading, LookupFailed> {
     let mut stdin = child.stdin.take().ok_or(LookupFailed)?;
     let stdout = child.stdout.take().ok_or(LookupFailed)?;
-    let (lines, received) = mpsc::channel::<Option<String>>();
-    let n_limit = timing.n_output_bytes;
-    std::thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut n_bytes = 0;
-        loop {
-            // 상한을 넘는 한 바이트까지만 읽는다: 줄바꿈 없이 큰 출력이 와도 메모리에 상한 넘게 쌓지 않는다.
-            let mut line = Vec::new();
-            let room = (n_limit + 1 - n_bytes) as u64;
-            match (&mut reader).take(room).read_until(b'\n', &mut line) {
-                Ok(0) | Err(_) => {
-                    let _ = lines.send(None);
-                    break;
-                }
-                Ok(n_read) => {
-                    n_bytes += n_read;
-                    if n_bytes > n_limit {
-                        let _ = lines.send(None);
-                        break;
-                    }
-                    let text = String::from_utf8_lossy(&line).trim_end().to_string();
-                    if lines.send(Some(text)).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
+    let received = spawn_line_reader(stdout, timing.n_output_bytes);
     writeln!(stdin, "{}", initialize_request()).map_err(|_| LookupFailed)?;
     stdin.flush().map_err(|_| LookupFailed)?;
     let deadline = Instant::now() + timing.timeout;
@@ -209,7 +101,7 @@ fn converse(
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match received.recv_timeout(remaining) {
-            Ok(Some(line)) => match conversation.on_line(&line) {
+            Ok(OutputChunk::Line(line)) => match conversation.on_line(&line) {
                 Step::Wait => {}
                 Step::Send(requests) => {
                     let sent = requests
@@ -230,7 +122,7 @@ fn converse(
                 }
                 Step::Done(Err(LookupFailed)) => break,
             },
-            Ok(None) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(OutputChunk::End | OutputChunk::TooLarge) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 app_log::event("codex usage: the CLI did not answer in time");
                 break;
@@ -243,9 +135,11 @@ fn converse(
 #[cfg(all(test, unix))]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
     use paddock_core::agent_account::Runtime;
 
+    use super::super::child::RUNNING;
     use super::*;
     use crate::test_support::TempHome;
 

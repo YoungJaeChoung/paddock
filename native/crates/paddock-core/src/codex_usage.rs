@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::account_launch::AUTH_ENV;
 use crate::agent_account::Runtime;
 use crate::cwd_report::encode_powershell;
-use crate::usage_model::{Reading, Reset, UsageWindow, has_current_window, window_label};
+use crate::usage_model::{Reading, Reset, UsageWindow, has_current_window, window_label, window_order};
 
 /// 실시간 조회의 한도.
 pub struct CodexUsage;
@@ -213,7 +213,7 @@ impl Conversation {
 /// | usedPercent가 글자                                           | (빈 목록)                         |
 pub fn rate_limit_windows(response: &Value) -> Vec<UsageWindow> {
     let limits = response.get("rateLimits");
-    ["primary", "secondary"]
+    let mut windows: Vec<UsageWindow> = ["primary", "secondary"]
         .iter()
         .filter_map(|name| {
             let entry = limits?.get(name)?;
@@ -232,7 +232,9 @@ pub fn rate_limit_windows(response: &Value) -> Vec<UsageWindow> {
                 reset,
             })
         })
-        .collect()
+        .collect();
+    windows.sort_by_key(|window| window_order(&window.label));
+    windows
 }
 
 /// 기본 환경(이 컴퓨터·WSL)마다 읽은 결과 가운데 믿을 값 하나를 고른다.

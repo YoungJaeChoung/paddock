@@ -1,7 +1,7 @@
-//! 상태 줄 오른쪽의 사용량 묶음(Claude·Codex)과, 폭이 모자랄 때 그 전부를 대신하는 `Usage` 단추를 그린다.
+//! 상태 줄 오른쪽의 사용량 묶음(Claude·Codex·Antigravity)과, 폭이 모자랄 때 그 전부를 대신하는 `Usage` 단추를 그린다.
 //!
 //! 무엇을 보일지(값·문구·접을지)는 core의 `usage_scopes`가 정하고, 여기는 그 결과를 그린다.
-//! 묶음 하나는 앞 구분선·출처 표지·도구 이름·계정 이름과 창별 게이지(`5h ▰▰▱▱ 23%`)다. 값을 못 보일 때는 그 이유 글(`Loading…` 등)이 대신한다.
+//! 묶음 하나는 앞 구분선·도구 이름·계정 이름과 창별 게이지(`5h ▰▰▱▱ 23%`)다. 값을 못 보일 때는 그 이유 글(`Loading…` 등)이 대신한다.
 use gpui_kit::{
     AnyView, AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -145,11 +145,6 @@ fn group_element(
                 .h(zpx(usage_group::DIVIDER_HEIGHT))
                 .bg(hsla(palette.border)),
         )
-        .children(usage_group::source_mark(&group.provider).map(|mark| {
-            let glyph =
-                div().flex_none().text_size(zpx(mark.size)).text_color(hsla(palette.fg_muted)).child(mark.glyph);
-            if mark.bold { glyph.font_weight(FontWeight::BOLD) } else { glyph }
-        }))
         .child(
             div()
                 .flex_none()

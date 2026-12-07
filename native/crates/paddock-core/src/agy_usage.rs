@@ -12,14 +12,14 @@ use crate::account_launch::AUTH_ENV;
 use crate::agent_account::Runtime;
 use crate::codex_usage::{Invocation, LookupFailed};
 use crate::cwd_report::encode_powershell;
-use crate::usage_model::{Reading, Reset, UsageWindow};
+use crate::usage_model::{Reading, Reset, UsageWindow, window_order};
 
 /// 실시간 조회의 한도.
 pub struct AgyUsage;
 
 impl AgyUsage {
-    /// 성공한 읽기를 계정 폴더마다 다시 쓰는 시간(초). 주간 한도라 천천히 변하고, 조회 한 번이 5초쯤 걸린다.
-    pub const CACHE_SECONDS: u64 = 300;
+    /// 성공한 읽기를 계정 폴더마다 다시 쓰는 시간(초). 5시간 한도도 빠르게 줄 수 있어 상태 줄 주기(120초)와 맞춘다.
+    pub const CACHE_SECONDS: u64 = 120;
     /// 조회 하나가 끝나기를 기다리는 최대 시간.
     pub const TIMEOUT: Duration = Duration::from_secs(20);
     /// 답을 받은 뒤 CLI가 스스로 끝나기를 기다리는 시간. 이 안에 안 끝나면 이 조회가 만든 프로세스만 강제로 끝낸다.
@@ -159,13 +159,22 @@ pub fn agy_usage_reading(
     let mut windows: Vec<UsageWindow> = Vec::new();
     for bucket in groups.into_iter().flatten().filter_map(|group| group.get("buckets")?.as_array()).flatten() {
         let label = bucket.get("window").and_then(Value::as_str).filter(|name| !name.is_empty());
-        let remaining = bucket.get("remaining_fraction").and_then(Value::as_f64).filter(|value| value.is_finite());
+        let reset = bucket
+            .get("reset_time")
+            .and_then(Value::as_str)
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            // 미사용 버킷은 Unix epoch 0(`1970-01-01T00:00:00Z`)을 준다. 이를 과거 초기화 시각으로 두면 `current_windows`가 사용량을 0%로 덮는다.
+            .filter(|time| time.timestamp() > 0)
+            .map_or(Reset::Unknown, |time| Reset::At(time.timestamp()));
+        let has_identity =
+            matches!(reset, Reset::At(_)) || bucket.get("id").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+        // Go/proto3 JSON(`omitempty`)은 `remaining_fraction`이 0.0(할당량 100% 소진)일 때 키 자체를 생략한다.
+        let remaining = match bucket.get("remaining_fraction") {
+            Some(value) => value.as_f64().filter(|value| value.is_finite()),
+            None if has_identity => Some(0.0),
+            None => None,
+        };
         if let (Some(label), Some(remaining)) = (label, remaining) {
-            let reset = bucket
-                .get("reset_time")
-                .and_then(Value::as_str)
-                .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-                .map_or(Reset::Unknown, |time| Reset::At(time.timestamp()));
             let window = UsageWindow {
                 label: if label == "weekly" { "week".to_string() } else { label.to_string() },
                 used: ((1.0 - remaining) * 100.0).clamp(0.0, 100.0).round() as i64,
@@ -178,6 +187,7 @@ pub fn agy_usage_reading(
             }
         }
     }
+    windows.sort_by_key(|window| window_order(&window.label));
     if windows.is_empty() {
         Err(LookupFailed)
     } else {
@@ -244,8 +254,8 @@ mod tests {
         assert_eq!(
             windows,
             vec![
-                UsageWindow { label: "week".to_string(), used: 60, reset: reset_of("2026-12-14T00:00:00Z") },
                 UsageWindow { label: "5h".to_string(), used: 25, reset: Reset::Unknown },
+                UsageWindow { label: "week".to_string(), used: 60, reset: reset_of("2026-12-14T00:00:00Z") },
             ]
         );
     }
@@ -255,6 +265,32 @@ mod tests {
         let output = r#"{"command":{"data":{"groups":[{"buckets":[{"window":"a","remaining_fraction":1.5},{"window":"b","remaining_fraction":-0.5}]}]}}}"#;
         let windows = agy_usage_reading(output, 0).unwrap().windows;
         assert_eq!(windows.iter().map(|window| window.used).collect::<Vec<_>>(), vec![0, 100]);
+    }
+
+    #[test]
+    fn test_an_exhausted_bucket_with_omitted_remaining_fraction_reports_100_percent_and_epoch_zero_reset_is_unknown() {
+        // Go/proto3 omitempty로 `remaining_fraction: 0`이 생략된 소진 버킷은 다른 그룹의 0%에 가려지지 않고 100%로 읽힌다.
+        let output = r#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.6,"reset_time":"2026-12-14T17:02:15Z"},{"id":"gemini-5h","window":"5h","reset_time":"2026-12-07T22:02:15Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+        let reading = agy_usage_reading(output, 1_000).unwrap();
+        assert_eq!(
+            reading.windows,
+            vec![
+                UsageWindow { label: "5h".to_string(), used: 100, reset: reset_of("2026-12-07T22:02:15Z") },
+                UsageWindow { label: "week".to_string(), used: 40, reset: reset_of("2026-12-14T17:02:15Z") },
+            ]
+        );
+        // 미사용 버킷의 epoch 0(`1970-01-01T00:00:00Z`)은 `Reset::Unknown`이라 `current_windows`가 사용량을 0%로 덮지 않는다.
+        let epoch_zero = r#"{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+        let parsed = agy_usage_reading(epoch_zero, 1_000).unwrap();
+        assert_eq!(parsed.windows, vec![UsageWindow { label: "5h".to_string(), used: 100, reset: Reset::Unknown }]);
+        assert_eq!(crate::usage_model::current_windows(&parsed.windows, 2_000_000_000)[0].used, 100);
+        // `remaining_fraction`이 숫자가 아니거나 식별자도 없는 깨진 버킷은 100%로 오판하지 않는다.
+        for bad in [
+            r#"{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":"bad"}]}]}}}"#,
+            r#"{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"window":"5h"}]}]}}}"#,
+        ] {
+            assert_eq!(agy_usage_reading(bad, 0), Err(LookupFailed), "{bad}");
+        }
     }
 
     #[test]

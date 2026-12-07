@@ -260,6 +260,7 @@ impl WorkWindow {
                         model.form_visible = false;
                         model.error = None;
                     }
+                    self.usage.reload_profiles();
                     self.accounts_open(&profile.id, window, cx);
                 }
                 Err(message) => self.accounts_error(message, cx),
@@ -348,6 +349,7 @@ impl WorkWindow {
                         model.error = None;
                     }
                     self.accounts.rename_input = None;
+                    self.usage.reload_profiles();
                     window.focus(&self.overlay_focus, cx);
                     cx.notify();
                 }
@@ -385,6 +387,7 @@ impl WorkWindow {
                     model.replace_profiles(rest);
                     model.error = None;
                 }
+                self.usage.reload_profiles();
                 cx.notify();
             }
             Err(error) => self.accounts_error(error.to_string(), cx),

@@ -1,6 +1,6 @@
 //! 사용량 범위(어느 계정·기본 CLI의 값을 상태 줄에 보일지)를 정하는 순수 규칙과, 상태 줄 묶음이 보일 모양.
 //!
-//! 범위는 `Scope`(등록 계정·기본 CLI·미등록 폴더)다. 도구(Claude·Codex)마다 마지막으로 고른 범위 하나를 상태 줄에 남기고,
+//! 범위는 `Scope`(등록 계정·기본 CLI·미등록 폴더)다. 도구(Claude·Codex·Antigravity)마다 마지막으로 고른 범위 하나를 상태 줄에 남기고,
 //! 읽기 결과(`Snapshot`)는 범위마다 따로 쥔다. 어느 범위의 값도 다른 범위의 값으로 채우지 않는다 —
 //! 기본 CLI의 값은 등록 계정 행을 채우지 않고, 지운 계정은 기본 값 대신 `Unavailable`로 남는다.
 //! 읽기는 호출자(앱의 작업 스레드)가 하고, 이 모듈은 읽기 요청의 유효성(`Ticket`)과 결과 반영만 규칙으로 쥔다.
@@ -26,9 +26,6 @@ impl UsageScopes {
     /// 상태 줄 값을 다시 읽는 주기(초).
     pub const POLL_INTERVAL_SECONDS: u64 = 120;
     pub const CUSTOM_MESSAGE: &'static str = "This CLI runs with a configuration folder that is not a saved account. Usage from the default CLI is not shown for it.";
-    pub const CURRENT_NAME: &'static str = "Default";
-    pub const CURRENT_HINT: &'static str =
-        "The default CLI (plain claude or codex in a terminal) is signed in to this account.";
     /// 이 시간(초)보다 오래된 기록은 지금 값처럼 보이지 않게 경과 시간을 함께 보인다.
     pub const STALE_SECONDS: i64 = 3600;
     pub const RECORDED_HINT: &'static str = "Live usage could not be read, so this is the last value recorded in a Codex session. Sign in again in this account if it continues.";
@@ -243,6 +240,12 @@ impl UsageBook {
         self.selected.values()
     }
 
+    /// 고른 등록 계정 가운데 지금 쥔 계정 목록(`profiles`)에 없는 것이 있는지.
+    /// 앱이 떠 있는 동안 계정을 새로 추가해 아직 목록을 다시 읽지 않았을 때, `refresh`가 목록을 다시 읽어 그 계정을 지운 계정으로 오판하지 않게 한다.
+    pub fn has_unlisted_selection(&self) -> bool {
+        self.selected.values().filter_map(profile_id).any(|id| !self.profiles.iter().any(|profile| profile.id == id))
+    }
+
     /// 지금 보는 터미널의 범위로 선택을 바꾼다. 터미널이 에이전트도 계정 터미널도 아니면 None이다.
     ///
     /// 미등록 폴더는 그 터미널에서 잠깐 쓰는 범위다. 다른 범위로 옮기면 그 전에 고른 범위로 되돌려 상태 줄에 남지 않게 한다.
@@ -293,7 +296,7 @@ impl UsageBook {
         Change { redraw: key_changed || unlinked, reread: key_changed, save: self.persist_selection() }
     }
 
-    /// 지난 실행의 도구별 마지막 선택을 되살린다. 앱을 다시 켜도 상태 줄에 Claude·Codex가 각각 남게 하기 위해서다.
+    /// 지난 실행의 도구별 마지막 선택을 되살린다. 앱을 다시 켜도 상태 줄에 도구별 선택이 각각 남게 하기 위해서다.
     ///
     /// 이번 실행에서 이미 고른 도구는 덮지 않는다. 다른 도구의 항목, 미등록 폴더, 터미널 판정 연결은 받지 않는다.
     /// 계정 목록을 이미 읽었으면 지워진 계정은 바로 버리고, 아직이면 처음 읽을 때 버린다.
@@ -807,7 +810,7 @@ pub struct GroupView {
     pub value: ValueView,
 }
 
-/// 상태 줄에 보일 묶음들: 도구별 마지막 선택(`current`로 다듬은 것)에서 켜진 도구만, Claude 다음 Codex 순서로 만든다.
+/// 상태 줄에 보일 묶음들: 도구별 마지막 선택(`current`로 다듬은 것)에서 켜진 도구만, `PROVIDERS` 순서로 만든다.
 pub fn bar_groups(
     book: &UsageBook,
     enabled: &dyn Fn(&str) -> bool,
@@ -874,6 +877,29 @@ pub fn search_visible(
     query: &str,
 ) -> bool {
     n_profiles >= UsageScopes::N_SEARCH_THRESHOLD || !query.is_empty()
+}
+
+/// 사용량 목록 팝업의 열 수와 폭(물리 픽셀).
+///
+/// 도구 절이 둘 이상이고 창 폭에 여유가 있으면 도구별 절을 옆으로 나란히(최대 3열) 놓아
+/// 스크롤 없이 모든 도구를 한눈에 본다. 창이 좁거나 절이 하나면 1열 폭으로 줄인다.
+pub fn popup_layout(
+    n_sections: usize,
+    viewport_width: f32,
+    zoom: f32,
+) -> (usize, f32) {
+    use crate::theme::usage_popup as size;
+    let zoom = zoom.max(0.01);
+    let available = (viewport_width / zoom - 2.0 * size::RIGHT_MARGIN).max(0.0);
+    let max_columns = n_sections.min(UsageScopes::PROVIDERS.len());
+    for columns in (2..=max_columns).rev() {
+        let needed =
+            columns as f32 * size::COLUMN_WIDTH + (columns - 1) as f32 * size::SECTION_GAP + 2.0 * size::PADDING;
+        if available >= needed {
+            return (columns, needed * zoom);
+        }
+    }
+    (1, size::WIDTH.min(available) * zoom)
 }
 
 fn environment_text(
@@ -961,10 +987,8 @@ pub enum BarMode {
 pub fn group_width(group: &GroupView) -> f32 {
     let name_width =
         (group.name.chars().count() as f32 * usage_compact::CHAR_WIDTH).min(usage_group::ACCOUNT_NAME_MAX_WIDTH);
-    let mark_width = usage_group::source_mark(&group.provider).map_or(0.0, |mark| mark.size + usage_group::GAP);
     let head = usage_group::PADDING_LEFT
         + usage_group::PADDING_RIGHT
-        + mark_width
         + group.title.chars().count() as f32 * usage_compact::CHAR_WIDTH
         + usage_group::GAP
         + name_width;
@@ -1757,5 +1781,27 @@ mod tests {
         assert_eq!(scope_key(&Scope::provider("codex")), "codex:default");
         assert_eq!(provider_title("codex"), "Codex");
         assert_eq!(provider_title("bash"), "");
+    }
+
+    #[test]
+    fn test_unlisted_selection_detects_a_newly_added_profile_until_profiles_include_it() {
+        let added = profile("g", "agy", "Antigravity 1");
+        let mut book = book_with(Vec::new());
+        assert!(!book.has_unlisted_selection());
+        book.select(Some(Scope::provider("agy")));
+        assert!(!book.has_unlisted_selection(), "the default CLI is not a saved profile");
+        book.select(Some(Scope::of_profile(&added)));
+        assert!(book.has_unlisted_selection());
+        book.apply_profiles(Some(vec![added]));
+        assert!(!book.has_unlisted_selection());
+    }
+
+    #[test]
+    fn test_popup_layout_places_three_sections_side_by_side_on_wide_windows_and_falls_back_on_narrow_ones() {
+        assert_eq!(popup_layout(3, 1440.0, 1.0).0, 3);
+        assert_eq!(popup_layout(3, 1000.0, 1.0).0, 2);
+        assert_eq!(popup_layout(3, 700.0, 1.0).0, 1);
+        assert_eq!(popup_layout(2, 1440.0, 1.0).0, 2);
+        assert_eq!(popup_layout(1, 1440.0, 1.0).0, 1);
     }
 }

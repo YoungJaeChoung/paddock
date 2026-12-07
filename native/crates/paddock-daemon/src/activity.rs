@@ -179,12 +179,17 @@ impl Tracker {
         std::mem::take(&mut self.needs_probe)
     }
 
-    /// 조사 결과를 반영하고, 폴더·앞쪽 프로그램·대화 중 바뀐 것이 있으면 true를 돌려준다. 읽지 못한 값(None)은 이전 값을 지우지 않는다.
+    /// 조사 결과를 반영하고, 폴더·앞쪽 프로그램·계정·대화 중 바뀐 것이 있으면 true를 돌려준다. 읽지 못한 값(None)은 이전 값을 지우지 않는다.
     pub fn apply_probe(
         &mut self,
         observed: Observed,
     ) -> bool {
-        let before = (self.cwd().map(str::to_string), self.observed.program.clone(), self.agent.clone());
+        let before = (
+            self.cwd().map(str::to_string),
+            self.observed.program.clone(),
+            self.observed.account.clone(),
+            self.agent.clone(),
+        );
         if observed.cwd.is_some() {
             self.observed.cwd = observed.cwd;
         }
@@ -195,7 +200,13 @@ impl Tracker {
             self.observed.account = observed.account;
             self.agent = observed.agent;
         }
-        before != (self.cwd().map(str::to_string), self.observed.program.clone(), self.agent.clone())
+        before
+            != (
+                self.cwd().map(str::to_string),
+                self.observed.program.clone(),
+                self.observed.account.clone(),
+                self.agent.clone(),
+            )
     }
 
     /// 지금 앞쪽 프로그램의 이름. 아직 조사하지 못했으면 None이다.
@@ -760,7 +771,15 @@ mod tests {
             tracker.apply_probe(Observed { agent: Some(seen.clone()), ..observed("claude") }),
             "the conversation was found"
         );
-        assert!(!tracker.apply_probe(Observed { agent: Some(seen), ..observed("claude") }), "nothing new");
+        assert!(!tracker.apply_probe(Observed { agent: Some(seen.clone()), ..observed("claude") }), "nothing new");
+        assert!(
+            tracker.apply_probe(Observed {
+                account: Some(Scope::of_profile(&claude_profile())),
+                agent: Some(seen),
+                ..observed("claude")
+            }),
+            "an account change with the same program is reported"
+        );
         assert!(tracker.apply_probe(Observed { cwd: Some("/proc/cwd".to_string()), ..observed("claude") }));
     }
 }

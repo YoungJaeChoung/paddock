@@ -10,7 +10,7 @@ use gpui_kit::{
 use paddock_core::agent_account::Scope;
 use paddock_core::theme::{meter, text, usage_popup as size};
 use paddock_core::usage_scopes::{
-    ACCOUNTS_FAILED, NO_MATCHING_ACCOUNTS, POPUP_HINT, PopupRow, PopupSection, ValueView, popup_sections,
+    ACCOUNTS_FAILED, NO_MATCHING_ACCOUNTS, POPUP_HINT, PopupRow, PopupSection, ValueView, popup_layout, popup_sections,
     search_visible,
 };
 
@@ -366,9 +366,9 @@ pub fn usage_popup_view(
     let popup = view.usage_popup.as_ref()?;
     let palette = colors();
     let zoom = crate::look::zoom();
-    let width = (size::WIDTH * zoom).min(viewport.0 - 2.0 * size::RIGHT_MARGIN * zoom);
-    let max_height = (size::MAX_HEIGHT * zoom).min(viewport.1 - size::VIEWPORT_HEIGHT_MARGIN * zoom);
     let sections = view.usage_popup_sections(cx);
+    let (columns, width) = popup_layout(sections.len(), viewport.0, zoom);
+    let max_height = (size::MAX_HEIGHT * zoom).min(viewport.1 - size::VIEWPORT_HEIGHT_MARGIN * zoom);
     let n_profiles = view.usage.book.profiles().len();
     let query = view.usage_popup_query(cx);
     let show_search = search_visible(n_profiles, &query);
@@ -411,29 +411,41 @@ pub fn usage_popup_view(
         .flex_col()
         .gap(zpx(size::SECTION_GAP));
     let mut index = 0;
-    for section in &sections {
-        let mut block = div()
-            .flex()
-            .flex_col()
-            .px(zpx(size::SECTION_PADDING_X))
-            .py(zpx(size::SECTION_PADDING_Y))
-            .rounded(zpx(size::SECTION_RADIUS))
-            .border_1()
-            .border_color(hsla(palette.popup_border))
-            .bg(hsla(palette.control_bg))
-            .child(
-                div()
-                    .py(zpx(4.0))
-                    .text_size(zpx(size::SECTION_TITLE_SIZE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(palette.fg_strong))
-                    .child(section.title),
-            );
-        for (position, row) in section.rows.iter().enumerate() {
-            index += 1;
-            block = block.child(row_view(row, index, popup.opening.as_deref(), position + 1 == section.rows.len(), cx));
+    for chunk in sections.chunks(columns.max(1)) {
+        let mut line = if columns > 1 {
+            div().flex().flex_row().items_start().gap(zpx(size::SECTION_GAP))
+        } else {
+            div().flex().flex_col().gap(zpx(size::SECTION_GAP))
+        };
+        for section in chunk {
+            let mut block = div()
+                .flex()
+                .flex_col()
+                .px(zpx(size::SECTION_PADDING_X))
+                .py(zpx(size::SECTION_PADDING_Y))
+                .rounded(zpx(size::SECTION_RADIUS))
+                .border_1()
+                .border_color(hsla(palette.popup_border))
+                .bg(hsla(palette.control_bg))
+                .child(
+                    div()
+                        .py(zpx(4.0))
+                        .text_size(zpx(size::SECTION_TITLE_SIZE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(palette.fg_strong))
+                        .child(section.title),
+                );
+            if columns > 1 {
+                block = block.flex_1().min_w_0();
+            }
+            for (position, row) in section.rows.iter().enumerate() {
+                index += 1;
+                block =
+                    block.child(row_view(row, index, popup.opening.as_deref(), position + 1 == section.rows.len(), cx));
+            }
+            line = line.child(block);
         }
-        rows = rows.child(block);
+        rows = rows.child(line);
     }
     if sections.is_empty() {
         rows = rows.child(hint(NO_MATCHING_ACCOUNTS));

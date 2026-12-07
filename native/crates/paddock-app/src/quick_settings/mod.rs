@@ -5,3 +5,5 @@
 pub mod model;
 #[cfg(feature = "gui")]
 pub mod panel;
+#[cfg(feature = "gui")]
+pub mod window;

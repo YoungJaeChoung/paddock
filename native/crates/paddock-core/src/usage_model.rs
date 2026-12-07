@@ -90,6 +90,32 @@ pub fn window_label(minutes: i64) -> String {
     }
 }
 
+/// 창 이름표의 표시 순서 키(분 단위 길이). 짧은 창(`5h`)이 긴 창(`week`)보다 먼저 오게 한다.
+///
+/// 길이를 알 수 없는 이름표는 뒤로 보내 원래 순서를 유지한다.
+///
+/// Examples
+/// --------
+/// | 이름표 | 키    |
+/// |--------|-------|
+/// | `45m`  | 45    |
+/// | `5h`   | 300   |
+/// | `1d`   | 1440  |
+/// | `week` | 10080 |
+pub fn window_order(label: &str) -> u64 {
+    if label == "week" {
+        10_080
+    } else if let Some(weeks) = label.strip_suffix('w').and_then(|n| n.parse::<u64>().ok()) {
+        weeks.saturating_mul(10_080)
+    } else if let Some(days) = label.strip_suffix('d').and_then(|n| n.parse::<u64>().ok()) {
+        days.saturating_mul(1_440)
+    } else if let Some(hours) = label.strip_suffix('h').and_then(|n| n.parse::<u64>().ok()) {
+        hours.saturating_mul(60)
+    } else {
+        label.strip_suffix('m').and_then(|n| n.parse::<u64>().ok()).unwrap_or(u64::MAX)
+    }
+}
+
 /// 말풍선에 쓰는 창 이름. 짧은 이름표를 풀어 쓴다.
 ///
 /// Examples
@@ -177,9 +203,12 @@ pub fn codex_windows(text: &str) -> Vec<UsageWindow> {
             }
         }
     }
-    windows.sort_by_key(|window| match window.reset {
-        Reset::At(seconds) => seconds,
-        Reset::Done | Reset::Unknown => i64::MAX,
+    windows.sort_by_key(|window| {
+        let reset = match window.reset {
+            Reset::At(seconds) => seconds,
+            Reset::Done | Reset::Unknown => i64::MAX,
+        };
+        (window_order(&window.label), reset)
     });
     windows
 }
@@ -218,13 +247,15 @@ pub fn current_windows(
     windows: &[UsageWindow],
     now_seconds: i64,
 ) -> Vec<UsageWindow> {
-    windows
+    let mut current: Vec<UsageWindow> = windows
         .iter()
         .map(|window| match window.reset {
             Reset::At(at) if at <= now_seconds => UsageWindow { used: 0, reset: Reset::Done, ..window.clone() },
             _ => window.clone(),
         })
-        .collect()
+        .collect();
+    current.sort_by_key(|window| window_order(&window.label));
+    current
 }
 
 /// 기록의 창 가운데 아직 초기화되지 않은 창이 있는지. 모든 창의 초기화 시각이 지났거나 시각을 모르면 false다.
@@ -594,5 +625,18 @@ mod tests {
         let quoted = quote_status_line_argument("/h/\"q\"/claude-statusline.cjs", false);
         let found = paddock_status_line_files(&quoted).unwrap();
         assert_eq!(found.script, "/h/\"q\"/claude-statusline.cjs", "a quoted path reads back as the same path");
+    }
+
+    #[test]
+    fn test_shorter_windows_always_appear_before_weekly_even_when_already_reset() {
+        let windows = [window("week", 40, Reset::At(300)), window("5h", 90, Reset::At(100))];
+        let current = current_windows(&windows, 200);
+        assert_eq!(current, vec![window("5h", 0, Reset::Done), window("week", 40, Reset::At(300))]);
+        let record = json!({"payload": {"type": "token_count", "rate_limits": {"limit_id": "codex",
+            "primary": {"used_percent": 41.0, "window_minutes": 10080, "resets_at": 1790846316},
+            "secondary": {"used_percent": 0.0, "window_minutes": 300, "resets_at": null}}}})
+        .to_string();
+        let parsed = codex_windows(&record);
+        assert_eq!(parsed.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(), vec!["5h", "week"]);
     }
 }
