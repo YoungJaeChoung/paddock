@@ -1,17 +1,55 @@
-//! 터미널에서 실행 중인 claude·codex가 어느 계정 폴더로 돌고 있는지 정하는 순수 규칙.
+//! 터미널에서 실행 중인 claude·codex·agy가 어느 계정 폴더로 돌고 있는지 정하는 순수 규칙.
 //!
-//! 계정은 "어느 버튼으로 연 터미널인가"가 아니라 에이전트 프로세스 자신의 환경 변수로 정한다.
+//! 계정은 "어느 버튼으로 연 터미널인가"가 아니라 에이전트 프로세스 자신의 환경 변수(agy는 명령줄의 `--gemini_dir`)로 정한다.
 //! 사용자가 터미널에서 `export CODEX_HOME=…; codex`처럼 직접 지정해도, 계정 터미널에서 다른 도구를 실행해도 같은 규칙이 적용된다.
 //! 데몬(프로세스 환경 판정)과 앱(표시할 범위 고르기)이 함께 쓰므로 운영체제 호출이 없다.
 use serde::{Deserialize, Serialize};
 
-/// 도구별로 설정 폴더를 정하는 환경 변수와 기본 폴더. 이 값이 없으면 도구는 `$HOME/<기본 폴더>`를 쓴다.
+use crate::agent_provider::{FolderBy, Providers};
+
+/// 도구의 기본 폴더(홈 기준). 계정 폴더를 알리는 값(환경 변수 또는 실행 인자)이 없으면 도구는 `$HOME/<기본 폴더>`를 쓴다.
+/// 모르는 도구면 None이다.
 fn default_folder(provider: &str) -> Option<&'static str> {
-    match provider {
-        "claude" => Some(".claude"),
-        "codex" => Some(".codex"),
-        _ => None,
+    Providers::find(provider).map(|found| found.default_folder)
+}
+
+/// 실행 인자(`argv`)에서 `옵션`이 가리킨 폴더 값을 찾는다. 같은 옵션이 여러 번 나오면 마지막 것이 이긴다(Go 플래그와 같다).
+///
+/// `--옵션=값`·`-옵션=값`·`--옵션 값`·`-옵션 값` 네 꼴을 받는다. 값이 비었거나 옵션이 없으면 None이다.
+///
+/// Examples
+/// --------
+/// | argv                                  | 결과          |
+/// |---------------------------------------|---------------|
+/// | `agy --gemini_dir=/a`                 | `/a`          |
+/// | `agy -gemini_dir=/a`                  | `/a`          |
+/// | `agy --gemini_dir /a`                 | `/a`          |
+/// | `agy --gemini_dir=/a --gemini_dir=/b` | `/b`          |
+/// | `agy --gemini_dir=`                   | None          |
+/// | `agy usage`                           | None          |
+fn argument_folder<'a>(
+    argv: &'a [String],
+    option: &str,
+) -> Option<&'a str> {
+    let name = option.trim_start_matches('-');
+    let mut found = None;
+    let mut index = 0;
+    while index < argv.len() {
+        let argument = argv[index].as_str();
+        let bare = argument.strip_prefix("--").or_else(|| argument.strip_prefix('-'));
+        if let Some(rest) = bare {
+            if let Some(value) = rest.strip_prefix(name).and_then(|tail| tail.strip_prefix('=')) {
+                found = Some(value);
+            } else if rest == name
+                && let Some(value) = argv.get(index + 1)
+            {
+                found = Some(value.as_str());
+                index += 1;
+            }
+        }
+        index += 1;
     }
+    found.filter(|value| !value.is_empty())
 }
 
 /// 미등록 폴더로 실행한 도구의 범위 이름.
@@ -138,13 +176,15 @@ pub enum Detected {
 
 /// `attribute_account`의 입력.
 pub struct AttributeInput<'a> {
-    /// `claude` 또는 `codex`. 다른 값이면 결과는 None이다.
+    /// 계정을 지원하는 도구 이름(`claude`·`codex`·`agy`). 다른 값이면 결과는 None이다.
     pub provider: &'a str,
     /// 에이전트가 도는 환경.
     pub runtime: Runtime,
     /// WSL 배포판 이름. 모르면 빈 글자이고, 그때는 배포판을 비교하지 않는다.
     pub wsl_distribution: &'a str,
     pub env: &'a AccountEnv,
+    /// 에이전트 프로세스의 명령줄. 계정 폴더를 실행 인자로 받는 도구(`agy`)만 여기서 폴더를 읽는다.
+    pub argv: &'a [String],
     pub profiles: &'a [AccountProfile],
     /// 계정 → 그 실행 환경에서 본 계정 폴더 경로.
     pub profile_directory: &'a dyn Fn(&AccountProfile) -> String,
@@ -157,7 +197,7 @@ pub struct AttributeInput<'a> {
 /// 실행 중인 에이전트가 쓰는 계정을 정한다. 계정 표시·사용량·대화 식별이 모두 이 결과를 따른다.
 ///
 /// 판정 규칙(앞에서 맞는 것이 결과):
-/// 1. 계정 변수가 없거나 그 실행 환경의 기본 폴더(`$HOME/.codex`·`$HOME/.claude`, 또는 `default_directories`)와 같으면 기본 CLI.
+/// 1. 계정 폴더 값(환경 변수 또는 agy의 `--gemini_dir` 인자)이 없거나 그 실행 환경의 기본 폴더(`$HOME/.codex`·`$HOME/.claude`·`$HOME/.gemini`, 또는 `default_directories`)와 같으면 기본 CLI.
 /// 2. 등록 계정 폴더와 실제 경로가 같고 도구·실행 환경(native/wsl)·WSL 배포판이 맞으면 그 계정.
 ///    배포판을 모르면(빈 글자) 배포판은 비교하지 않는다.
 /// 3. 그 밖의 폴더는 미등록 폴더. 기본 CLI의 사용량이나 계정을 빌려 쓰지 않는다.
@@ -171,15 +211,30 @@ pub struct AttributeInput<'a> {
 /// | `<config>/agent-profiles/<codex 계정 id>/codex`    | `Profile(계정)`   |
 /// | `<config>/agent-profiles/<claude 계정 id>/claude`  | `Custom`          |
 /// | `/tmp/other`                                      | `Custom`          |
+/// | (agy) 인자 없음 또는 `--gemini_dir=$HOME/.gemini`  | `Default`         |
+/// | (agy) `--gemini_dir=<config>/agent-profiles/<agy 계정 id>/agy` | `Profile(계정)` |
 pub fn attribute_account(input: &AttributeInput) -> Option<Detected> {
-    let folder = default_folder(input.provider)?;
+    let provider = Providers::find(input.provider)?;
+    let folder = provider.default_folder;
     let canonical = |file: &str| {
         let normalized = normalize_path(file);
         if normalized.is_empty() { normalized } else { normalize_path(&(input.real_path)(&normalized)) }
     };
-    let variable = input.env.config_dir_of(input.provider).filter(|value| !value.is_empty());
-    let configured = variable.map(canonical).unwrap_or_default();
     let home = normalize_path(input.env.home.as_deref().unwrap_or(""));
+    // 도구가 받은 폴더 값: 환경 변수 꼴은 프로세스 환경에서, 인자 꼴은 명령줄에서 읽는다. 인자의 상대 경로는 홈 아래로 본다.
+    let variable: Option<String> = match provider.folder_by {
+        FolderBy::Environment(_) => {
+            input.env.config_dir_of(input.provider).filter(|value| !value.is_empty()).map(str::to_string)
+        }
+        FolderBy::Argument(option) => argument_folder(input.argv, option).map(|value| {
+            if value.starts_with('/') || home.is_empty() {
+                value.to_string()
+            } else {
+                format!("{}/{value}", home.trim_end_matches('/'))
+            }
+        }),
+    };
+    let configured = variable.as_deref().map(canonical).unwrap_or_default();
     let home_default = (!home.is_empty()).then(|| format!("{}/{folder}", if home == "/" { "" } else { &home }));
     let defaults: Vec<String> = home_default
         .iter()
@@ -375,10 +430,36 @@ mod tests {
             runtime: Runtime::Native,
             wsl_distribution: "",
             env,
+            argv: &[],
             profiles: &profiles(),
             profile_directory: &native_directory,
             default_directories,
             real_path,
+        })
+    }
+
+    fn work_agy() -> AccountProfile {
+        profile("44444444-4444-4444-8444-444444444444", "agy", "Work Agy", Runtime::Native, None)
+    }
+
+    fn attribute_agy(
+        argv: &[&str],
+        home: Option<&str>,
+    ) -> Option<Detected> {
+        let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+        let mut all = profiles();
+        all.push(work_agy());
+        let env = AccountEnv { home: home.map(str::to_string), ..AccountEnv::default() };
+        attribute_account(&AttributeInput {
+            provider: "agy",
+            runtime: Runtime::Native,
+            wsl_distribution: "",
+            env: &env,
+            argv: &argv,
+            profiles: &all,
+            profile_directory: &native_directory,
+            default_directories: &[],
+            real_path: &identity,
         })
     }
 
@@ -433,6 +514,55 @@ mod tests {
     }
 
     #[test]
+    fn test_aa_agy_takes_the_account_folder_from_the_command_line_and_judges_it_like_the_other_tools() {
+        let default = Some(Detected::Default { profile: None });
+        let home = Some("/home/me");
+        let account = format!("--gemini_dir={}", native_directory(&work_agy()));
+        // 등록 계정 폴더는 그 계정이다.
+        assert_eq!(attribute_agy(&["agy", &account], home), Some(Detected::Profile(work_agy())));
+        assert_eq!(
+            attribute_agy(&["agy", "-gemini_dir", &native_directory(&work_agy())], home),
+            Some(Detected::Profile(work_agy()))
+        );
+        assert_eq!(
+            attribute_agy(&["agy", "--gemini_dir", &native_directory(&work_agy())], None),
+            Some(Detected::Profile(work_agy()))
+        );
+        // 인자가 없거나 기본 폴더면 기본 CLI다. 상대 경로는 홈 아래로 본다.
+        assert_eq!(attribute_agy(&["agy"], home), default);
+        assert_eq!(attribute_agy(&["agy", "usage"], home), default);
+        assert_eq!(attribute_agy(&["agy", "--gemini_dir=/home/me/.gemini"], home), default);
+        assert_eq!(attribute_agy(&["agy", "--gemini_dir=.gemini"], home), default);
+        assert_eq!(attribute_agy(&["agy", "--gemini_dir="], home), default);
+        // 다른 폴더·홈을 모르는 상대 경로는 미등록 폴더다. 같은 옵션이 반복되면 마지막이 이긴다.
+        assert_eq!(attribute_agy(&["agy", "--gemini_dir=/tmp/other"], home), Some(Detected::Custom));
+        assert_eq!(attribute_agy(&["agy", "--gemini_dir=.probe"], home), Some(Detected::Custom));
+        assert_eq!(attribute_agy(&["agy", "--gemini_dir=.probe"], None), Some(Detected::Custom));
+        assert_eq!(attribute_agy(&["agy", &account, "--gemini_dir=/tmp/other"], home), Some(Detected::Custom));
+        // Claude 계정 폴더를 agy에 준 경우는 그 계정이 아니다.
+        let claude = format!("--gemini_dir={}", native_directory(&work_claude()));
+        assert_eq!(attribute_agy(&["agy", &claude], home), Some(Detected::Custom));
+        // 환경 변수는 agy 판정에 쓰이지 않는다.
+        assert_eq!(attribute_plain("agy", &[("HOME", "/home/me"), ("CODEX_HOME", "/tmp/other")]), default);
+    }
+
+    #[test]
+    fn test_aa_agy_in_another_tools_account_terminal_is_the_agy_default_scope() {
+        let scope = running_scope(&ScopeInput {
+            program: Some("agy"),
+            launch_profile: Some(&work_claude()),
+            detected: Some(&Detected::Default { profile: None }),
+        });
+        assert_eq!(scope, Some(Scope::provider("agy")));
+        let own = running_scope(&ScopeInput {
+            program: Some("agy"),
+            launch_profile: Some(&work_claude()),
+            detected: Some(&Detected::Profile(work_agy())),
+        });
+        assert_eq!(own, Some(Scope::of_profile(&work_agy())));
+    }
+
+    #[test]
     fn test_aa04_a_registered_folder_with_the_same_real_path_is_that_account() {
         let codex_dir = native_directory(&work_codex());
         assert_eq!(
@@ -481,6 +611,7 @@ mod tests {
                 runtime: Runtime::Wsl,
                 wsl_distribution: distribution,
                 env,
+                argv: &[],
                 profiles: &all,
                 profile_directory: &wsl_directory,
                 default_directories: &[],

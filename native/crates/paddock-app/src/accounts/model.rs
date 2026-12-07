@@ -3,9 +3,10 @@
 //! 화면을 모르는 순수 규칙이라 창 없이 시험한다. 그리기는 `dialog`가, 파일 쓰기는 `store`가 맡는다.
 use paddock_core::account_profile::{checked_label, provider_name};
 use paddock_core::agent_account::{AccountProfile, Runtime};
+use paddock_core::agent_provider::Providers;
 
 /// 양식에서 고를 수 있는 도구.
-pub const PROVIDERS: [&str; 2] = ["claude", "codex"];
+pub const PROVIDERS: [&str; 3] = Providers::IDS;
 
 /// 이 컴퓨터에서 계정을 돌릴 곳 하나(이 컴퓨터 또는 WSL 배포판).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +194,11 @@ mod tests {
             runtime: Runtime::Native,
             wsl_distribution: None,
         }
+    }
+
+    #[test]
+    fn test_the_form_offers_three_tools_in_the_provider_table_order() {
+        assert_eq!(PROVIDERS, ["claude", "codex", "agy"]);
     }
 
     #[test]

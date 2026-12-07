@@ -265,7 +265,7 @@ fn options_list(
     list
 }
 
-/// 켬/끔 줄(에이전트 완료 소리, 터미널 선택 자동 복사, 상태 줄 항목 셋).
+/// 켬/끔 줄(에이전트 완료 소리, 터미널 선택 자동 복사, 상태 줄 항목 넷).
 fn toggle_row(
     row: Row,
     on: bool,
@@ -275,6 +275,7 @@ fn toggle_row(
         Row::CopyOnSelection => "quick-copy-on-selection",
         Row::ClaudeUsage => "quick-status-claude",
         Row::CodexUsage => "quick-status-codex",
+        Row::AgyUsage => "quick-status-agy",
         Row::Memory => "quick-status-memory",
         Row::MemoryNotice => "quick-memory-notice",
         _ => "quick-sound",
@@ -286,7 +287,9 @@ fn toggle_row(
                 cx.stop_propagation();
                 match row {
                     Row::CopyOnSelection => this.quick_toggle_copy_on_selection(window, cx),
-                    Row::ClaudeUsage | Row::CodexUsage | Row::Memory => this.quick_toggle_status_item(row, window, cx),
+                    Row::ClaudeUsage | Row::CodexUsage | Row::AgyUsage | Row::Memory => {
+                        this.quick_toggle_status_item(row, window, cx)
+                    }
                     Row::MemoryNotice => this.quick_toggle_memory_notice(window, cx),
                     _ => this.quick_toggle_sound(window, cx),
                 }
@@ -400,6 +403,7 @@ pub fn quick_panel(
             | Row::DoneSound
             | Row::ClaudeUsage
             | Row::CodexUsage
+            | Row::AgyUsage
             | Row::Memory
             | Row::MemoryNotice
             | Row::MemoryNoticeMinimumMb
@@ -453,7 +457,7 @@ pub fn quick_panel(
                 }
                 Row::CopyOnSelection => panel.child(toggle_row(row, appearance.copy_on_selection, cx)),
                 Row::DoneSound => panel.child(toggle_row(row, values.agent_done_sound(), cx)),
-                Row::ClaudeUsage | Row::CodexUsage | Row::Memory => {
+                Row::ClaudeUsage | Row::CodexUsage | Row::AgyUsage | Row::Memory => {
                     let item_key = row.status_item_key().unwrap_or_default();
                     panel.child(toggle_row(row, values.status_item(item_key), cx))
                 }

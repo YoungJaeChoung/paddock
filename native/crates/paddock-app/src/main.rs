@@ -45,7 +45,7 @@ fn main() {
         open_main_window(cx);
     });
     // 앱이 끝날 때 돌고 있던 사용량 조회의 자식 프로세스를 남기지 않는다.
-    paddock_app::usage::codex::terminate_all();
+    paddock_app::usage::child::terminate_all();
 }
 
 fn window_options(cx: &App) -> WindowOptions {

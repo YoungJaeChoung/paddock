@@ -60,8 +60,8 @@ use crate::look::colors;
 pub use crate::overlay::Overlay;
 use crate::windows::DetachedHandle;
 
-/// 상태 줄 묶음 캐시의 열쇠: book 변경 번호, 분 단위 현재 시각, 켜진 도구(Claude·Codex).
-type BarKey = (u64, i64, bool, bool);
+/// 상태 줄 묶음 캐시의 열쇠: book 변경 번호, 분 단위 현재 시각, 켜진 도구(Claude·Codex·Antigravity).
+type BarKey = (u64, i64, bool, bool, bool);
 use crate::panes::pane_area;
 use crate::quick_settings::model::{Field, QuickState, Row, setting_of};
 use crate::quick_settings::panel::quick_panel;
@@ -2800,7 +2800,7 @@ impl WorkWindow {
     fn usage_bar_groups(&self) -> Rc<Vec<paddock_core::usage_scopes::GroupView>> {
         let now = chrono::Utc::now().timestamp();
         let items = self.usage.items;
-        let key: BarKey = (self.usage.book.n_changes(), now / 60, items.claude, items.codex);
+        let key: BarKey = (self.usage.book.n_changes(), now / 60, items.claude, items.codex, items.agy);
         let cached = self
             .bar_cache
             .borrow()
@@ -2828,12 +2828,13 @@ impl WorkWindow {
         let mode = self.usage_mode.get();
         let on = |value: bool| if value { "on" } else { "off" };
         let mut lines = vec![format!(
-            "usage mode={} button={} items=claude:{},codex:{},memory:{} reading={} {}",
+            "usage mode={} button={} items=claude:{},codex:{},memory:{},agy:{} reading={} {}",
             if mode == BarMode::Compact { "compact" } else { "full" },
-            if compact_button_visible(mode, &groups, items.claude || items.codex) { "yes" } else { "no" },
+            if compact_button_visible(mode, &groups, items.any_usage()) { "yes" } else { "no" },
             on(items.claude),
             on(items.codex),
             on(items.memory),
+            on(items.agy),
             if self.usage.is_reading() { "yes" } else { "no" },
             if groups.is_empty() {
                 "groups=none".to_string()
@@ -3849,6 +3850,7 @@ impl WorkWindow {
                 let item_key = match *item {
                     "claude" => Some(key::STATUS_BAR_CLAUDE),
                     "codex" => Some(key::STATUS_BAR_CODEX),
+                    "agy" => Some(key::STATUS_BAR_AGY),
                     "memory" => Some(key::STATUS_BAR_MEMORY),
                     _ => None,
                 };

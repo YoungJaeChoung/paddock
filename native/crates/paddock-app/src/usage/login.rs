@@ -52,8 +52,10 @@ pub fn saved_logins(
                 cache.get(&profile.id).filter(|(at, _)| at.elapsed() < CACHE).map(|(_, login)| login.clone())
             });
             let login = cached.unwrap_or_else(|| {
-                let login =
-                    resolve_profile(&profile, context).ok().and_then(|dirs| login_in_file(provider, &dirs.login_file));
+                let login = resolve_profile(&profile, context)
+                    .ok()
+                    .and_then(|dirs| dirs.login_file)
+                    .and_then(|file| login_in_file(provider, &file));
                 if let Ok(mut cache) = CACHE_BY_ACCOUNT.lock() {
                     cache.insert(profile.id.clone(), (Instant::now(), login.clone()));
                 }
@@ -116,7 +118,7 @@ pub fn link_of_terminal(
         distribution = Some(name);
         std::path::PathBuf::from(mapping.to_local(&linux)?)
     } else {
-        super::files::native_default_login_file(provider)
+        super::files::native_default_login_file(provider)?
     };
     let source = DefaultLogin { login: login_in_file(provider, &file), runtime, wsl_distribution: distribution };
     link_of(provider, &[source], context)
@@ -128,13 +130,18 @@ mod tests {
 
     use super::*;
     use crate::test_support::TempHome;
+    use crate::usage::agy::AgyReader;
     use crate::usage::codex::CodexReader;
 
     const MAIN: &str = "11111111-1111-4111-8111-111111111111";
     const OTHER: &str = "22222222-2222-4222-8222-222222222222";
 
     fn context() -> ReadContext {
-        ReadContext { wsl: Box::new(|_| None), codex: std::sync::Arc::new(CodexReader::default()) }
+        ReadContext {
+            wsl: Box::new(|_| None),
+            codex: std::sync::Arc::new(CodexReader::default()),
+            agy: std::sync::Arc::new(AgyReader::default()),
+        }
     }
 
     fn write(

@@ -1,4 +1,4 @@
-//! 사용량 기록 읽기: 계정 폴더의 `paddock-usage/claude.json`, Codex 세션 기록, 기본 CLI의 기록 위치.
+//! 사용량 기록 읽기: 계정 폴더의 `paddock-usage/claude.json`, Codex 세션 기록, Antigravity 실시간 조회, 기본 CLI의 기록 위치.
 //!
 //! 모두 읽기만 하고 파일을 만들지 않는다. 대화 내용은 한도 줄 말고는 읽지 않고, 결과에 담지 않는다.
 //! 링크로 바뀐 폴더·파일은 거부한다 — 계정 폴더 밖의 파일을 사용량으로 읽지 않게 한다. 파일이 없는 것은 아직 기록이 없다는 뜻이라 오류가 아니다.
@@ -6,14 +6,17 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use paddock_core::account_login::{WslMapping, default_config_dir, default_login_file};
+use paddock_core::account_login::{WslMapping, default_config_dir, default_login_file, login_file_name};
 use paddock_core::agent_account::{AccountProfile, Runtime, Scope};
-use paddock_core::codex_usage::{CodexEnv, LookupFailed, read_available};
+use paddock_core::agent_provider::{FolderBy, Providers};
+use paddock_core::agy_usage::{AgyEnv, AgyUsage};
+use paddock_core::codex_usage::{CodexEnv, LookupFailed, pick_reading, read_available};
 use paddock_core::usage_model::{ClaudeState, Reading, claude_windows, codex_windows};
 use paddock_core::usage_scopes::Snapshot;
 use paddock_protocol::shared_config::config_dir;
 use serde_json::Value;
 
+use super::agy::AgyReader;
 use super::codex::CodexReader;
 use super::login::{claude_default_logins, codex_default_logins, link_of};
 use crate::accounts::store::read_profiles;
@@ -182,10 +185,11 @@ fn claude_state() -> Result<ClaudeState, Unreadable> {
 /// 배포판 이름(None이면 기본 배포판)으로 그 이름과 홈 폴더 경로 규칙을 얻는 함수. WSL이 없거나 읽지 못하면 None을 돌려준다.
 pub type WslLookup = Box<dyn Fn(Option<&str>) -> Option<(String, WslMapping)> + Send + Sync>;
 
-/// 읽기 환경: WSL 배포판의 홈 폴더를 알려 주는 함수와 Codex 실시간 조회기.
+/// 읽기 환경: WSL 배포판의 홈 폴더를 알려 주는 함수와 Codex·Antigravity 실시간 조회기.
 pub struct ReadContext {
     pub wsl: WslLookup,
     pub codex: std::sync::Arc<CodexReader>,
+    pub agy: std::sync::Arc<AgyReader>,
 }
 
 /// 등록 계정 하나의 폴더들.
@@ -196,7 +200,8 @@ pub struct ProfileDirs {
     /// 이 앱이 읽는 경로들.
     pub usage_dir: PathBuf,
     pub sessions_dir: PathBuf,
-    pub login_file: PathBuf,
+    /// 로그인 정보 파일. 그런 파일이 없는 도구면 None이다.
+    pub login_file: Option<PathBuf>,
 }
 
 /// 등록 계정의 폴더를 정하고 링크·종류를 확인한다. 읽는 것만 하고 폴더를 만들지 않는다.
@@ -207,7 +212,7 @@ pub fn resolve_profile(
     profile: &AccountProfile,
     context: &ReadContext,
 ) -> Result<ProfileDirs, Unreadable> {
-    let login_name = if profile.provider == "claude" { ".claude.json" } else { "auth.json" };
+    let login_name = login_file_name(&profile.provider);
     let dirs;
     let managed: Vec<PathBuf>;
     if profile.runtime == Runtime::Wsl {
@@ -226,7 +231,7 @@ pub fn resolve_profile(
         dirs = ProfileDirs {
             usage_dir: local(&format!("{config}/paddock-usage"))?,
             sessions_dir: local(&format!("{config}/sessions"))?,
-            login_file: local(&format!("{config}/{login_name}"))?,
+            login_file: login_name.map(|name| local(&format!("{config}/{name}"))).transpose()?,
             config_dir: config,
         };
     } else {
@@ -236,7 +241,7 @@ pub fn resolve_profile(
         dirs = ProfileDirs {
             usage_dir: config.join("paddock-usage"),
             sessions_dir: config.join("sessions"),
-            login_file: config.join(login_name),
+            login_file: login_name.map(|name| config.join(name)),
             config_dir: config.to_string_lossy().into_owned(),
         };
     }
@@ -256,16 +261,17 @@ pub fn read_claude_profile(dirs: &ProfileDirs) -> Result<Reading, Unreadable> {
 
 /// 이 컴퓨터의 기본 CLI 설정 폴더: 앱 프로세스의 계정 변수(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)와 홈 폴더로 정한다.
 pub fn native_default_config_dir(provider: &str) -> PathBuf {
-    let variable = if provider == "claude" { "CLAUDE_CONFIG_DIR" } else { "CODEX_HOME" };
-    let configured = std::env::var(variable).ok();
+    let configured = match Providers::find(provider).map(|found| found.folder_by) {
+        Some(FolderBy::Environment(variable)) => std::env::var(variable).ok(),
+        Some(FolderBy::Argument(_)) | None => None,
+    };
     let home = std::env::home_dir().map(|home| home.to_string_lossy().into_owned());
     default_config_dir(provider, configured.as_deref(), home.as_deref()).map(PathBuf::from).unwrap_or_default()
 }
 
-/// 이 컴퓨터의 기본 CLI 로그인 정보 파일.
-pub fn native_default_login_file(provider: &str) -> PathBuf {
-    let name = if provider == "claude" { ".claude.json" } else { "auth.json" };
-    native_default_config_dir(provider).join(name)
+/// 이 컴퓨터의 기본 CLI 로그인 정보 파일. 로그인 정보 파일이 없는 도구면 None이다.
+pub fn native_default_login_file(provider: &str) -> Option<PathBuf> {
+    login_file_name(provider).map(|name| native_default_config_dir(provider).join(name))
 }
 
 /// 기본 Claude 기록 한 곳.
@@ -285,7 +291,7 @@ pub fn claude_sources(
 ) -> Vec<ClaudeSource> {
     let mut sources = vec![ClaudeSource {
         usage_file: config_dir().join("usage").join("claude.json"),
-        login_file: native_default_login_file("claude"),
+        login_file: native_default_login_file("claude").unwrap_or_default(),
         runtime: Runtime::Native,
         wsl_distribution: None,
     }];
@@ -348,6 +354,35 @@ pub fn codex_default_envs(
     envs
 }
 
+/// 기본 Antigravity 환경: 이 컴퓨터의 `~/.gemini`, Windows 앱이면 기본 WSL 배포판의 `~/.gemini`도 함께.
+///
+/// 기본 폴더는 CLI가 스스로 정하므로 `gemini_dir`은 비워 둔다(폴더 인자 없이 조회한다).
+pub fn agy_default_envs(
+    context: &ReadContext,
+    host_is_windows: bool,
+) -> Vec<AgyEnv> {
+    let default_folder = Providers::find("agy").map(|provider| provider.default_folder).unwrap_or_default();
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut envs = vec![AgyEnv {
+        runtime: Runtime::Native,
+        wsl_distribution: None,
+        gemini_dir: None,
+        data_dir: home.join(default_folder).join("antigravity-cli").to_string_lossy().into_owned(),
+    }];
+    if host_is_windows && let Some((distribution, mapping)) = (context.wsl)(None) {
+        let linux_home = mapping.linux_home.trim_end_matches('/');
+        if let Some(data_dir) = mapping.to_local(&format!("{linux_home}/{default_folder}/antigravity-cli")) {
+            envs.push(AgyEnv {
+                runtime: Runtime::Wsl,
+                wsl_distribution: Some(distribution),
+                gemini_dir: None,
+                data_dir,
+            });
+        }
+    }
+    envs
+}
+
 /// 환경 하나의 세션 기록 읽기.
 fn recorded(env: &CodexEnv) -> Result<Reading, LookupFailed> {
     recorded_codex(&[PathBuf::from(&env.sessions_dir)]).map_err(|Unreadable| LookupFailed)
@@ -366,7 +401,7 @@ pub fn read_scope(
     let unavailable = Snapshot::Unavailable { message: None, removed: false };
     let result: Result<Reading, Unreadable> = match (&scope.profile, scope.provider.as_str()) {
         (Some(profile), "claude") => resolve_profile(profile, context).and_then(|dirs| read_claude_profile(&dirs)),
-        (Some(profile), _) => resolve_profile(profile, context).and_then(|dirs| {
+        (Some(profile), "codex") => resolve_profile(profile, context).and_then(|dirs| {
             let env = CodexEnv {
                 runtime: profile.runtime,
                 wsl_distribution: profile.wsl_distribution.clone(),
@@ -410,13 +445,39 @@ pub fn read_scope(
                 reading
             })
         }
-        (None, _) => {
+        (Some(profile), "agy") => resolve_profile(profile, context).and_then(|dirs| {
+            // 로그인·대화 폴더(`antigravity-cli`)는 계정 폴더 바로 아래라 `usage_dir`의 부모가 계정 폴더다.
+            let account_dir = dirs.usage_dir.parent().ok_or(Unreadable)?;
+            let env = AgyEnv {
+                runtime: profile.runtime,
+                wsl_distribution: profile.wsl_distribution.clone(),
+                gemini_dir: Some(dirs.config_dir.clone()),
+                data_dir: account_dir.join("antigravity-cli").to_string_lossy().into_owned(),
+            };
+            context.agy.read(&env).map_err(|LookupFailed| Unreadable)
+        }),
+        (None, "codex") => {
             let envs = codex_default_envs(context, host_is_windows);
             let mut reading =
                 read_available(&envs, now_seconds, &mut |env| context.codex.read(env), &mut |env| recorded(env));
             reading.account = link_of("codex", &codex_default_logins(&envs), context);
             Ok(reading)
         }
+        (None, "agy") => {
+            // 환경마다 읽어 믿을 값 하나를 고른다. 한 환경이 실패해도 다른 환경의 값을 가리지 않는다.
+            let readings: Vec<Reading> = agy_default_envs(context, host_is_windows)
+                .iter()
+                .map(|env| {
+                    context.agy.read(env).unwrap_or_else(|LookupFailed| Reading {
+                        error: Some(AgyUsage::UNAVAILABLE.to_string()),
+                        ..Reading::default()
+                    })
+                })
+                .collect();
+            Ok(pick_reading(&readings, now_seconds))
+        }
+        // 모르는 도구는 값을 읽을 곳이 없다. Codex 조회기로 떨어지지 않게 읽지 못함으로 끝낸다.
+        (_, _) => Err(Unreadable),
     };
     match result {
         Ok(reading) => match &reading.error {
@@ -443,7 +504,11 @@ mod tests {
     }
 
     fn context() -> ReadContext {
-        ReadContext { wsl: Box::new(|_| None), codex: std::sync::Arc::new(CodexReader::default()) }
+        ReadContext {
+            wsl: Box::new(|_| None),
+            codex: std::sync::Arc::new(CodexReader::default()),
+            agy: std::sync::Arc::new(AgyReader::default()),
+        }
     }
 
     fn profile(
@@ -670,5 +735,45 @@ mod tests {
         let reading = read_claude_default(&sources).unwrap();
         assert_eq!((reading.windows[0].used, reading.windows[0].reset), (70, Reset::At(9999999999)));
         assert_eq!(reading.updated_at, Some(300));
+    }
+
+    #[test]
+    fn test_an_unknown_provider_scope_is_unreadable_instead_of_falling_through_to_codex() {
+        let _home = TempHome::new();
+        let account = profile("x1", "bash");
+        for scope in [Scope::of_profile(&account), Scope::provider("bash")] {
+            assert_eq!(
+                read_scope(&scope, &context(), false, 1000),
+                Snapshot::Unavailable { message: None, removed: false }
+            );
+        }
+    }
+
+    #[test]
+    fn test_an_agy_scope_never_reaches_the_codex_lookup_and_a_folder_the_cli_never_opened_reads_as_empty() {
+        let _home = TempHome::new();
+        let account = profile("g1", "agy");
+        let expected = Snapshot::Ready(Reading::default());
+        // Codex 조회기였다면 CLI가 없어 읽지 못함이 된다. Antigravity 폴더가 없으면 프로세스 없이 빈 읽기 결과다.
+        assert_eq!(read_scope(&Scope::of_profile(&account), &context(), false, 1000), expected);
+        assert_eq!(read_scope(&Scope::provider("agy"), &context(), false, 1000), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_an_agy_account_and_the_default_agy_each_read_their_own_folder() {
+        let home = TempHome::new();
+        let account = profile("g1", "agy");
+        let bin = home.dir.path().join("bin");
+        write(
+            &bin.join("agy"),
+            "#!/bin/bash\ncase \"$*\" in\n  *--gemini_dir=*) echo '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.9}]}]}}}';;\n  *) echo '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.5}]}]}}}';;\nesac\n",
+        );
+        std::fs::set_permissions(bin.join("agy"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        write(&home.dir.path().join(".profile"), &format!("export PATH='{}':\"$PATH\"\n", bin.display()));
+        std::fs::create_dir_all(account_dir(&account).join("antigravity-cli")).unwrap();
+        std::fs::create_dir_all(home.dir.path().join(".gemini/antigravity-cli")).unwrap();
+        assert_eq!(used(&read_scope(&Scope::of_profile(&account), &context(), false, 1000)), Some(10));
+        assert_eq!(used(&read_scope(&Scope::provider("agy"), &context(), false, 1000)), Some(50));
     }
 }

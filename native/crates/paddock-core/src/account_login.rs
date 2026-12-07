@@ -179,8 +179,17 @@ pub fn default_login_file(
     config_dir: Option<&str>,
     home: Option<&str>,
 ) -> Option<String> {
-    let name = if provider == "claude" { ".claude.json" } else { "auth.json" };
+    let name = login_file_name(provider)?;
     default_config_dir(provider, config_dir, home).map(|dir| format!("{}/{name}", dir.trim_end_matches('/')))
+}
+
+/// 도구의 로그인 정보 파일 이름(설정 폴더 안): `claude` → `.claude.json`, `codex` → `auth.json`. 로그인 정보 파일이 없는 도구면 None이다.
+pub fn login_file_name(provider: &str) -> Option<&'static str> {
+    match provider {
+        "claude" => Some(".claude.json"),
+        "codex" => Some("auth.json"),
+        _ => None,
+    }
 }
 
 /// 기본 환경(이 컴퓨터·WSL) 하나의 로그인 식별자와 실행 환경.

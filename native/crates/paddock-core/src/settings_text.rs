@@ -39,6 +39,8 @@ pub mod key {
     pub const STATUS_BAR_CLAUDE: &str = "paddock.statusBar.claude";
     /// 상태 줄에 Codex 사용량 묶음을 보일지(기본 켬).
     pub const STATUS_BAR_CODEX: &str = "paddock.statusBar.codex";
+    /// 상태 줄에 Antigravity 사용량 묶음을 보일지(기본 켬).
+    pub const STATUS_BAR_AGY: &str = "paddock.statusBar.agy";
     /// 상태 줄에 Memory 묶음을 보일지(기본 켬).
     pub const STATUS_BAR_MEMORY: &str = "paddock.statusBar.memory";
     /// 메모리가 부족할 때 Claude Code 에이전트에게 알리는 훅을 Paddock 전용 Claude 설정에 넣을지(기본 끔).

@@ -22,7 +22,7 @@ impl HistoryLimits {
     /// 저장하는 환경 변수. 계정 폴더와 WSL 표지만 둔다 — 로그인 키 같은 값은 파일에 남기지 않는다.
     pub const ENVIRONMENT: [&'static str; 4] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "WSLENV", "PADDOCK_TERMINAL"];
     /// 대화로 알아볼 수 있는 에이전트. 앞쪽 프로그램이 이 이름이면 기록의 `foreground`에 남는다.
-    pub const AGENTS: [&'static str; 2] = ["claude", "codex"];
+    pub const AGENTS: [&'static str; 3] = ["claude", "codex", "agy"];
 }
 
 /// 출력 바이트의 마지막 `max_bytes`바이트를 글자로 돌려준다. 한도를 넘으면 글자 중간이 아닌 글자 경계에서 시작하고,
@@ -170,7 +170,7 @@ pub struct HistoryInput<'a> {
 /// 재료에서 저장할 기록을 만든다.
 ///
 /// 현재 폴더를 모르면 처음 폴더를 쓰고, 그것도 없으면 빈 글자다. 계정 터미널의 환경 변수는 허용 목록만 남긴다 — 로그인 키 같은 값이 파일에 들어가지 않게 한다.
-/// 앞쪽 프로그램이 claude·codex가 아니면 `foreground`는 None이다.
+/// 앞쪽 프로그램이 claude·codex·agy가 아니면 `foreground`는 None이다.
 pub fn build_record(input: &HistoryInput) -> HistoryRecord {
     let launch = input.launch.map(|launch| Launch { env: storable_environment(&launch.env), ..launch.clone() });
     let cwd_now = input.cwd_now.filter(|cwd| !cwd.is_empty()).or(input.cwd_start).unwrap_or("");
@@ -343,6 +343,10 @@ mod tests {
         let shell_only =
             build_record(&HistoryInput { program: Some("bash"), launch: None, agent: None, ..input_of(&record) });
         assert_eq!(shell_only.foreground, None);
+        // agy는 대화를 찾지 않아도(agent 없음) 앞쪽이었다는 사실이 foreground에 남는다.
+        let agy = build_record(&HistoryInput { program: Some("agy"), agent: None, ..input_of(&record) });
+        assert_eq!(agy.foreground.as_deref(), Some("agy"));
+        assert_eq!(agy.agent, None);
     }
 
     fn input_of(record: &HistoryRecord) -> HistoryInput<'_> {

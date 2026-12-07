@@ -266,11 +266,7 @@ pub fn status_scope_text(state: Option<&TerminalState>) -> String {
 
 /// 도구 이름의 화면 표기.
 fn provider_title(provider: &str) -> &'static str {
-    match provider {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        _ => "",
-    }
+    paddock_core::account_profile::provider_name(provider).unwrap_or("")
 }
 
 #[cfg(test)]

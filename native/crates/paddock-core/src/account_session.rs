@@ -22,6 +22,7 @@ impl SessionIdentity {
     pub const MISSING_FILE: &'static str = "The saved conversation file is missing. Restore it before switching accounts; this terminal has not been changed.";
     pub const OTHER_FOLDER: &'static str = "This Claude runs with a different configuration folder than the selected account. Open it from its saved account to switch accounts.";
     pub const CODEX_UNAVAILABLE: &'static str = "Codex account switching in the same conversation is not available yet. Open the other account in a new terminal.";
+    pub const OTHER_TOOL_UNAVAILABLE: &'static str = "Account switching in the same conversation is only available for Claude. Open the other account in a new terminal.";
     pub const SAME_ACCOUNT: &'static str = "This terminal already uses that account.";
     pub const OTHER_ENVIRONMENT: &'static str = "Continue with an account for the same CLI and environment.";
     pub const BUSY: &'static str = "Finish the other command in this terminal before switching accounts.";
@@ -53,18 +54,21 @@ impl SessionIdentity {
     }
 }
 
-/// `claude --resume`로 이어 열 대화. 같은 계정 폴더면 식별자만, 다른 계정이면 대화 파일의 경로다.
+/// 이어 열 대화. Claude는 `--resume`에 같은 계정 폴더면 식별자만, 다른 계정이면 대화 파일의 경로를 넘긴다.
+/// `Latest`는 대화를 짚지 않고 agy의 `--continue`가 작업 폴더의 가장 최근 대화를 열게 한다 — agy는 프로세스별 대화 기록을 남기지 않는다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resume {
     SessionId(String),
     TranscriptPath(String),
+    Latest,
 }
 
 impl Resume {
-    /// `--resume` 뒤에 붙일 값.
-    pub fn argument(&self) -> &str {
+    /// `--resume` 뒤에 붙일 값. `Latest`는 값이 없어 None이다.
+    pub fn argument(&self) -> Option<&str> {
         match self {
-            Self::SessionId(value) | Self::TranscriptPath(value) => value,
+            Self::SessionId(value) | Self::TranscriptPath(value) => Some(value),
+            Self::Latest => None,
         }
     }
 
@@ -82,6 +86,7 @@ impl Resume {
     pub fn check(&self) -> Result<(), LaunchError> {
         match self {
             Self::SessionId(value) => crate::account_launch::check_session_id(value),
+            Self::Latest => Ok(()),
             Self::TranscriptPath(path) => {
                 let absolute = path.starts_with('/')
                     || path.starts_with("\\\\")
@@ -172,6 +177,8 @@ pub fn check_continue(
 ) -> Result<(), &'static str> {
     if source.provider == "codex" {
         Err(SessionIdentity::CODEX_UNAVAILABLE)
+    } else if source.provider != "claude" {
+        Err(SessionIdentity::OTHER_TOOL_UNAVAILABLE)
     } else if source.account_id.as_deref() == Some(target.id.as_str()) {
         Err(SessionIdentity::SAME_ACCOUNT)
     } else if !same_environment(target, source) {
@@ -329,7 +336,9 @@ mod tests {
         for path in ["relative/x.jsonl", "", "/a\nb", "/a\u{7f}"] {
             assert_eq!(Resume::TranscriptPath(path.into()).check(), Err(LaunchError::InvalidResumePath), "{path:?}");
         }
-        assert_eq!(Resume::TranscriptPath("/x".into()).argument(), "/x");
+        assert_eq!(Resume::TranscriptPath("/x".into()).argument(), Some("/x"));
+        assert_eq!(Resume::Latest.argument(), None);
+        assert_eq!(Resume::Latest.check(), Ok(()));
     }
 
     #[test]
@@ -356,6 +365,10 @@ mod tests {
         assert_eq!(
             check_continue(&source("codex", Runtime::Native, None, None), &profiles[2]),
             Err(SessionIdentity::CODEX_UNAVAILABLE)
+        );
+        assert_eq!(
+            check_continue(&source("bash", Runtime::Native, None, None), &profiles[2]),
+            Err(SessionIdentity::OTHER_TOOL_UNAVAILABLE)
         );
     }
 

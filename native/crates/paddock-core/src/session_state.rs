@@ -25,7 +25,7 @@ use crate::file_kind::{FileKind, kind_of};
 use crate::file_pane::{DEFAULT_RATIO, FilePane, FilePanes, FileTab};
 use crate::layout_model::Layout;
 use crate::pen_paths::is_pen_file;
-use crate::usage_scopes::UsageSelection;
+use crate::usage_scopes::{UsageScopes, UsageSelection};
 use crate::work_model::{Group, GroupKey, GroupMember, Member, WorkState, same_folder};
 
 /// state.json의 현재 형식 번호.
@@ -256,15 +256,14 @@ impl SessionState {
 /// 저장 값에서 상태 줄 사용량 선택을 읽는다. 도구별로 모양이 틀린 항목은 그 도구만 버리고, 도구가 맞지 않거나 미등록 폴더인 항목도 버린다.
 fn restore_usage_selection(parsed: &Value) -> UsageSelection {
     let mut selection = UsageSelection::default();
-    for provider in ["claude", "codex"] {
+    for (provider, _) in UsageScopes::PROVIDERS {
         let scope = parsed
             .get("usage_selection")
             .and_then(|saved| saved.get(provider))
             .and_then(|entry| serde_json::from_value::<Scope>(entry.clone()).ok())
             .filter(|scope| scope.provider == provider && !scope.custom && scope.linked.is_none());
-        match (provider, scope) {
-            ("claude", scope) => selection.claude = scope,
-            (_, scope) => selection.codex = scope,
+        if let Some(scope) = scope {
+            selection.set(provider, scope);
         }
     }
     selection
@@ -796,8 +795,11 @@ mod tests {
             wsl_distribution: None,
         };
         let mut state = sample();
-        state.usage_selection =
-            UsageSelection { claude: Some(Scope::provider("claude")), codex: Some(Scope::of_profile(&profile)) };
+        state.usage_selection = UsageSelection {
+            claude: Some(Scope::provider("claude")),
+            codex: Some(Scope::of_profile(&profile)),
+            agy: Some(Scope::provider("agy")),
+        };
         let saved = state.serialize();
         let live: HashSet<u32> = [1].into_iter().collect();
         assert_eq!(SessionState::restore(&saved, &live, "7@t0").usage_selection, state.usage_selection);
@@ -824,6 +826,21 @@ mod tests {
         let text = r#"{"version":3,"daemon":"7@t0","usage_selection":{"claude":7,"codex":{"provider":"codex"}}}"#;
         let restored = SessionState::restore(text, &HashSet::new(), "7@t0").usage_selection;
         assert_eq!((restored.claude, restored.codex), (None, Some(Scope::provider("codex"))));
+    }
+
+    #[test]
+    fn test_an_agy_selection_is_stored_on_its_own_and_never_replaces_the_codex_selection() {
+        let text = r#"{"version":3,"daemon":"7@t0","usage_selection":{"agy":{"provider":"agy"}}}"#;
+        let restored = SessionState::restore(text, &HashSet::new(), "7@t0").usage_selection;
+        assert_eq!((restored.claude, restored.codex, restored.agy), (None, None, Some(Scope::provider("agy"))));
+        let text = r#"{"version":3,"daemon":"7@t0","usage_selection":{"codex":{"provider":"codex"}}}"#;
+        let restored = SessionState::restore(text, &HashSet::new(), "7@t0").usage_selection;
+        assert_eq!((restored.codex, restored.agy), (Some(Scope::provider("codex")), None));
+        let text = r#"{"version":3,"daemon":"7@t0","usage_selection":{"agy":{"provider":"codex"}}}"#;
+        assert!(
+            SessionState::restore(text, &HashSet::new(), "7@t0").usage_selection.is_empty(),
+            "an entry whose tool does not match its slot is dropped"
+        );
     }
 
     // -- 같은 저장소의 폴더 묶음 --
