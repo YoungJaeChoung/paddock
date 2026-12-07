@@ -300,7 +300,7 @@ impl Colors {
         status_bar_fg: 0x616161,
         status_bar_border: 0xc8c8c8,
         meter_fill: 0x0e70c0,
-        status_hover_bg: 0xffffff1f,
+        status_hover_bg: 0x00000018,
         popup_bg: 0xffffff,
         control_bg: 0xffffff,
         control_border: 0xcecece,
@@ -1177,6 +1177,8 @@ pub mod usage_popup {
     /// 도구 절을 옆으로 나란히 놓을 때 한 열의 폭. 3개 도구(Claude·Codex·Antigravity)를 스크롤 없이 한눈에 본다.
     pub const COLUMN_WIDTH: f32 = 380.0;
     pub const MAX_HEIGHT: f32 = 860.0;
+    /// 창이 아주 낮아도 목록이 접혀 사라지지 않게 지키는 최소 높이.
+    pub const MIN_HEIGHT: f32 = 160.0;
     /// 창 오른쪽 가장자리에서 12, 아래(상태 줄 위)에서 34 떨어진 자리에 붙는다. 위·옆으로 이 여백만큼 창 안에 남는다.
     pub const RIGHT_MARGIN: f32 = 12.0;
     pub const BOTTOM_MARGIN: f32 = 34.0;
@@ -1185,6 +1187,10 @@ pub mod usage_popup {
     pub const RADIUS: f32 = 8.0;
     /// 머리·힌트·검색·절 사이.
     pub const GAP: f32 = 10.0;
+    /// 머리 제목과 오른쪽 단추 묶음 사이, 행 이름과 `Open in new terminal` 단추 사이.
+    pub const HEADER_GAP: f32 = 12.0;
+    /// 머리 오른쪽 단추(`Retry`·`Close`) 사이.
+    pub const ACTIONS_GAP: f32 = 8.0;
     pub const TITLE_SIZE: f32 = 15.0;
     pub const HINT_SIZE: f32 = 12.0;
     pub const BUTTON_HEIGHT: f32 = 30.0;
@@ -1195,17 +1201,23 @@ pub mod usage_popup {
     pub const SECTION_PADDING_Y: f32 = 8.0;
     pub const SECTION_RADIUS: f32 = 6.0;
     pub const SECTION_GAP: f32 = 10.0;
+    pub const SECTION_TITLE_PADDING_Y: f32 = 4.0;
     pub const SECTION_TITLE_SIZE: f32 = 13.0;
     pub const ROW_PADDING_Y: f32 = 8.0;
     pub const ROW_GAP: f32 = 5.0;
+    /// 환경 글자와 배지(`Default`·`In status bar`) 사이.
+    pub const META_GAP: f32 = 6.0;
     pub const NAME_SIZE: f32 = 13.0;
     pub const BADGE_SIZE: f32 = 10.0;
     pub const BADGE_PADDING_X: f32 = 5.0;
+    pub const BADGE_PADDING_Y: f32 = 1.0;
     pub const BADGE_RADIUS: f32 = 3.0;
     pub const ENVIRONMENT_SIZE: f32 = 11.0;
-    /// 값 칸의 최소 높이와 게이지 줄 간격.
+    /// 값 칸의 최소 높이와 위 여백, 게이지 줄 간격.
     pub const VALUES_MIN_HEIGHT: f32 = 32.0;
+    pub const VALUES_MARGIN_TOP: f32 = 2.0;
     pub const VALUES_GAP: f32 = 5.0;
+    pub const FOOTER_PADDING_TOP: f32 = 4.0;
     /// 게이지 격자: 이름표 44 · 막대(남는 폭, 높이 6) · 퍼센트 42(오른쪽 맞춤).
     pub const GRID_LABEL_WIDTH: f32 = 44.0;
     pub const GRID_PERCENT_WIDTH: f32 = 42.0;
@@ -1223,8 +1235,10 @@ pub mod memory_notice {
     pub const TEXT_SIZE: f32 = 13.0;
     /// 경고 표지.
     pub const ICON: &str = "\u{26a0}";
-    /// 닫기 단추 글자.
-    pub const CLOSE: &str = "\u{d7}";
+    /// 닫기 단추 크기·모서리·그림 크기(사이드바·찾기 띠의 24×24 닫기 단추와 같다).
+    pub const CLOSE_SIZE: f32 = 24.0;
+    pub const CLOSE_RADIUS: f32 = 4.0;
+    pub const CLOSE_ICON_SIZE: f32 = 16.0;
     /// 단추 높이·가로 여백·모서리(대화상자 단추보다 작다).
     pub const BUTTON_HEIGHT: f32 = 26.0;
     pub const BUTTON_PADDING_X: f32 = 12.0;

@@ -218,7 +218,7 @@ pub fn panel_rect(
     let gear_left = zoom * (sidebar_width - view_bar::PADDING_X - view_bar::BUTTON_WIDTH);
     let left = gear_left.min(viewport.0 - width - margin).max(margin);
     let top = zoom * (titlebar::HEIGHT + view_bar::HEIGHT + size::ANCHOR_GAP);
-    PanelRect { left, top, width, max_height: viewport.1 - zoom * size::HEIGHT_MARGIN }
+    PanelRect { left, top, width, max_height: (viewport.1 - zoom * size::HEIGHT_MARGIN).max(0.0) }
 }
 
 /// 후보 가운데 이 컴퓨터에 설치된 글꼴(후보 순서). 설정에 이미 있는 글꼴(`current`)은 후보에 없어도 맨 앞에 둬 고른 값이 사라지지 않게 한다.
@@ -490,5 +490,6 @@ mod tests {
     fn test_sizes_come_from_theme_tokens_not_literals() {
         assert_eq!(lines_with_literal_px(include_str!("panel.rs")), Vec::<String>::new());
         assert_eq!(lines_with_literal_px(include_str!("../window_view.rs")), Vec::<String>::new());
+        assert_eq!(lines_with_literal_px(include_str!("../usage/popup.rs")), Vec::<String>::new());
     }
 }

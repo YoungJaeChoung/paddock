@@ -10,8 +10,8 @@ use gpui_kit::{
 use paddock_core::agent_account::Scope;
 use paddock_core::theme::{meter, text, usage_popup as size};
 use paddock_core::usage_scopes::{
-    ACCOUNTS_FAILED, NO_MATCHING_ACCOUNTS, POPUP_HINT, PopupRow, PopupSection, ValueView, popup_layout, popup_sections,
-    search_visible,
+    ACCOUNTS_FAILED, NO_ACCOUNTS_YET, NO_MATCHING_ACCOUNTS, POPUP_HINT, PopupRow, PopupSection, ValueView,
+    popup_layout, popup_sections, search_visible,
 };
 
 use super::bar::tooltip;
@@ -184,6 +184,7 @@ fn badge(
     let base = div()
         .flex_none()
         .px(zpx(size::BADGE_PADDING_X))
+        .py(zpx(size::BADGE_PADDING_Y))
         .rounded(zpx(size::BADGE_RADIUS))
         .text_size(zpx(size::BADGE_SIZE))
         .child(label);
@@ -263,8 +264,9 @@ fn row_view(
     let palette = colors();
     let busy = opening.is_some();
     let is_opening = opening == Some(row.key.as_str());
-    let mut title = div().flex().flex_row().items_center().gap(zpx(8.0)).child(
+    let mut header = div().flex().flex_row().items_center().justify_between().gap(zpx(size::HEADER_GAP)).child(
         div()
+            .flex_1()
             .min_w_0()
             .truncate()
             .text_size(zpx(size::NAME_SIZE))
@@ -272,21 +274,6 @@ fn row_view(
             .text_color(hsla(palette.fg))
             .child(row.name.clone()),
     );
-    if row.is_default_cli {
-        title = title.child(badge("Default", false));
-    }
-    if row.in_bar {
-        title = title.child(badge("In status bar", true));
-    }
-    let summary = div().flex_1().min_w_0().flex().flex_col().child(title).child(
-        div()
-            .mt(zpx(3.0))
-            .truncate()
-            .text_size(zpx(size::ENVIRONMENT_SIZE))
-            .text_color(hsla(palette.fg_muted))
-            .child(row.environment.clone()),
-    );
-    let mut header = div().flex().flex_row().items_center().gap(zpx(12.0)).child(summary);
     if row.can_open {
         let scope = row.scope.clone();
         let mut open = small_button(SharedString::from(format!("usage-popup-open-{index}"))).child(if is_opening {
@@ -307,13 +294,27 @@ fn row_view(
         };
         header = header.child(open);
     }
+    let mut meta = div().flex().flex_row().flex_wrap().items_center().gap(zpx(size::META_GAP)).child(
+        div()
+            .min_w_0()
+            .truncate()
+            .text_size(zpx(size::ENVIRONMENT_SIZE))
+            .text_color(hsla(palette.fg_muted))
+            .child(row.environment.clone()),
+    );
+    if row.is_default_cli {
+        meta = meta.child(badge("Default", false));
+    }
+    if row.in_bar {
+        meta = meta.child(badge("In status bar", true));
+    }
     let mut values = div()
         .flex()
         .flex_col()
         .justify_center()
         .min_h(zpx(size::VALUES_MIN_HEIGHT))
         .gap(zpx(size::VALUES_GAP))
-        .mt(zpx(2.0));
+        .mt(zpx(size::VALUES_MARGIN_TOP));
     match &row.value {
         ValueView::Meters { meters, stale, resets, age } => {
             let mut lines = div().flex().flex_col().gap(zpx(size::VALUES_GAP));
@@ -350,6 +351,7 @@ fn row_view(
         .gap(zpx(size::ROW_GAP))
         .py(zpx(size::ROW_PADDING_Y))
         .child(header)
+        .child(meta)
         .child(values);
     if !last {
         element = element.border_b_1().border_color(hsla(palette.border_subtle));
@@ -368,7 +370,8 @@ pub fn usage_popup_view(
     let zoom = crate::look::zoom();
     let sections = view.usage_popup_sections(cx);
     let (columns, width) = popup_layout(sections.len(), viewport.0, zoom);
-    let max_height = (size::MAX_HEIGHT * zoom).min(viewport.1 - size::VIEWPORT_HEIGHT_MARGIN * zoom);
+    let max_height =
+        (size::MAX_HEIGHT * zoom).min((viewport.1 - size::VIEWPORT_HEIGHT_MARGIN * zoom).max(size::MIN_HEIGHT * zoom));
     let n_profiles = view.usage.book.profiles().len();
     let query = view.usage_popup_query(cx);
     let show_search = search_visible(n_profiles, &query);
@@ -380,20 +383,23 @@ pub fn usage_popup_view(
     } else {
         String::new()
     };
-    let mut heading_actions = div().flex().flex_row().items_center().gap(zpx(8.0));
+    let mut heading_actions = div().flex().flex_row().items_center().gap(zpx(size::ACTIONS_GAP));
     if show_retry {
-        heading_actions = heading_actions.child(
-            small_button("usage-popup-retry".into())
-                .child(if popup.retrying { "Retrying\u{2026}" } else { "Retry" })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
-                        cx.stop_propagation();
-                        this.usage_popup_retry();
-                        cx.notify();
-                    }),
-                ),
-        );
+        let retry =
+            small_button("usage-popup-retry".into()).child(if popup.retrying { "Retrying\u{2026}" } else { "Retry" });
+        let retry = if popup.retrying {
+            retry.opacity(0.5).cursor_default()
+        } else {
+            retry.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.usage_popup_retry();
+                    cx.notify();
+                }),
+            )
+        };
+        heading_actions = heading_actions.child(retry);
     }
     heading_actions = heading_actions.child(small_button("usage-popup-close".into()).child("Close").on_mouse_down(
         MouseButton::Left,
@@ -429,7 +435,7 @@ pub fn usage_popup_view(
                 .bg(hsla(palette.control_bg))
                 .child(
                     div()
-                        .py(zpx(4.0))
+                        .py(zpx(size::SECTION_TITLE_PADDING_Y))
                         .text_size(zpx(size::SECTION_TITLE_SIZE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hsla(palette.fg_strong))
@@ -448,7 +454,7 @@ pub fn usage_popup_view(
         rows = rows.child(line);
     }
     if sections.is_empty() {
-        rows = rows.child(hint(NO_MATCHING_ACCOUNTS));
+        rows = rows.child(hint(if query.trim().is_empty() { NO_ACCOUNTS_YET } else { NO_MATCHING_ACCOUNTS }));
     }
     let mut body = div()
         .id("usage-popup")
@@ -479,7 +485,7 @@ pub fn usage_popup_view(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(zpx(12.0))
+                .gap(zpx(size::HEADER_GAP))
                 .child(div().text_size(zpx(size::TITLE_SIZE)).font_weight(FontWeight::SEMIBOLD).child("Account usage"))
                 .child(heading_actions),
         )
@@ -498,7 +504,7 @@ pub fn usage_popup_view(
     if !notice.is_empty() {
         body = body.child(div().text_size(zpx(size::HINT_SIZE)).text_color(hsla(palette.danger)).child(notice));
     }
-    body = body.child(rows).child(div().flex().flex_row().justify_end().pt(zpx(4.0)).child(
+    body = body.child(rows).child(div().flex().flex_row().justify_end().pt(zpx(size::FOOTER_PADDING_TOP)).child(
         small_button("usage-popup-manage".into()).child("Manage accounts\u{2026}").on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| {

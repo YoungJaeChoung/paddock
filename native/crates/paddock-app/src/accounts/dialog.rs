@@ -78,7 +78,7 @@ fn choice_button(
     selected: bool,
 ) -> Div {
     let palette = colors();
-    div()
+    let button = div()
         .h(zpx(size::BUTTON_HEIGHT))
         .px(zpx(size::BUTTON_PADDING_X))
         .flex()
@@ -91,7 +91,8 @@ fn choice_button(
         .bg(hsla(if selected { palette.selected_bg } else { palette.control_bg }))
         .text_color(hsla(if selected { palette.fg_strong } else { palette.fg }))
         .cursor_pointer()
-        .child(label)
+        .child(label);
+    if selected { button } else { button.hover(|style| style.bg(hsla(colors().hover_bg))) }
 }
 
 /// 목록의 계정 한 줄.

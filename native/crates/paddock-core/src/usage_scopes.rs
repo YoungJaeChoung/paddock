@@ -31,6 +31,7 @@ impl UsageScopes {
     pub const RECORDED_HINT: &'static str = "Live usage could not be read, so this is the last value recorded in a Codex session. Sign in again in this account if it continues.";
     pub const REMOVED_HINT: &'static str = "This account was removed from the list. Its existing terminal is kept.";
     pub const RETRY_HINT: &'static str = "Usage could not be read. Open Account usage and select Retry.";
+    pub const LOADING_HINT: &'static str = "Reading usage limits\u{2026}";
     pub const WAITING_HINT: &'static str =
         "Send a message in this account\u{2019}s Claude terminal. Usage appears after Claude reports its limits.";
     pub const NOT_REPORTED_HINT: &'static str =
@@ -791,7 +792,7 @@ pub fn value_view(
             Snapshot::Unavailable { message, removed: false } => {
                 ("Unavailable", message.clone().unwrap_or_else(|| UsageScopes::RETRY_HINT.to_string()))
             }
-            Snapshot::Loading => ("Loading\u{2026}", UsageScopes::NOT_REPORTED_HINT.to_string()),
+            Snapshot::Loading => ("Loading\u{2026}", UsageScopes::LOADING_HINT.to_string()),
             Snapshot::Ready(_) if waiting_for_claude => ("No usage yet", UsageScopes::WAITING_HINT.to_string()),
             Snapshot::Ready(_) => ("Not reported", UsageScopes::NOT_REPORTED_HINT.to_string()),
         };
@@ -851,7 +852,7 @@ pub struct PopupRow {
     pub environment: String,
     /// 그 도구의 상태 줄 항목이 켜져 있다. 꺼져 있으면 값 대신 `Hidden in Quick settings`가 보인다.
     pub enabled: bool,
-    /// `Open in new terminal`을 보인다(미등록 폴더는 Paddock이 다시 열 수 있는 환경이 아니다).
+    /// `Open in new terminal`을 보인다. 실행 환경이 정해진 등록 계정만 열 수 있다(기본 CLI·미등록 폴더는 열 수 없다).
     pub can_open: bool,
     pub value: ValueView,
 }
@@ -866,6 +867,9 @@ pub struct PopupSection {
 
 /// 검색 결과가 없을 때의 안내.
 pub const NO_MATCHING_ACCOUNTS: &str = "No matching accounts.";
+/// 검색어 없이 목록 자체가 비어 있을 때의 안내.
+pub const NO_ACCOUNTS_YET: &str =
+    "No accounts yet. Open an agent terminal or select Manage accounts\u{2026} to add one.";
 /// 힌트 줄.
 pub const POPUP_HINT: &str = "Percent of each limit used.";
 /// 계정 목록을 읽지 못했을 때의 안내.
@@ -957,7 +961,7 @@ pub fn popup_sections(
                         }),
                         environment: environment_text(scope, &snapshot),
                         enabled: is_enabled,
-                        can_open: !scope.custom,
+                        can_open: scope.profile.is_some(),
                         value: if is_enabled {
                             value_view(&snapshot, scope, &name, now)
                         } else {
@@ -1594,13 +1598,16 @@ mod tests {
     fn test_c_d74_empty_states_say_what_is_missing() {
         let scope = Scope::provider("claude");
         let state = |snapshot: Snapshot| match value_view(&snapshot, &scope, "Default", 1) {
-            ValueView::State { text, .. } => text,
+            ValueView::State { text, title } => (text, title),
             other => panic!("{other:?}"),
         };
-        assert_eq!(state(Snapshot::Loading), "Loading\u{2026}");
-        assert_eq!(state(Snapshot::Unavailable { message: None, removed: false }), "Unavailable");
-        assert_eq!(state(Snapshot::Ready(Reading { state: ClaudeState::On, ..Reading::default() })), "No usage yet");
-        assert_eq!(state(Snapshot::Ready(Reading { state: ClaudeState::Unset, ..Reading::default() })), "Not reported");
+        assert_eq!(state(Snapshot::Loading), ("Loading\u{2026}", UsageScopes::LOADING_HINT.to_string()));
+        assert_eq!(state(Snapshot::Unavailable { message: None, removed: false }).0, "Unavailable");
+        assert_eq!(state(Snapshot::Ready(Reading { state: ClaudeState::On, ..Reading::default() })).0, "No usage yet");
+        assert_eq!(
+            state(Snapshot::Ready(Reading { state: ClaudeState::Unset, ..Reading::default() })),
+            ("Not reported", UsageScopes::NOT_REPORTED_HINT.to_string())
+        );
     }
 
     #[test]
@@ -1742,7 +1749,7 @@ mod tests {
     }
 
     #[test]
-    fn test_au23_a_tool_hidden_in_quick_settings_says_so_and_an_unregistered_folder_cannot_be_opened() {
+    fn test_au23_a_tool_hidden_in_quick_settings_says_so_and_only_saved_accounts_can_be_opened() {
         let mut book = book_with(vec![profile("m", "claude", "Main")]);
         book.select(Some(Scope::custom("claude")));
         let rows = popup_sections(&book, &|provider: &str| provider != "claude", "", 0).remove(0).rows;
@@ -1750,6 +1757,12 @@ mod tests {
         assert!(!rows[0].can_open && rows[1].can_open);
         assert_eq!(rows[0].environment, "Folder set in the terminal");
         assert!(matches!(rows[1].value, ValueView::State { text: "Hidden in Quick settings", .. }));
+        // 등록 계정에 연결되지 않은 기본 CLI 행도 열 수 있는 프로필이 없어 `Open in new terminal`을 보이지 않는다.
+        let mut with_default = book_with(vec![profile("m", "claude", "Main")]);
+        with_default.select(Some(Scope::provider("claude")));
+        let default_rows = popup_sections(&with_default, &all_enabled, "", 0).remove(0).rows;
+        assert_eq!(default_rows[0].name, "Default");
+        assert!(!default_rows[0].can_open && default_rows[1].can_open);
     }
 
     #[test]

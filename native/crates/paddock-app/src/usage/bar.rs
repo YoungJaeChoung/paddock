@@ -10,6 +10,7 @@ use paddock_core::theme::{memory_notice, meter, text, usage_compact, usage_group
 use paddock_core::usage_scopes::{BarMode, GroupView, MeterView, ValueView};
 
 use crate::chrome::zpx;
+use crate::icons::{Icon, icon};
 use crate::look::{colors, terminal_family};
 use crate::terminal::paint::hsla;
 use crate::window_view::WorkWindow;
@@ -134,6 +135,7 @@ fn group_element(
         .text_size(zpx(usage_group::NAME_SIZE))
         .cursor_pointer()
         .hover(|style| style.bg(gpui_kit::rgba(colors().status_hover_bg)))
+        .tooltip(tooltip(group.tooltip.clone()))
         .on_mouse_down(MouseButton::Left, open_listener(cx))
         .child(
             div()
@@ -276,9 +278,8 @@ pub fn memory_notice_view(
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::AnyElement {
     let palette = colors();
-    let mut actions = div().flex().flex_row().items_center().justify_end().gap(zpx(memory_notice::GAP));
-    if let Some((id, label)) = notice.target.clone() {
-        actions = actions.child(
+    let actions = notice.target.clone().map(|(id, label)| {
+        div().flex().flex_row().items_center().justify_end().gap(zpx(memory_notice::GAP)).child(
             div()
                 .id("memory-notice-go")
                 .flex_none()
@@ -291,6 +292,7 @@ pub fn memory_notice_view(
                 .text_color(hsla(palette.button_primary_fg))
                 .text_size(zpx(text::SMALL))
                 .cursor_pointer()
+                .hover(|style| style.opacity(0.88))
                 .child(label)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -299,8 +301,8 @@ pub fn memory_notice_view(
                         this.memory_go_to(id, window, cx);
                     }),
                 ),
-        );
-    }
+        )
+    });
     div()
         .id("memory-notice")
         .absolute()
@@ -330,10 +332,21 @@ pub fn memory_notice_view(
                 .child(
                     div()
                         .id("memory-notice-close")
+                        .group("memory-notice-close")
                         .flex_none()
+                        .w(zpx(memory_notice::CLOSE_SIZE))
+                        .h(zpx(memory_notice::CLOSE_SIZE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(zpx(memory_notice::CLOSE_RADIUS))
                         .cursor_pointer()
-                        .text_color(hsla(palette.fg_muted))
-                        .child(memory_notice::CLOSE)
+                        .hover(|style| style.bg(hsla(colors().hover_bg)))
+                        .tooltip(tooltip("Dismiss".to_string()))
+                        .child(
+                            icon(Icon::Close, memory_notice::CLOSE_ICON_SIZE, palette.fg_muted)
+                                .group_hover("memory-notice-close", |style| style.text_color(hsla(colors().fg_strong))),
+                        )
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
@@ -344,7 +357,7 @@ pub fn memory_notice_view(
                         ),
                 ),
         )
-        .child(actions)
+        .children(actions)
         .into_any_element()
 }
 

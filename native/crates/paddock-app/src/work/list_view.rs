@@ -217,20 +217,28 @@ fn work_sidebar(
                 .flex()
                 .flex_row()
                 .gap(zpx(sidebar::ACTIONS_GAP))
-                .child(header_button("work-add", Icon::Add).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _event: &MouseDownEvent, window, cx| {
-                        // 접힌 목록에는 새 터미널이 보이지 않으므로 펼친다.
-                        this.work_expanded = true;
-                        this.new_terminal_in_new_group(None, window, cx)
-                    }),
-                ))
-                .child(header_button("work-environments", Icon::ChevronDown).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        this.open_menu(MenuKind::Environments, event.position, window, cx)
-                    }),
-                )),
+                .child(
+                    header_button("work-add", Icon::Add)
+                        .tooltip(crate::usage::bar::tooltip("New terminal".to_string()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                                // 접힌 목록에는 새 터미널이 보이지 않으므로 펼친다.
+                                this.work_expanded = true;
+                                this.new_terminal_in_new_group(None, window, cx)
+                            }),
+                        ),
+                )
+                .child(
+                    header_button("work-environments", Icon::ChevronDown)
+                        .tooltip(crate::usage::bar::tooltip("New terminal in environment".to_string()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_menu(MenuKind::Environments, event.position, window, cx)
+                            }),
+                        ),
+                ),
         );
 
     let mut list = div().id("work-list").flex().flex_col().py(zpx(sidebar::LIST_PADDING_Y)).overflow_y_scroll();

@@ -187,6 +187,7 @@ fn select_row(
     field: Field,
     row: Row,
     shown: String,
+    is_expanded: bool,
     cx: &mut Context<WorkWindow>,
 ) -> Div {
     let palette = colors();
@@ -202,13 +203,14 @@ fn select_row(
         .gap(zpx(size::SELECT_CONTENT_GAP))
         .rounded(zpx(size::SELECT_RADIUS))
         .border_1()
-        .border_color(hsla(palette.control_border))
+        .border_color(hsla(if is_expanded { palette.accent } else { palette.control_border }))
         .bg(hsla(palette.control_bg))
         .text_size(zpx(size::LABEL_SIZE))
         .text_color(hsla(palette.fg_strong))
         .cursor_pointer()
+        .hover(|style| style.bg(hsla(colors().hover_bg)))
         .child(div().flex_1().min_w_0().truncate().child(SharedString::from(shown)))
-        .child(icon(Icon::ChevronDown, size::ICON_SIZE, palette.fg_muted))
+        .child(icon(Icon::ChevronDown, size::ICON_SIZE, if is_expanded { palette.accent } else { palette.fg_muted }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
@@ -287,21 +289,29 @@ fn toggle_row(
         _ => "quick-sound",
     };
     row_box().child(label_cell(row)).child(
-        div().id(id).flex_none().p(zpx(size::SOUND_HIT_PADDING)).cursor_pointer().child(checkbox(on)).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                match row {
-                    Row::CopyOnSelection => this.quick_toggle_copy_on_selection(window, cx),
-                    Row::ClaudeUsage | Row::CodexUsage | Row::AgyUsage | Row::Memory => {
-                        this.quick_toggle_status_item(row, window, cx)
+        div()
+            .id(id)
+            .flex_none()
+            .p(zpx(size::SOUND_HIT_PADDING))
+            .rounded(zpx(size::STEP_RADIUS))
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(colors().hover_bg)))
+            .child(checkbox(on))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    match row {
+                        Row::CopyOnSelection => this.quick_toggle_copy_on_selection(window, cx),
+                        Row::ClaudeUsage | Row::CodexUsage | Row::AgyUsage | Row::Memory => {
+                            this.quick_toggle_status_item(row, window, cx)
+                        }
+                        Row::MemoryNotice => this.quick_toggle_memory_notice(window, cx),
+                        Row::AgentStatus => this.quick_toggle_agent_status(window, cx),
+                        _ => this.quick_toggle_sound(window, cx),
                     }
-                    Row::MemoryNotice => this.quick_toggle_memory_notice(window, cx),
-                    Row::AgentStatus => this.quick_toggle_agent_status(window, cx),
-                    _ => this.quick_toggle_sound(window, cx),
-                }
-            }),
-        ),
+                }),
+            ),
     )
 }
 
@@ -425,7 +435,7 @@ pub fn quick_panel(
                 .find(|option| option.value == current)
                 .map(|option| option.label.clone())
                 .unwrap_or_else(|| if current.is_empty() { SYSTEM_FONT_LABEL.to_string() } else { current.clone() });
-            panel = panel.child(select_row(field, row, shown, cx));
+            panel = panel.child(select_row(field, row, shown, expanded == Some(field), cx));
             if expanded == Some(field) {
                 panel = panel.child(options_list(field, options, &current, cx));
             }

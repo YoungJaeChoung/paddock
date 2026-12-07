@@ -65,6 +65,7 @@ pub fn button(
         .text_color(hsla(foreground))
         .text_size(zpx(text::DIALOG_BUTTON))
         .cursor_pointer()
+        .hover(|style| style.opacity(0.88))
         .child(label)
 }
 
@@ -110,6 +111,7 @@ pub fn dialog_sized(
         .id("dialog")
         .track_focus(focus)
         .w(zpx(width))
+        .max_w(gpui_kit::relative(0.95))
         .flex()
         .flex_col()
         .rounded(zpx(dialog_size::RADIUS))

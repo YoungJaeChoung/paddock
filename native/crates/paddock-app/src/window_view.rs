@@ -2375,15 +2375,19 @@ impl WorkWindow {
             }
             cx.stop_propagation();
         } else if self.overlay == Overlay::Accounts {
-            // Accounts 창은 입력칸이 키를 받는다. 여기서는 Esc만 다룬다: 열린 수정이 있으면 그것을, 없으면 창을 닫는다.
+            // Accounts 창은 입력칸이 키를 받는다. 여기서는 Esc만 다룬다: 열린 수정이나 추가 양식(계정이 이미 있을 때)이 있으면 그것을, 없으면 창을 닫는다.
             if key == "escape" {
-                if self
+                let editing = self
                     .accounts
                     .model
                     .as_ref()
-                    .is_some_and(|model| model.editing != crate::accounts::model::Editing::None)
-                {
+                    .is_some_and(|model| model.editing != crate::accounts::model::Editing::None);
+                let cancelling_add =
+                    self.accounts.model.as_ref().is_some_and(|model| model.form_visible && !model.profiles.is_empty());
+                if editing {
                     self.accounts_cancel_edit(window, cx);
+                } else if cancelling_add {
+                    self.accounts_cancel_form(window, cx);
                 } else {
                     self.cancel_overlay(window, cx);
                 }

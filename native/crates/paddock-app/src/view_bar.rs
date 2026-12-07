@@ -4,7 +4,8 @@
 //! 둘째 단추는 Source control 보기이고 변경 수 배지가 붙는다. 기존 앱의 Extensions 보기 단추 자리는 비워 둔다(해당 보기가 아직 없다).
 //! 사이드바를 접으면 이 줄도 함께 접힌다.
 use gpui_kit::{
-    Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, div,
+    Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    StatefulInteractiveElement, Styled, div,
 };
 use paddock_core::theme::{view_badge, view_bar as size};
 
@@ -31,6 +32,7 @@ fn view_button() -> Div {
 /// 보기 단추 하나: 켜진 보기는 `current_bg` 바탕에 강조색 그림이고, 아니면 흐린 그림이며 위에 올리면 바탕이 생긴다.
 fn view_choice(
     id: &'static str,
+    label: &'static str,
     active: bool,
     picture: Icon,
     badge: Option<String>,
@@ -42,6 +44,7 @@ fn view_choice(
         .id(id)
         .relative()
         .cursor_pointer()
+        .tooltip(crate::usage::bar::tooltip(label.to_string()))
         .child(icon(picture, size::ICON_SIZE, if active { palette.accent } else { palette.fg_muted }))
         .children(badge.map(|text| {
             div()
@@ -89,9 +92,18 @@ pub fn view_bar(
         .gap(zpx(size::GAP))
         .border_b_1()
         .border_color(hsla(palette.border_subtle))
-        .child(view_choice("view-work", current == SidebarView::Work, Icon::ListTree, None, SidebarView::Work, cx))
+        .child(view_choice(
+            "view-work",
+            "Work",
+            current == SidebarView::Work,
+            Icon::ListTree,
+            None,
+            SidebarView::Work,
+            cx,
+        ))
         .child(view_choice(
             "view-scm",
+            "Source control",
             current == SidebarView::SourceControl,
             Icon::SourceControl,
             badge,
@@ -105,6 +117,7 @@ pub fn view_bar(
                 .group("quick-settings-button")
                 .cursor_pointer()
                 .hover(|style| style.bg(hsla(colors().hover_bg)))
+                .tooltip(crate::usage::bar::tooltip("Quick settings".to_string()))
                 .child(
                     icon(Icon::SettingsGear, size::ICON_SIZE, palette.fg_muted)
                         .group_hover("quick-settings-button", |style| style.text_color(hsla(colors().fg))),

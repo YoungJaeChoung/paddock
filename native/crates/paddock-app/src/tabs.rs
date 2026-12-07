@@ -308,6 +308,7 @@ fn add_button(
 ) -> gpui_kit::Stateful<Div> {
     glyph_button(id, Icon::Add, tab::ADD_WIDTH, tab::ADD_HEIGHT, tab::ADD_RADIUS)
         .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+        .tooltip(crate::usage::bar::tooltip("New terminal".to_string()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -342,6 +343,7 @@ fn sidebar_toggle_button(
         .rounded(zpx(sidebar_toggle::RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .tooltip(crate::usage::bar::tooltip(if collapsed { "Show sidebar" } else { "Hide sidebar" }.to_string()))
         .child(
             icon(picture, sidebar_toggle::ICON_SIZE, colors().fg_muted)
                 .group_hover("sidebar-toggle", |style| style.text_color(hsla(colors().fg_strong))),
@@ -375,6 +377,7 @@ fn account_picker_button(
         .text_color(hsla(palette.fg_muted))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
+        .tooltip(crate::usage::bar::tooltip("Open or switch account terminal".to_string()))
         .child(
             icon(Icon::Account, account_picker::ICON_SIZE, palette.fg_muted)
                 .group_hover("account-picker", |style| style.text_color(hsla(colors().fg))),
@@ -402,6 +405,7 @@ fn external_editor_action(cx: &mut Context<WorkWindow>) -> gpui_kit::Stateful<Di
         external_editor_button::RADIUS,
     )
     .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+    .tooltip(crate::usage::bar::tooltip("Open in external editor".to_string()))
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(|this, _event: &MouseDownEvent, window, cx| this.open_active_file_externally(window, cx)),
@@ -516,14 +520,22 @@ fn pdf_actions_row(
         .items_end()
         .gap(zpx(split_buttons::GAP))
         .mb(zpx(tab::ADD_MARGIN_BOTTOM))
-        .child(zoom_button("pdf-zoom-out", Icon::ZoomOut).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.zoom_pdf(Some(false), window, cx)),
-        ))
-        .child(zoom_button("pdf-zoom-in", Icon::ZoomIn).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.zoom_pdf(Some(true), window, cx)),
-        ))
+        .child(
+            zoom_button("pdf-zoom-out", Icon::ZoomOut)
+                .tooltip(crate::usage::bar::tooltip("Zoom out".to_string()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.zoom_pdf(Some(false), window, cx)),
+                ),
+        )
+        .child(
+            zoom_button("pdf-zoom-in", Icon::ZoomIn)
+                .tooltip(crate::usage::bar::tooltip("Zoom in".to_string()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.zoom_pdf(Some(true), window, cx)),
+                ),
+        )
         .child({
             let fit = div()
                 .id("pdf-zoom-fit")
@@ -594,6 +606,7 @@ fn branch_label_button(
         .text_color(hsla(palette.fg_muted))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg_strong)))
+        .tooltip(crate::usage::bar::tooltip("Switch Git branch".to_string()))
         .child(
             icon(Icon::GitBranch, branch_button::ICON_SIZE, palette.fg_muted)
                 .group_hover("branch-button", |style| style.text_color(hsla(colors().fg_strong))),
@@ -611,9 +624,9 @@ fn split_button(
     orientation: Orientation,
     cx: &mut Context<WorkWindow>,
 ) -> gpui_kit::Stateful<Div> {
-    let picture = match orientation {
-        Orientation::Horizontal => Icon::SplitHorizontal,
-        Orientation::Vertical => Icon::SplitVertical,
+    let (picture, tip) = match orientation {
+        Orientation::Horizontal => (Icon::SplitHorizontal, "Split right"),
+        Orientation::Vertical => (Icon::SplitVertical, "Split down"),
     };
     div()
         .id(id)
@@ -628,6 +641,7 @@ fn split_button(
         .rounded(zpx(split_buttons::RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .tooltip(crate::usage::bar::tooltip(tip.to_string()))
         .child(
             icon(picture, split_buttons::ICON_SIZE, colors().fg_muted)
                 .group_hover(id, |style| style.text_color(hsla(colors().fg_strong))),
