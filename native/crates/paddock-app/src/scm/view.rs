@@ -2,8 +2,8 @@
 //! 구획별 변경 행·최근 커밋 줄. 저장소가 없으면 안내만 보인다.
 use gpui_kit::component::input::Textarea;
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Styled, div,
-    uniform_list,
+    Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    StatefulInteractiveElement, Styled, div, uniform_list,
 };
 use paddock_core::file_marks::{color_of, git_color};
 use paddock_core::git_log::Commit;
@@ -25,6 +25,7 @@ use crate::window_view::WorkWindow;
 fn action_button(
     id: impl Into<gpui_kit::ElementId>,
     picture: Icon,
+    tip: &'static str,
 ) -> gpui_kit::Stateful<Div> {
     div()
         .id(id)
@@ -38,6 +39,7 @@ fn action_button(
         .rounded(zpx(size::ACTION_RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .tooltip(crate::usage::bar::tooltip(tip.to_string()))
         .child(
             icon(picture, size::ACTION_ICON_SIZE, colors().fg_muted)
                 .group_hover("scm-action-button", |style| style.text_color(hsla(colors().fg_strong))),
@@ -48,9 +50,10 @@ fn action_button(
 fn icon_button(
     id: &'static str,
     picture: Icon,
+    tip: &'static str,
     enabled: bool,
 ) -> gpui_kit::Stateful<Div> {
-    action_button(id, picture).opacity(if enabled { 1.0 } else { size::ICON_DISABLED_OPACITY })
+    action_button(id, picture, tip).opacity(if enabled { 1.0 } else { size::ICON_DISABLED_OPACITY })
 }
 
 /// 지금 시각(유닉스 초). 이력 줄의 상대 시간에 쓴다.
@@ -158,7 +161,7 @@ fn change_row(
     let discard_change = change.clone();
     let stage_path = change.path.clone();
     if group == Group::Changes {
-        actions = actions.child(action_button(("scm-discard", index), Icon::Discard).on_mouse_down(
+        actions = actions.child(action_button(("scm-discard", index), Icon::Discard, "Discard changes").on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -168,20 +171,22 @@ fn change_row(
     }
     let toggle_path = stage_path.clone();
     actions = match group {
-        Group::Staged => actions.child(action_button(("scm-unstage", index), Icon::Remove).on_mouse_down(
+        Group::Staged => actions.child(action_button(("scm-unstage", index), Icon::Remove, "Unstage").on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.scm_unstage(&toggle_path, window, cx);
             }),
         )),
-        Group::Merge | Group::Changes => actions.child(action_button(("scm-stage", index), Icon::Add).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                this.scm_stage(&toggle_path, window, cx);
-            }),
-        )),
+        Group::Merge | Group::Changes => {
+            actions.child(action_button(("scm-stage", index), Icon::Add, "Stage").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.scm_stage(&toggle_path, window, cx);
+                }),
+            ))
+        }
         // 이력 구획에는 변경 행이 없다.
         Group::History => actions,
     };
@@ -247,20 +252,22 @@ fn group_header(
     let palette = colors();
     let all = match group {
         Group::History => None,
-        Group::Staged => Some(action_button(("scm-unstage-all", index), Icon::Remove).on_mouse_down(
+        Group::Staged => Some(action_button(("scm-unstage-all", index), Icon::Remove, "Unstage all").on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.scm_unstage_all(window, cx);
             }),
         )),
-        Group::Changes | Group::Merge => Some(action_button(("scm-stage-all", index), Icon::Add).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                this.scm_stage_group(group, window, cx);
-            }),
-        )),
+        Group::Changes | Group::Merge => {
+            Some(action_button(("scm-stage-all", index), Icon::Add, "Stage all").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.scm_stage_group(group, window, cx);
+                }),
+            ))
+        }
     };
     div()
         .id(("scm-header", index))
@@ -331,29 +338,37 @@ fn commit_box(
             .text_color(hsla(palette.fg_muted))
             .child("Stage changes to commit")
             .into_any_element(),
-        CommitState::NeedsMessage | CommitState::Ready => div()
-            .id("scm-commit")
-            .h(zpx(size::BUTTON_HEIGHT))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(zpx(size::BUTTON_GAP))
-            .bg(hsla(palette.button_primary_bg))
-            .text_color(hsla(palette.button_primary_fg))
-            .text_size(zpx(text::UI))
-            .cursor_pointer()
-            .opacity(if state == CommitState::Ready { 1.0 } else { size::BUTTON_DISABLED_OPACITY })
-            .child(if window_view.git.is_committing() {
-                div().child("\u{2026}").into_any_element()
+        CommitState::NeedsMessage | CommitState::Ready => {
+            let ready = state == CommitState::Ready && !window_view.git.is_committing();
+            let button = div()
+                .id("scm-commit")
+                .h(zpx(size::BUTTON_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(zpx(size::BUTTON_GAP))
+                .rounded(zpx(size::ACTION_RADIUS))
+                .bg(hsla(palette.button_primary_bg))
+                .text_color(hsla(palette.button_primary_fg))
+                .text_size(zpx(text::UI))
+                .opacity(if ready { 1.0 } else { size::BUTTON_DISABLED_OPACITY })
+                .child(if window_view.git.is_committing() {
+                    div().child("\u{2026}").into_any_element()
+                } else {
+                    icon(Icon::Check, size::ACTION_ICON_SIZE, palette.button_primary_fg).into_any_element()
+                })
+                .child(if window_view.git.is_committing() { "Committing" } else { "Commit" })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_commit(window, cx)),
+                );
+            let button = if ready {
+                button.cursor_pointer().hover(|style| style.opacity(0.88))
             } else {
-                icon(Icon::Check, size::ACTION_ICON_SIZE, palette.button_primary_fg).into_any_element()
-            })
-            .child(if window_view.git.is_committing() { "Committing" } else { "Commit" })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_commit(window, cx)),
-            )
-            .into_any_element(),
+                button.cursor_default()
+            };
+            button.into_any_element()
+        }
     };
     div()
         .flex_none()
@@ -414,15 +429,15 @@ pub fn scm_content(
                             // 원격이 없거나 다른 원격 일이 진행 중이면 흐리게 보인다. 누르면 이유가 상태 줄에 보인다.
                             let can_sync = window_view.git.has_remote() && !window_view.git.is_network_busy();
                             [
-                                icon_button("scm-fetch", Icon::RepoFetch, can_sync).on_mouse_down(
+                                icon_button("scm-fetch", Icon::RepoFetch, "Fetch", can_sync).on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_fetch(window, cx)),
                                 ),
-                                icon_button("scm-pull", Icon::RepoPull, can_sync).on_mouse_down(
+                                icon_button("scm-pull", Icon::RepoPull, "Pull", can_sync).on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_pull(window, cx)),
                                 ),
-                                icon_button("scm-push", Icon::RepoPush, can_sync).on_mouse_down(
+                                icon_button("scm-push", Icon::RepoPush, "Push", can_sync).on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_push(window, cx)),
                                 ),
@@ -431,7 +446,7 @@ pub fn scm_content(
                         .into_iter()
                         .flatten(),
                 )
-                .child(icon_button("scm-refresh", Icon::Refresh, true).on_mouse_down(
+                .child(icon_button("scm-refresh", Icon::Refresh, "Refresh", true).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_refresh(window, cx)),
                 )),
@@ -460,16 +475,23 @@ pub fn scm_content(
                 .items_center()
                 .gap(zpx(size::ACTION_GAP))
                 .child(
-                    icon_button("scm-stash", Icon::GitStash, n_staged + repo.status.n_in(Section::Changes) > 0)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_stash_push(window, cx)),
-                        ),
+                    icon_button(
+                        "scm-stash",
+                        Icon::GitStash,
+                        "Stash changes",
+                        n_staged + repo.status.n_in(Section::Changes) > 0,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_stash_push(window, cx)),
+                    ),
                 )
-                .child(icon_button("scm-stash-pop", Icon::GitStashPop, n_stashes > 0).on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_stash_pop(window, cx)),
-                ))
+                .child(
+                    icon_button("scm-stash-pop", Icon::GitStashPop, "Pop latest stash", n_stashes > 0).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _event: &MouseDownEvent, window, cx| this.scm_stash_pop(window, cx)),
+                    ),
+                )
                 .children((n_stashes > 0).then(|| {
                     div().text_size(zpx(text::SMALL)).text_color(hsla(palette.fg_muted)).child(n_stashes.to_string())
                 }));
@@ -481,8 +503,16 @@ pub fn scm_content(
                 .flex_row()
                 .items_center()
                 .gap(zpx(size::ROW_GAP))
-                .child(div().min_w_0().truncate().text_color(hsla(palette.fg_strong)).child(name))
-                .child(div().flex_none().text_size(zpx(text::SMALL)).text_color(hsla(palette.fg_muted)).child(branch))
+                .child(div().flex_none().text_color(hsla(palette.fg_strong)).child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(zpx(text::SMALL))
+                        .text_color(hsla(palette.fg_muted))
+                        .child(branch),
+                )
                 .children((!sync.is_empty()).then(|| {
                     div()
                         .flex_none()

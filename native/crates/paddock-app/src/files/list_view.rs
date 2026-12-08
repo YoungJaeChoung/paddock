@@ -3,7 +3,7 @@
 //! 행의 높이가 모두 같아서 화면에 보이는 행만 그린다 — 항목이 천 개여도 그리기 비용은 보이는 행 수에 비례한다.
 use gpui_kit::{
     Context, ExternalPaths, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Styled, div, uniform_list,
+    StatefulInteractiveElement, Styled, div, uniform_list,
 };
 use paddock_core::file_tree::ListFocusEvent;
 use paddock_core::theme::{drop_target, file_row, files_header as size, folder_row, text};
@@ -21,6 +21,7 @@ fn action_button(
     id: &'static str,
     glyph: Icon,
     color: u32,
+    tip: &'static str,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
@@ -35,6 +36,7 @@ fn action_button(
         .rounded(zpx(size::ACTION_RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .tooltip(crate::usage::bar::tooltip(tip.to_string()))
         .child(icon(glyph, size::ICON_SIZE, color).group_hover(id, |style| style.text_color(hsla(colors().fg_strong))))
 }
 
@@ -45,7 +47,7 @@ fn search_button(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let palette = colors();
     let color = if open { palette.fg_strong } else { palette.fg_muted };
-    let button = action_button("files-search", Icon::Search, color);
+    let button = action_button("files-search", Icon::Search, color, "Search in folder");
     let button = if open { button.bg(hsla(palette.hover_bg)) } else { button };
     button.on_mouse_down(
         MouseButton::Left,
@@ -119,15 +121,15 @@ pub fn files_section(
                     cx.listener(|this, _event: &MouseDownEvent, window, cx| this.toggle_files_section(window, cx)),
                 ),
         )
-        .child(action_button("files-new-file", Icon::NewFile, palette.fg_muted).on_mouse_down(
+        .child(action_button("files-new-file", Icon::NewFile, palette.fg_muted, "New file").on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_new_entry(None, false, window, cx)),
         ))
-        .child(action_button("files-new-folder", Icon::NewFolder, palette.fg_muted).on_mouse_down(
+        .child(action_button("files-new-folder", Icon::NewFolder, palette.fg_muted, "New folder").on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_new_entry(None, true, window, cx)),
         ))
-        .child(action_button("files-refresh", Icon::Refresh, palette.fg_muted).on_mouse_down(
+        .child(action_button("files-refresh", Icon::Refresh, palette.fg_muted, "Refresh files").on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _event: &MouseDownEvent, window, cx| this.refresh_files(window, cx)),
         ))

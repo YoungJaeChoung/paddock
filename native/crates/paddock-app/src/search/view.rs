@@ -2,8 +2,8 @@
 //!
 //! 결과 행은 높이가 모두 같아서 화면에 보이는 행만 그린다 — 결과가 2,000건이어도 그리기 비용은 보이는 행 수에 비례한다.
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Stateful, Styled, div,
-    uniform_list,
+    Context, Div, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div, uniform_list,
 };
 use paddock_core::search_model::{LIMIT_NOTICE, NO_FOLDER_NOTICE, ResultRow, count_text, scope_text};
 use paddock_core::theme::{files_header, scm, search as size, search_replace as replace_glyph, text};
@@ -22,6 +22,7 @@ fn option_button(
     label: &'static str,
     on: bool,
     name: &'static str,
+    tip: &'static str,
     cx: &mut Context<WorkWindow>,
 ) -> Stateful<Div> {
     let palette = colors();
@@ -45,6 +46,7 @@ fn option_button(
         .opacity(if on { 1.0 } else { size::OPTION_OFF_OPACITY })
         .cursor_pointer()
         .hover(|style| style.opacity(1.0))
+        .tooltip(crate::usage::bar::tooltip(tip.to_string()))
         .child(label)
         .on_mouse_down(
             MouseButton::Left,
@@ -77,6 +79,7 @@ fn replace_toggle(
         .opacity(if on { 1.0 } else { size::OPTION_OFF_OPACITY })
         .cursor_pointer()
         .hover(|style| style.opacity(1.0))
+        .tooltip(crate::usage::bar::tooltip("Toggle replace".to_string()))
         .child(replace_glyph::TOGGLE_GLYPH)
         .on_mouse_down(
             MouseButton::Left,
@@ -294,9 +297,9 @@ fn results_body(
             .children(state.input.as_ref().map(|input| {
                 div().flex_1().min_w_0().h_full().flex().items_center().child(inline_input(input, text::UI))
             }))
-            .child(option_button("search-case", "Aa", state.options.case_sensitive, "case", cx))
-            .child(option_button("search-word", "ab", state.options.whole_word, "word", cx))
-            .child(option_button("search-regex", ".*", state.options.regex, "regex", cx))
+            .child(option_button("search-case", "Aa", state.options.case_sensitive, "case", "Match case", cx))
+            .child(option_button("search-word", "ab", state.options.whole_word, "word", "Match whole word", cx))
+            .child(option_button("search-regex", ".*", state.options.regex, "regex", "Use regular expression", cx))
             .child(replace_toggle(state.replace_open, cx));
     let replace_field = state.replace_open.then(|| {
         div()
