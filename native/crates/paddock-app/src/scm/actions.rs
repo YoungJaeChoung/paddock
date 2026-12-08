@@ -96,6 +96,7 @@ impl WorkWindow {
         if self.git.ready().is_some() {
             let names: Vec<String> = self.git.branches().iter().take(MENU_LIMIT).cloned().collect();
             let current = self.git.ready().and_then(|repo| repo.status.branch.clone());
+            let position = self.tab_bar_menu_position(position);
             self.open_menu(MenuKind::Branches { names, current }, position, window, cx);
             // 다음에 열 때를 위해 목록을 새로 읽는다(터미널에서 만든 가지).
             self.git.refresh_refs();

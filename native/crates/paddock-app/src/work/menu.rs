@@ -1,7 +1,7 @@
 //! Work 목록 메뉴를 그린다: 창 전체를 덮는 투명 막(바깥을 누르면 닫힘)과 항목 판. 항목 구성은 `menu_model`이 정한다.
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    Styled, div, px,
+    StatefulInteractiveElement, Styled, div, px,
 };
 use paddock_core::theme::menu as size;
 use paddock_core::theme::text;
@@ -20,11 +20,6 @@ pub fn menu_panel(
 ) -> impl IntoElement {
     let palette = colors();
     let items = window_view.menu_entries(&menu.kind);
-    let min_width = if matches!(menu.kind, MenuKind::NewTerminal(_) | MenuKind::AccountSwitch(_)) {
-        size::ACCOUNT_WIDTH
-    } else {
-        size::MIN_WIDTH
-    };
     // 계정 고르기 메뉴는 맨 위에 이 메뉴가 하는 일을 한 줄로 적는다(폴더 메뉴의 안내는 아래에 있다).
     let header = match &menu.kind {
         MenuKind::AccountSwitch(switch) => Some(switch_hint(switch, &window_view.registered_accounts())),
@@ -39,7 +34,9 @@ pub fn menu_panel(
         .absolute()
         .left(px(menu.x))
         .top(px(menu.y))
-        .min_w(zpx(min_width))
+        .w(px(menu.width))
+        .max_h(px(menu.max_height))
+        .overflow_y_scroll()
         .p(zpx(size::PADDING))
         .flex()
         .flex_col()

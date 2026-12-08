@@ -53,6 +53,7 @@ impl WorkWindow {
                 }
             }
         });
+        let position = self.tab_bar_menu_position(position);
         match kind {
             Some(kind) if self.has_registered_accounts() => self.open_menu(kind, position, window, cx),
             _ => self.open_new_terminal_menu(place, position, true, window, cx),

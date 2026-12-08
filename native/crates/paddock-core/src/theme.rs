@@ -844,6 +844,10 @@ pub mod menu {
     pub const ANCHOR_GAP: f32 = 4.0;
     /// 일반/계정 터미널 고르기 메뉴(＋·계정 고르기)의 최소 폭.
     pub const ACCOUNT_WIDTH: f32 = 284.0;
+    /// 메뉴 판의 최대 폭. 이보다 긴 이름은 판 안에서 말줄임해 창 밖으로 넘치지 않게 한다.
+    pub const MAX_WIDTH: f32 = 380.0;
+    /// 메뉴 판과 창 가장자리 사이의 최소 여백.
+    pub const SCREEN_MARGIN: f32 = 8.0;
     /// 구분선으로 나뉜 항목(`Manage accounts…`) 위의 간격.
     pub const SEPARATOR_MARGIN_TOP: f32 = 6.0;
 }

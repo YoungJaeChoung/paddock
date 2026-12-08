@@ -58,11 +58,15 @@ pub struct SwitchMenu {
     pub place: NewPlace,
 }
 
-/// 열려 있는 메뉴와 그 자리(창 안 좌표).
+/// 열려 있는 메뉴와 그 자리·크기(창 안 물리 좌표).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenu {
     pub x: f32,
     pub y: f32,
+    /// 창 안에 맞춘 판의 폭. 그리기(`menu_panel`)가 이 폭을 지켜 오른쪽 끝이 잘리지 않게 한다.
+    pub width: f32,
+    /// 판이 쓸 수 있는 최대 높이. 항목이 많으면 판 안에서 스크롤한다.
+    pub max_height: f32,
     pub kind: MenuKind,
     /// 키보드와 마우스가 함께 옮기는 강조 항목.
     pub nav: MenuNav,
@@ -400,6 +404,53 @@ pub fn detached_menu_items(id: u32) -> Vec<MenuItem> {
     ]
 }
 
+/// 메뉴 종류별 최소 폭(논리 px).
+pub fn menu_min_width(kind: &MenuKind) -> f32 {
+    if matches!(kind, MenuKind::NewTerminal(_) | MenuKind::AccountSwitch(_)) {
+        size::ACCOUNT_WIDTH
+    } else {
+        size::MIN_WIDTH
+    }
+}
+
+/// 글자 하나의 대략 폭(ASCII·한글 등 넓은 글자 구분). 메뉴가 창 밖으로 잘리지 않게 넉넉히 잡는다.
+fn approx_text_width(
+    text_value: &str,
+    ascii_width: f32,
+    wide_width: f32,
+) -> f32 {
+    text_value.chars().map(|ch| if ch.is_ascii() { ascii_width } else { wide_width }).sum()
+}
+
+/// 메뉴 판의 예상 폭(논리 px): 항목 이름·오른쪽 보조 글자·머리/아래 안내가 잘리지 않는 폭을 `[최소 폭, MAX_WIDTH]` 안에 둔다.
+pub fn panel_width(
+    kind: &MenuKind,
+    items: &[MenuItem],
+    header: Option<&str>,
+    note: Option<&str>,
+) -> f32 {
+    let chrome = size::PADDING * 2.0 + size::ITEM_PADDING_X * 2.0 + 2.0;
+    let items_max = items
+        .iter()
+        .map(|entry| {
+            let label = approx_text_width(&entry.label, 8.4, size::FONT_SIZE);
+            let meta = if entry.meta.is_empty() {
+                0.0
+            } else {
+                size::ITEM_GAP + approx_text_width(&entry.meta, 7.4, size::ITEM_META_SIZE)
+            };
+            chrome + label + meta
+        })
+        .fold(0.0_f32, f32::max);
+    let note_chrome = size::PADDING * 2.0 + size::NOTE_PADDING_X * 2.0 + 2.0;
+    let note_max = [header, note]
+        .into_iter()
+        .flatten()
+        .map(|text_value| note_chrome + approx_text_width(text_value, 7.4, text::SMALL))
+        .fold(0.0_f32, f32::max);
+    items_max.max(note_max).clamp(menu_min_width(kind), size::MAX_WIDTH)
+}
+
 /// 메뉴 판의 예상 높이(논리 px). 창 가장자리에서 안쪽으로 당길 때 쓴다.
 pub fn panel_height(
     n_items: usize,
@@ -412,6 +463,17 @@ pub fn panel_height(
         0.0
     };
     n_items as f32 * item_height + size::PADDING * 2.0 + note_height
+}
+
+/// 항목 구분선·위 안내(`AccountSwitch`)·아래 안내(`Folder`)까지 반영한 메뉴 판 예상 높이(논리 px).
+pub fn panel_height_for(
+    items: &[MenuItem],
+    has_header: bool,
+    has_note: bool,
+) -> f32 {
+    let separators = items.iter().filter(|entry| entry.separated).count() as f32 * (size::SEPARATOR_MARGIN_TOP + 1.0);
+    let header_height = if has_header { size::NOTE_PADDING_BOTTOM + text::SMALL * size::NOTE_LINE_HEIGHT } else { 0.0 };
+    panel_height(items.len(), has_note) + separators + header_height + 2.0
 }
 
 /// 판을 `(x, y)`에 열되 창 오른쪽·아래 끝을 넘으면 안쪽으로 당긴 자리.
@@ -428,6 +490,24 @@ pub fn clamped_position(
     panel: (f32, f32),
 ) -> (f32, f32) {
     ((requested.0).min(window.0 - panel.0).max(0.0), (requested.1).min(window.1 - panel.1).max(0.0))
+}
+
+/// 메뉴 판이 창 가장자리 여백(`margin`) 안에 온전히 들어오도록 `(x, y, width, max_height)`를 계산한다.
+pub fn menu_rect(
+    window: (f32, f32),
+    requested: (f32, f32),
+    panel: (f32, f32),
+    margin: f32,
+) -> (f32, f32, f32, f32) {
+    let inner_w = (window.0 - 2.0 * margin).max(0.0);
+    let inner_h = (window.1 - 2.0 * margin).max(0.0);
+    let width = panel.0.min(inner_w);
+    let height = panel.1.min(inner_h);
+    let min_x = margin.min((window.0 - width).max(0.0));
+    let min_y = margin.min((window.1 - height).max(0.0));
+    let x = requested.0.min(window.0 - margin - width).max(min_x);
+    let y = requested.1.min(window.1 - margin - height).max(min_y);
+    (x, y, width, inner_h)
 }
 
 /// 사이드바 터미널 행·탭을 왼쪽으로 누른 결과.
@@ -628,6 +708,30 @@ mod tests {
         assert_eq!(clamped_position((1000.0, 600.0), (100.0, 100.0), (236.0, 80.0)), (100.0, 100.0));
         assert_eq!(clamped_position((1000.0, 600.0), (900.0, 580.0), (236.0, 80.0)), (764.0, 520.0));
         assert_eq!(clamped_position((100.0, 50.0), (10.0, 10.0), (236.0, 80.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn test_menu_rect_keeps_account_picker_menus_fully_inside_the_window_right_edge() {
+        let profiles = vec![profile("claude", "Main", Runtime::Wsl), profile("agy", "Main", Runtime::Wsl)];
+        let switch = MenuKind::AccountSwitch(SwitchMenu {
+            terminal: 1,
+            mode: SwitchMode::Start,
+            source: None,
+            place: NewPlace::NewGroup,
+        });
+        let items = menu_items(&switch, &[], &profiles, None);
+        let width = panel_width(&switch, &items, Some("Start in this terminal"), None);
+        let height = panel_height_for(&items, true, false);
+        assert!((size::ACCOUNT_WIDTH..=size::MAX_WIDTH).contains(&width), "width={width}");
+        let (x, y, clamped_w, max_h) = menu_rect((1000.0, 700.0), (800.0, 68.0), (width, height), size::SCREEN_MARGIN);
+        assert!(x >= size::SCREEN_MARGIN, "x={x}");
+        assert!(x + clamped_w <= 1000.0 - size::SCREEN_MARGIN + 0.01, "x={x} w={clamped_w}");
+        assert_eq!(y, 68.0);
+        assert_eq!(max_h, 700.0 - 2.0 * size::SCREEN_MARGIN);
+        // 아주 좁은 창에서도 판 폭이 창을 넘지 않는다.
+        let (narrow_x, _, narrow_w, _) = menu_rect((240.0, 300.0), (200.0, 68.0), (width, height), size::SCREEN_MARGIN);
+        assert_eq!(narrow_x, size::SCREEN_MARGIN);
+        assert_eq!(narrow_w, 240.0 - 2.0 * size::SCREEN_MARGIN);
     }
 
     #[test]

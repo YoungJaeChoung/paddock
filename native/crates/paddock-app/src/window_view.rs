@@ -80,7 +80,9 @@ use crate::titlebar::titlebar_view;
 use crate::usage::data::{StatusItems, UsageData};
 use crate::work::list_view::work_list;
 use crate::work::menu::menu_panel;
-use crate::work::menu_model::{ContextMenu, MenuAction, MenuKind, clamped_position, panel_height};
+use crate::work::menu_model::{
+    ContextMenu, MenuAction, MenuKind, folder_note, menu_rect, panel_height_for, panel_width, switch_hint,
+};
 use crate::work::repo_read::RepoReader;
 use crate::work::terminal_row::RowTarget;
 use crate::workspace::{TabRef, Workspace};
@@ -1885,7 +1887,18 @@ impl WorkWindow {
         cx.notify();
     }
 
-    /// 메뉴를 `position`(창 안 좌표)에 연다. 창 오른쪽·아래 끝을 넘으면 안쪽으로 당긴다.
+    /// 탭 줄 위 단추(계정 고르기·가지 단추)에서 여는 메뉴의 세로 시작 자리: 탭 줄 바로 아래에 놓아 단추를 가리지 않는다.
+    pub(crate) fn tab_bar_menu_position(
+        &self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+    ) -> gpui_kit::Point<gpui_kit::Pixels> {
+        let titlebar_height = if cfg!(windows) { paddock_core::theme::titlebar::HEIGHT } else { 0.0 };
+        let below_tab_bar =
+            crate::look::scaled(titlebar_height + tab::BAR_HEIGHT + paddock_core::theme::menu::ANCHOR_GAP);
+        gpui_kit::point(position.x, position.y.max(gpui_kit::px(below_tab_bar)))
+    }
+
+    /// 메뉴를 `position`(창 안 좌표)에 연다. 실제 항목 폭·높이 기준으로 창 오른쪽·아래 끝 여백 안에 들어오도록 당긴다.
     pub(crate) fn open_menu(
         &mut self,
         kind: MenuKind,
@@ -1894,20 +1907,30 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         let items = self.menu_entries(&kind);
-        let has_note = matches!(kind, MenuKind::Folder(_));
+        let header = match &kind {
+            MenuKind::AccountSwitch(switch) => Some(switch_hint(switch, &self.registered_accounts())),
+            _ => None,
+        };
+        let note = match &kind {
+            MenuKind::Folder(key) => Some(folder_note(self.workspace.work().terminals_of(key).len())),
+            _ => None,
+        };
         let viewport = window.viewport_size();
         let panel = (
-            crate::look::scaled(paddock_core::theme::menu::MIN_WIDTH),
-            crate::look::scaled(panel_height(items.len(), has_note)),
+            crate::look::scaled(panel_width(&kind, &items, header, note.as_deref())),
+            crate::look::scaled(panel_height_for(&items, header.is_some(), note.is_some())),
         );
-        let (x, y) = clamped_position(
+        let margin = crate::look::scaled(paddock_core::theme::menu::SCREEN_MARGIN);
+        let (x, y, width, max_height) = menu_rect(
             (f32::from(viewport.width), f32::from(viewport.height)),
             (f32::from(position.x), f32::from(position.y)),
             panel,
+            margin,
         );
         self.quick = QuickState::default();
         self.tab_bar_focused = false;
-        self.menu = Some(ContextMenu { x, y, kind, nav: paddock_core::menu_nav::MenuNav::default() });
+        self.menu =
+            Some(ContextMenu { x, y, width, max_height, kind, nav: paddock_core::menu_nav::MenuNav::default() });
         cx.notify();
     }
 
