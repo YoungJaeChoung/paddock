@@ -319,7 +319,7 @@ fn commit_box(
             .border_color(hsla(palette.control_border))
             .bg(hsla(palette.control_bg))
             .text_size(zpx(text::UI))
-            .child(Textarea::new(input).appearance(false).bordered(false))
+            .child(Textarea::new(input).appearance(false).bordered(false).text_size(zpx(text::UI)))
     });
     let action = match state {
         CommitState::NothingStaged => div()

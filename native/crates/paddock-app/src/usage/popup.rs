@@ -183,6 +183,8 @@ fn badge(
     let palette = colors();
     let base = div()
         .flex_none()
+        .flex()
+        .items_center()
         .px(zpx(size::BADGE_PADDING_X))
         .py(zpx(size::BADGE_PADDING_Y))
         .rounded(zpx(size::BADGE_RADIUS))
@@ -494,6 +496,8 @@ pub fn usage_popup_view(
         body = body.child(
             div()
                 .h(zpx(size::SEARCH_HEIGHT))
+                .flex()
+                .items_center()
                 .rounded(zpx(size::BUTTON_RADIUS))
                 .border_1()
                 .border_color(hsla(palette.popup_border))

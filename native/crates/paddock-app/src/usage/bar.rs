@@ -309,6 +309,7 @@ pub fn memory_notice_view(
         .right(zpx(memory_notice::RIGHT_MARGIN))
         .bottom(zpx(memory_notice::BOTTOM_MARGIN))
         .w(zpx(memory_notice::WIDTH))
+        .max_w(gpui_kit::relative(0.95))
         .p(zpx(memory_notice::PADDING))
         .flex()
         .flex_col()

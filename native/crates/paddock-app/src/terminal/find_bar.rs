@@ -3,16 +3,16 @@
 //! 입력칸이 키 입력을 받는 동안 키는 터미널(PTY)로 가지 않는다. Enter는 다음 일치, Shift+Enter는 이전 일치, Esc는 띠를 닫고 터미널로 돌아간다.
 //! 일치는 터미널 격자의 선택으로 강조하고 그 줄로 스크롤한다. 검색 자체는 `find`가 한다.
 use alacritty_terminal::term::search::Match;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext, Context, Div, Entity, Focusable, InteractiveElement, MouseButton, MouseDownEvent, ParentElement,
-    Stateful, Styled, Window, div,
+    Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 use paddock_core::terminal_find::FindState;
-use paddock_core::theme::terminal_find as size;
+use paddock_core::theme::{terminal_find as size, text};
 
 use super::find::{find_matches, show_match};
-use crate::chrome::zpx;
+use crate::chrome::{inline_input, zpx};
 use crate::icons::{Icon, icon};
 use crate::look::colors;
 use crate::terminal::paint::hsla;
@@ -32,6 +32,7 @@ pub struct FindBar {
 fn bar_button(
     id: &'static str,
     picture: Icon,
+    tip: &'static str,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -45,6 +46,7 @@ fn bar_button(
         .rounded(zpx(size::BUTTON_RADIUS))
         .cursor_pointer()
         .hover(|style| style.bg(hsla(colors().hover_bg)))
+        .tooltip(crate::usage::bar::tooltip(tip.to_string()))
         .child(
             icon(picture, size::ICON_SIZE, colors().fg_muted)
                 .group_hover("find-bar-button", |style| style.text_color(hsla(colors().fg_strong))),
@@ -89,6 +91,7 @@ pub fn find_bar_view<T: 'static>(
         .top(zpx(size::MARGIN_TOP))
         .right(zpx(size::MARGIN_RIGHT))
         .w(zpx(size::WIDTH))
+        .max_w(gpui_kit::relative(0.95))
         .h(zpx(size::HEIGHT))
         .px(zpx(size::PADDING_X))
         .flex()
@@ -103,7 +106,7 @@ pub fn find_bar_view<T: 'static>(
         .shadow_lg()
         .occlude()
         .on_mouse_down(MouseButton::Left, stop())
-        .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).bordered(false)))
+        .child(div().flex_1().min_w_0().h_full().flex().items_center().child(inline_input(input, text::UI)))
         .child(
             div()
                 .flex_none()
@@ -112,21 +115,21 @@ pub fn find_bar_view<T: 'static>(
                 .text_color(hsla(palette.fg_muted))
                 .child(count.to_string()),
         )
-        .child(bar_button("find-previous", Icon::ChevronLeft).on_mouse_down(
+        .child(bar_button("find-previous", Icon::ChevronLeft, "Previous match").on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 step_back(this, false, window, cx);
             }),
         ))
-        .child(bar_button("find-next", Icon::ChevronRight).on_mouse_down(
+        .child(bar_button("find-next", Icon::ChevronRight, "Next match").on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 step_forward(this, true, window, cx);
             }),
         ))
-        .child(bar_button("find-close", Icon::Close).on_mouse_down(
+        .child(bar_button("find-close", Icon::Close, "Close").on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this: &mut T, _event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();

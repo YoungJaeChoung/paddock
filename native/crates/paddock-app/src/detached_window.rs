@@ -14,7 +14,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyWindowHandle, App, Context, DispatchPhase, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    Styled, WeakEntity, Window, canvas, div, px,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, px,
 };
 use paddock_core::app_shortcut::{AppShortcut, app_shortcut, file_shortcut, preview_shortcut};
 use paddock_core::file_kind::file_name_of;
@@ -648,15 +648,25 @@ impl DetachedWindow {
     fn menu_panel(
         &self,
         position: Point<Pixels>,
+        viewport: gpui_kit::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let palette = colors();
+        let entries = self.menu_entries();
+        let (x, y, width, max_height) = crate::work::menu_model::menu_rect(
+            (f32::from(viewport.width), f32::from(viewport.height)),
+            (f32::from(position.x), f32::from(position.y)),
+            (scaled(menu_size::MIN_WIDTH), scaled(crate::work::menu_model::panel_height(entries.len(), false))),
+            scaled(menu_size::SCREEN_MARGIN),
+        );
         let mut panel = div()
             .id("detached-menu")
             .absolute()
-            .left(position.x)
-            .top(position.y)
-            .min_w(zpx(menu_size::MIN_WIDTH))
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .max_h(px(max_height))
+            .overflow_y_scroll()
             .p(zpx(menu_size::PADDING))
             .flex()
             .flex_col()
@@ -668,7 +678,7 @@ impl DetachedWindow {
             .text_size(zpx(menu_size::FONT_SIZE))
             .shadow_lg()
             .occlude();
-        for (index, (label, danger, command)) in self.menu_entries().into_iter().enumerate() {
+        for (index, (label, danger, command)) in entries.into_iter().enumerate() {
             let color = if danger { palette.danger } else { palette.fg_strong };
             panel = panel.child(
                 div()
@@ -808,7 +818,8 @@ impl Render for DetachedWindow {
                 .top(px(self.drag_position.1 + scaled(drag_size::CURSOR_OFFSET)))
                 .child(drag_box(&title, hint))
         });
-        root.children(dragged_box).children(self.menu.map(|position| self.menu_panel(position, cx)))
+        let viewport = window.viewport_size();
+        root.children(dragged_box).children(self.menu.map(|position| self.menu_panel(position, viewport, cx)))
     }
 }
 

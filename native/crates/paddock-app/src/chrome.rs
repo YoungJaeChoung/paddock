@@ -20,17 +20,34 @@ pub fn zpx(size: f32) -> Pixels {
 
 /// 테두리 상자 안에 꽉 채워 놓는 입력칸.
 ///
-/// gpui-component 입력칸은 높이·좌우 여백·글자 크기를 화면 배율과 무관한 rem으로 정한다. 바깥 상자(`zpx` 높이)만 배율을
-/// 따르면 배율이 1이 아닐 때 글자가 주변 글자보다 작아지고 상자 왼쪽 위로 붙는다. 그래서 상자 높이를 채우고, 여백·글자·줄 높이를
-/// 배율을 곱한 값으로 덮어써 글자가 세로 가운데에 놓이게 한다.
+/// gpui-component의 `Input::h_full`은 여러 줄 입력칸 전용이라 한 줄 입력칸의 고정 높이(`input_h`, 32px)를 덮지 못한다.
+/// 그래서 `Styled::h_full`·`Styled::w_full`로 스타일 크기를 100%로 지정하고, 여백·글자·줄 높이를 배율에 맞춰 덮어써
+/// 어느 배율에서도 글자가 상자 세로 가운데에 놓이게 한다.
 pub fn boxed_input(input: &Entity<InputState>) -> Input {
-    Input::new(input)
+    let field = Input::new(input)
         .appearance(false)
-        .h_full()
+        .bordered(false)
         .px(zpx(dialog_input::PADDING_X))
         .py_0()
         .text_size(zpx(dialog_input::TEXT_SIZE))
-        .line_height(gpui_kit::relative(dialog_input::LINE_HEIGHT))
+        .line_height(gpui_kit::relative(dialog_input::LINE_HEIGHT));
+    gpui_kit::Styled::h_full(gpui_kit::Styled::w_full(field))
+}
+
+/// 바깥 줄(찾기 띠·폴더 검색 칸)이 여백과 테두리를 쥔 자리에 넣는 한 줄 입력칸.
+/// `Input` 기본 높이(32px)·좌우 여백(12px)·미배율 글자 크기를 걷어 내어 좁은 검색 상자(26px 등) 안에서도 정확히 가운데에 맞춘다.
+pub fn inline_input(
+    input: &Entity<InputState>,
+    text_size: f32,
+) -> Input {
+    let field = Input::new(input)
+        .appearance(false)
+        .bordered(false)
+        .px_0()
+        .py_0()
+        .text_size(zpx(text_size))
+        .line_height(gpui_kit::relative(dialog_input::LINE_HEIGHT));
+    gpui_kit::Styled::h_full(gpui_kit::Styled::w_full(field))
 }
 
 /// 버튼의 종류. 색은 종류가 정한다.
@@ -59,6 +76,7 @@ pub fn button(
         .px(zpx(dialog_size::BUTTON_PADDING_X))
         .py(zpx(dialog_size::BUTTON_PADDING_Y))
         .flex()
+        .items_center()
         .justify_center()
         .rounded(zpx(dialog_size::BUTTON_RADIUS))
         .bg(hsla(background))
@@ -125,7 +143,7 @@ pub fn dialog_sized(
         .child(
             div()
                 .min_h(zpx(dialog_size::TITLE_HEIGHT))
-                .pl(zpx(dialog_size::TITLE_PADDING_LEFT))
+                .px(zpx(dialog_size::TITLE_PADDING_LEFT))
                 .flex()
                 .items_center()
                 .border_b_1()

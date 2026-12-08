@@ -90,6 +90,8 @@ pub fn quick_open_dialog(
             .child(
                 div()
                     .h(zpx(rename::INPUT_HEIGHT))
+                    .flex()
+                    .items_center()
                     .rounded(zpx(rename::INPUT_RADIUS))
                     .border_1()
                     .border_color(hsla(palette.accent))

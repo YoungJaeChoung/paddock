@@ -1,7 +1,6 @@
 //! 폴더 검색 보기: 입력칸과 옵션 단추, 범위 안내, 결과 개수, 결과 트리(파일 행 + 일치 줄 행), 결과 상한 안내.
 //!
 //! 결과 행은 높이가 모두 같아서 화면에 보이는 행만 그린다 — 결과가 2,000건이어도 그리기 비용은 보이는 행 수에 비례한다.
-use gpui_kit::component::input::Input;
 use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Stateful, Styled, div,
     uniform_list,
@@ -10,7 +9,7 @@ use paddock_core::search_model::{LIMIT_NOTICE, NO_FOLDER_NOTICE, ResultRow, coun
 use paddock_core::theme::{files_header, scm, search as size, search_replace as replace_glyph, text};
 use paddock_core::work_model::folder_name;
 
-use crate::chrome::zpx;
+use crate::chrome::{inline_input, zpx};
 use crate::files::row::file_glyph;
 use crate::icons::{Icon, icon};
 use crate::look::colors;
@@ -280,27 +279,25 @@ fn results_body(
     let work = window_view.workspace.work();
     let scope_name =
         state.scope().map(|scope| folder_name(scope, work.folder_label(scope), home.as_deref())).unwrap_or_default();
-    let field = div()
-        .h(zpx(size::INPUT_HEIGHT))
-        .flex()
-        .flex_row()
-        .items_center()
-        .pl(zpx(size::INPUT_PADDING_X))
-        .rounded(zpx(size::INPUT_RADIUS))
-        .border_1()
-        .border_color(hsla(palette.accent))
-        .bg(hsla(palette.control_bg))
-        .text_size(zpx(text::UI))
-        .children(
-            state
-                .input
-                .as_ref()
-                .map(|input| div().flex_1().min_w_0().child(Input::new(input).appearance(false).bordered(false))),
-        )
-        .child(option_button("search-case", "Aa", state.options.case_sensitive, "case", cx))
-        .child(option_button("search-word", "ab", state.options.whole_word, "word", cx))
-        .child(option_button("search-regex", ".*", state.options.regex, "regex", cx))
-        .child(replace_toggle(state.replace_open, cx));
+    let field =
+        div()
+            .h(zpx(size::INPUT_HEIGHT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .pl(zpx(size::INPUT_PADDING_X))
+            .rounded(zpx(size::INPUT_RADIUS))
+            .border_1()
+            .border_color(hsla(palette.accent))
+            .bg(hsla(palette.control_bg))
+            .text_size(zpx(text::UI))
+            .children(state.input.as_ref().map(|input| {
+                div().flex_1().min_w_0().h_full().flex().items_center().child(inline_input(input, text::UI))
+            }))
+            .child(option_button("search-case", "Aa", state.options.case_sensitive, "case", cx))
+            .child(option_button("search-word", "ab", state.options.whole_word, "word", cx))
+            .child(option_button("search-regex", ".*", state.options.regex, "regex", cx))
+            .child(replace_toggle(state.replace_open, cx));
     let replace_field = state.replace_open.then(|| {
         div()
             .mt(zpx(size::SCOPE_PADDING_TOP))
@@ -314,12 +311,9 @@ fn results_body(
             .border_color(hsla(palette.border))
             .bg(hsla(palette.control_bg))
             .text_size(zpx(text::UI))
-            .children(
-                state
-                    .replace_input
-                    .as_ref()
-                    .map(|input| div().flex_1().min_w_0().child(Input::new(input).appearance(false).bordered(false))),
-            )
+            .children(state.replace_input.as_ref().map(|input| {
+                div().flex_1().min_w_0().h_full().flex().items_center().child(inline_input(input, text::UI))
+            }))
     });
     let header = div()
         .flex_none()

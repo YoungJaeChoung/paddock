@@ -28,6 +28,8 @@ fn field_box(input: &Entity<InputState>) -> Div {
     div()
         .h(zpx(size::FIELD_HEIGHT))
         .w_full()
+        .flex()
+        .items_center()
         .rounded(zpx(size::FIELD_RADIUS))
         .border_1()
         .border_color(hsla(palette.accent))
