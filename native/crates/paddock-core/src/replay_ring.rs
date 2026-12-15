@@ -1,4 +1,8 @@
 //! 터미널당 원시 출력 링 버퍼. 재접속 때 처음부터 다시 보낼 바이트를 담는다.
+use crate::terminal_modes::ModeTracker;
+
+/// 터미널마다 보관하는 원시 출력 바이트 수(1 MiB). 데몬이 링을 이 크기로 만들고, 앱은 재생이 이만큼 찼는지로 앞이 잘렸는지 안다.
+pub const RING_BYTES: usize = 1 << 20;
 
 /// 고정 용량 링 버퍼. 가득 차면 가장 오래된 바이트부터 덮는다.
 pub struct ReplayRing {
@@ -7,13 +11,15 @@ pub struct ReplayRing {
     head: usize,
     // 담긴 바이트 수(용량 이하).
     len: usize,
+    // 링에서 밀려난 바이트가 켜거나 끈 터미널 모드. 재생 맨 앞에 접두로 붙인다(`replay`).
+    evicted: ModeTracker,
 }
 
 impl ReplayRing {
     /// 비어 있는 링. `capacity`는 0보다 커야 한다.
     pub fn new(capacity: usize) -> Self {
         assert!(capacity > 0, "ring capacity must be positive");
-        Self { buf: vec![0u8; capacity], head: 0, len: 0 }
+        Self { buf: vec![0u8; capacity], head: 0, len: 0, evicted: ModeTracker::new() }
     }
 
     /// 바이트를 링 끝에 덧붙인다. 가득 차면 가장 오래된 바이트부터 덮는다.
@@ -22,6 +28,11 @@ impl ReplayRing {
         data: &[u8],
     ) {
         let cap = self.buf.len();
+        // 덮어쓰기 전에, 이번 쓰기로 밀려나는 가장 오래된 바이트를 모드 기억에 먹인다.
+        let n_evicted = (self.len + data.len()).saturating_sub(cap);
+        if n_evicted > 0 {
+            self.note_evicted(n_evicted, data);
+        }
         // 쓰기가 용량보다 크면 마지막 용량만큼만 남는다.
         let data = if data.len() > cap { &data[data.len() - cap..] } else { data };
         let first = (cap - self.head).min(data.len());
@@ -32,6 +43,44 @@ impl ReplayRing {
         }
         self.head = (self.head + data.len()) % cap;
         self.len = (self.len + data.len()).min(cap);
+    }
+
+    /// 이번 쓰기(`data`)로 밀려나는 `n_evicted`바이트를 모드 기억에 먹인다. 밀려나는 바이트는 담긴 내용의 앞쪽이고,
+    /// 담긴 내용보다 많이 밀려나면 `data`의 앞쪽까지 이어진다.
+    fn note_evicted(
+        &mut self,
+        n_evicted: usize,
+        data: &[u8],
+    ) {
+        let cap = self.buf.len();
+        let n_old = n_evicted.min(self.len);
+        let start = (self.head + cap - self.len) % cap;
+        let first = n_old.min(cap - start);
+        self.evicted.feed(&self.buf[start..start + first]);
+        self.evicted.feed(&self.buf[..n_old - first]);
+        self.evicted.feed(&data[..n_evicted - n_old]);
+    }
+
+    /// 재생으로 보낼 바이트: 밀려난 출력이 켜거나 끈 터미널 모드를 되살리는 접두, 그다음 `snapshot`.
+    ///
+    /// 링이 한 바퀴 돌아 앞이 잘리면 시작 때 낸 모드(붙여넣기 감싸기 등)가 재생에서 사라진다. 그 모드 가운데 기본값과 다른 것만
+    /// `ESC [ ? Pm h|l`로 앞에 붙인다. 링의 시작이 이스케이프 열 중간이면 그 꼬리를 접두에 반영하고 재생에서는 덜어 내, 접두와 섞여 깨지지 않는다.
+    /// 한 번도 밀려나지 않은 링은 접두가 없어 `snapshot`과 같다.
+    ///
+    /// Examples
+    /// --------
+    /// | 담긴 상태                                         | 결과                                  |
+    /// |---------------------------------------------------|---------------------------------------|
+    /// | 용량 미만                                         | `snapshot`과 같음                     |
+    /// | 처음에 `ESC[?2004h`를 내고 용량을 넘겨 씀         | `ESC[?2004h` + `snapshot`             |
+    /// | 밀려난 끝이 `ESC[?20`이고 링이 `04h…`로 시작      | `ESC[?2004h` + (`04h`를 뺀 `snapshot`) |
+    pub fn replay(&self) -> Vec<u8> {
+        let ring = self.snapshot();
+        let mut modes = self.evicted.clone();
+        let n_tail = modes.finish_pending(&ring);
+        let mut out = modes.prefix();
+        out.extend_from_slice(&ring[n_tail..]);
+        out
     }
 
     /// 오래된 순으로 복사한 내용. 링이 한 바퀴 돌아 시작이 글자 중간이면 UTF-8 이어지는 바이트를 버려 글자 경계에서 시작한다.
@@ -142,6 +191,57 @@ mod tests {
         let mut ring = ReplayRing::new(4);
         ring.push(b"0123456789");
         assert_eq!(ring.snapshot(), b"6789");
+    }
+
+    #[test]
+    fn test_replay_restores_modes_set_by_evicted_output() {
+        // 시작에 감싸기를 켜고 1 MiB 넘게 출력하면 켜기 열은 링에서 밀려난다. 재생이 접두로 되살린다.
+        let mut ring = ReplayRing::new(RING_BYTES);
+        ring.push(b"\x1b[?2004hprompt\r\n");
+        for _ in 0..(RING_BYTES / 1000 + 8) {
+            ring.push(&[b'x'; 1000]);
+        }
+        assert!(!ring.snapshot().windows(8).any(|window| window == b"\x1b[?2004h"));
+        assert!(ring.replay().starts_with(b"\x1b[?2004hxxxx"));
+        // 나중에 끈 것은 되살리지 않는다.
+        ring.push(b"\x1b[?2004l");
+        for _ in 0..(RING_BYTES / 1000 + 8) {
+            ring.push(&[b'y'; 1000]);
+        }
+        assert_eq!(ring.replay(), ring.snapshot());
+    }
+
+    #[test]
+    fn test_replay_has_no_prefix_while_nothing_was_evicted() {
+        let mut ring = ReplayRing::new(64);
+        ring.push(b"\x1b[?2004hhello");
+        assert_eq!(ring.replay(), b"\x1b[?2004hhello");
+        // 가득 차기만 하고 밀려나지 않았다.
+        let mut full = ReplayRing::new(5);
+        full.push(b"\x1b[?25");
+        assert_eq!(full.replay(), full.snapshot());
+    }
+
+    #[test]
+    fn test_replay_modes_survive_chunk_boundaries_and_oversized_writes() {
+        // 열이 밀려나는 경계에 걸쳐도, 한 번의 쓰기가 링보다 커도 모드를 놓치지 않는다.
+        let mut ring = ReplayRing::new(16);
+        ring.push(b"ab\x1b[?20");
+        ring.push(b"04hcdefghijklmnopqrstuv");
+        assert_eq!(ring.replay(), [b"\x1b[?2004h".as_slice(), &b"cdefghijklmnopqrstuv"[4..]].concat());
+        let mut big = ReplayRing::new(8);
+        big.push(b"\x1b[?1049hxxxxxxxxxxxxxxxxxxxx");
+        assert_eq!(big.replay(), [b"\x1b[?1049h".as_slice(), b"xxxxxxxx"].concat());
+    }
+
+    #[test]
+    fn test_replay_drops_the_tail_of_a_sequence_cut_by_the_ring_start() {
+        // 링이 `ESC[?20`까지만 밀어내면 남은 `04h`는 모드 열의 꼬리다. 접두로 합치고 글자로 보이지 않게 뺀다.
+        let mut ring = ReplayRing::new(8);
+        ring.push(b"\x1b[?2004hrest");
+        ring.push(b"12");
+        assert_eq!(ring.snapshot(), b"4hrest12");
+        assert_eq!(ring.replay(), b"\x1b[?2004hrest12");
     }
 
     #[test]

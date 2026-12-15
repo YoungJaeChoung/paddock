@@ -240,19 +240,66 @@ pub fn account_names(listed: &[Listed]) -> Vec<String> {
     names
 }
 
-/// 열린 보낼 곳 목록의 최대 높이: 창 높이의 절반이고 `min`보다 낮아지지 않는다. 길이는 모두 100% 배율의 px이다.
+/// 열린 보낼 곳 목록의 최대 높이: 고정값 `cap`이고, 창이 낮아 그 절반이 `cap`보다 작으면 창 높이의 절반이다(목록이 창 위로 나가지 않게 한다).
+/// 길이는 모두 100% 배율의 px이다.
 ///
 /// Examples
 /// --------
-/// | 창 높이 | min | 결과 |
+/// | 창 높이 | cap | 결과 |
 /// |---------|-----|------|
-/// | 1000    | 240 | 500  |
-/// | 400     | 240 | 240  |
+/// | 1000    | 264 | 264  |
+/// | 400     | 264 | 200  |
 pub fn list_max_height(
     window_height: f32,
-    min: f32,
+    cap: f32,
 ) -> f32 {
-    (window_height / 2.0).max(min)
+    (window_height / 2.0).min(cap)
+}
+
+/// 도구 이름 앞에 붙는 관사까지 합친 글. 모음으로 시작하면 `an`이다.
+///
+/// Examples
+/// --------
+/// | 도구          | 결과                 |
+/// |---------------|----------------------|
+/// | `Antigravity` | `an Antigravity`     |
+/// | `Codex`       | `a Codex`            |
+fn with_article(tool: &str) -> String {
+    let is_vowel = tool.chars().next().is_some_and(|first| "AEIOUaeiou".contains(first));
+    format!("{} {tool}", if is_vowel { "an" } else { "a" })
+}
+
+/// 목록에서 뺄 행을 거른다. `rows`는 (행, 기본 CLI인가)이다.
+///
+/// 고를 수 없고 지금 계정도 아닌 기본 CLI 행은 열어 둘 터미널이 없다는 같은 안내만 늘어놓을 뿐이라 뺀다.
+/// 단 고를 수 있는 행이 하나도 없으면 그 안내가 사용자가 할 일을 알려 주므로 모두 남긴다. 등록 계정은 못 고르는 상태여도 이유를 보이게 남긴다.
+fn without_unusable_defaults(rows: Vec<(RowView, bool)>) -> Vec<RowView> {
+    let has_pickable = rows.iter().any(|(row, _)| row.can_pick);
+    rows.into_iter()
+        .filter(|(row, is_default_cli)| !has_pickable || row.can_pick || row.is_current || !*is_default_cli)
+        .map(|(row, _)| row)
+        .collect()
+}
+
+/// 의견 목록의 순서: 도구 순서는 `rows`에 처음 나온 순서를 뒤집고(원래 도구가 맨 뒤), 도구 안에서는 `rows`의 순서(등록 순서)를 지키며,
+/// 지금 계정은 전체의 맨 뒤다.
+///
+/// Examples
+/// --------
+/// | 들어온 순서(지금 계정이 앞)                          | 결과                                                  |
+/// |------------------------------------------------------|-------------------------------------------------------|
+/// | Claude Main(지금), Claude Second, Codex Main, Agy A  | Agy A, Codex Main, Claude Second, Claude Main(지금)   |
+fn opinion_order(mut rows: Vec<RowView>) -> Vec<RowView> {
+    let mut providers: Vec<String> = Vec::new();
+    for row in &rows {
+        if !providers.contains(&row.provider) {
+            providers.push(row.provider.clone());
+        }
+    }
+    providers.reverse();
+    // 안정 정렬이라 같은 도구 안의 순서는 그대로다.
+    rows.sort_by_key(|row| (row.is_current, providers.iter().position(|provider| *provider == row.provider)));
+    rows
 }
 
 /// 붙여 넣은 그림을 글 칸에 놓을 글: `[image: <경로>] `. 끝의 빈칸은 이어 쓰는 글이 경로에 붙지 않게 한다.
@@ -777,13 +824,14 @@ impl DialogModel {
 
     /// 보낼 곳 행. `resting`은 그 계정의 쉬는 터미널 이름을 돌려준다(없으면 None).
     ///
-    /// 의견은 다른 도구의 계정이 앞에 오고 지금 계정이 맨 뒤다. 일 넘기기는 지금 계정이 맨 앞이다.
+    /// 의견은 다른 도구의 계정이 앞에 오고(도구 순서는 뒤집고 도구 안에서는 등록 순서) 지금 계정이 맨 뒤다. 일 넘기기는 지금 계정이 맨 앞이다.
+    /// 고를 수 없는 기본 CLI는 고를 수 있는 행이 있을 때 뺀다.
     pub fn rows(
         &self,
         resting: &dyn Fn(&Account) -> Option<String>,
     ) -> Vec<RowView> {
         let current = self.current_key();
-        let mut rows: Vec<RowView> = self
+        let rows = self
             .accounts()
             .iter()
             .map(|account| {
@@ -809,7 +857,7 @@ impl DialogModel {
                         },
                     )
                 } else if account.profile().is_none() {
-                    (false, format!("Open a {tool} terminal in this folder first"))
+                    (false, format!("Open {} terminal in this folder first", with_article(tool)))
                 } else if let Err(reason) = &account.open {
                     (false, reason.clone())
                 } else {
@@ -818,7 +866,7 @@ impl DialogModel {
                         if self.task == Task::Opinion { "Opens a new terminal".to_string() } else { handover_hint() },
                     )
                 };
-                RowView {
+                let row = RowView {
                     key,
                     name: account.name.clone(),
                     provider: account.listed.scope.provider.clone(),
@@ -827,11 +875,13 @@ impl DialogModel {
                     is_chosen: false,
                     can_pick,
                     is_continue,
-                }
+                };
+                (row, account.profile().is_none())
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut rows = without_unusable_defaults(rows);
         if self.task == Task::Opinion {
-            rows.reverse();
+            rows = opinion_order(rows);
         }
         let chosen = self.chosen_key(&rows);
         for row in &mut rows {
@@ -1470,20 +1520,19 @@ mod tests {
     fn test_a_default_cli_needs_a_resting_terminal() {
         let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
         let mut model = DialogModel::new(origin(Some(main)), None, false);
-        model.on_accounts(vec![registered("c1", "claude", "Main"), default_cli("agy")], SharePicks::default());
+        // 고를 수 있는 다른 행이 없으므로 못 고르는 기본 CLI의 안내가 남는다.
+        model.on_accounts(vec![default_cli("agy")], SharePicks::default());
         model.on_turns(turns_read());
         model.on_git(None);
         let rows = model.rows(&no_resting);
         let agy = rows.iter().find(|row| row.provider == "agy").unwrap();
         assert!(!agy.can_pick);
-        assert_eq!(agy.hint, "Open a Antigravity terminal in this folder first");
+        assert_eq!(agy.hint, "Open an Antigravity terminal in this folder first");
         let resting = |account: &Account| (account.listed.scope.provider == "agy").then(|| "agy".to_string());
         let rows = model.rows(&resting);
         let agy = rows.iter().find(|row| row.provider == "agy").unwrap();
         assert!(agy.can_pick && agy.is_chosen, "{agy:?}");
         assert_eq!(agy.hint, "Uses the open terminal agy");
-        let claude = rows.iter().find(|row| row.provider == "claude").unwrap();
-        assert_eq!(claude.hint, "Opens a new terminal");
     }
 
     #[test]
@@ -1621,12 +1670,13 @@ mod tests {
         assert!(matches!(model.start(&rows, false, "paddock-0000abcd"), Some(Start::Continue { .. })));
     }
 
-    /// 열린 목록은 창 높이의 절반까지 늘고, 낮은 창에서도 하한보다 작아지지 않는다.
+    /// 열린 목록은 고정 높이이고, 낮은 창에서는 창 높이의 절반으로 줄어든다.
     #[test]
-    fn test_the_open_list_grows_to_half_the_window_but_never_below_the_floor() {
-        assert_eq!(list_max_height(1000.0, 240.0), 500.0);
-        assert_eq!(list_max_height(400.0, 240.0), 240.0);
-        assert_eq!(list_max_height(0.0, 240.0), 240.0);
+    fn test_the_open_list_has_a_fixed_height_that_a_low_window_cuts_to_half() {
+        assert_eq!(list_max_height(1000.0, 264.0), 264.0);
+        assert_eq!(list_max_height(528.0, 264.0), 264.0);
+        assert_eq!(list_max_height(400.0, 264.0), 200.0);
+        assert_eq!(list_max_height(0.0, 264.0), 0.0);
     }
 
     #[test]
@@ -1760,5 +1810,100 @@ mod tests {
         assert_eq!(model.readiness(&rows, false), blocked(label::SAVING_IMAGE));
         model.clear_paste_notice();
         assert_eq!(model.paste_notice(), None);
+    }
+
+    /// 캡처의 아홉 계정: 지금 계정은 Claude · Main이고 도구마다 기본 CLI가 하나 있다.
+    fn nine_accounts() -> Vec<Account> {
+        vec![
+            registered("c1", "claude", "Main"),
+            registered("c2", "claude", "Second"),
+            default_cli("claude"),
+            registered("x1", "codex", "Main"),
+            registered("x2", "codex", "second"),
+            default_cli("codex"),
+            registered("a1", "agy", "Main"),
+            registered("a2", "agy", "7626"),
+            default_cli("agy"),
+        ]
+    }
+
+    fn names(rows: &[RowView]) -> Vec<&str> {
+        rows.iter().map(|row| row.name.as_str()).collect()
+    }
+
+    /// 의견: 고를 수 없는 기본 CLI는 빠지고, 도구 순서는 뒤집되 도구 안은 등록 순서이며 지금 계정이 맨 뒤다. 기본 대상은 첫 다른 도구 계정이다.
+    #[test]
+    fn test_the_opinion_list_drops_unusable_defaults_and_orders_tools_reversed_with_the_current_account_last() {
+        let model = model_with(nine_accounts(), SharePicks::default());
+        let rows = model.rows(&no_resting);
+        assert_eq!(
+            names(&rows),
+            [
+                "Antigravity \u{b7} Main",
+                "Antigravity \u{b7} 7626",
+                "Codex \u{b7} Main",
+                "Codex \u{b7} second",
+                "Claude \u{b7} Second",
+                "Claude \u{b7} Main"
+            ]
+        );
+        assert!(rows.last().is_some_and(|row| row.is_current));
+        assert_eq!(chosen(&rows), Some("agy:a1"));
+    }
+
+    /// 일 넘기기: 순서는 그대로(지금 계정이 맨 앞)이고 못 고르는 기본 CLI만 빠진다.
+    #[test]
+    fn test_the_handover_list_keeps_its_order_and_drops_unusable_defaults() {
+        let mut model = model_with(nine_accounts(), SharePicks::default());
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        assert_eq!(
+            names(&rows),
+            [
+                "Claude \u{b7} Main",
+                "Claude \u{b7} Second",
+                "Codex \u{b7} Main",
+                "Codex \u{b7} second",
+                "Antigravity \u{b7} Main",
+                "Antigravity \u{b7} 7626"
+            ]
+        );
+    }
+
+    /// 쉬는 터미널이 있는 기본 CLI는 고를 수 있어 남고, 고를 행이 하나도 없으면 기본 CLI의 안내도 남는다. 등록 계정이 못 고르는 이유도 남는다.
+    #[test]
+    fn test_defaults_stay_when_they_can_be_picked_or_when_nothing_can() {
+        let model = model_with(nine_accounts(), SharePicks::default());
+        let open_codex_default = |account: &Account| (account.key() == "codex:default").then(|| "api".to_string());
+        let rows = model.rows(&open_codex_default);
+        assert!(rows.iter().any(|row| row.key == "codex:default" && row.can_pick), "{:?}", names(&rows));
+        assert!(!rows.iter().any(|row| row.key == "agy:default"));
+        // 고를 수 있는 행이 없으면 못 고르는 기본 CLI의 안내까지 모두 보인다.
+        let mut none = DialogModel::new(origin(Some(Scope::provider("claude"))), None, false);
+        none.on_accounts(vec![default_cli("claude"), default_cli("agy")], SharePicks::default());
+        let rows = none.rows(&no_resting);
+        assert_eq!(rows.len(), 2);
+        // 못 여는 등록 계정은 이유와 함께 남는다.
+        let mut unopenable = registered("a3", "agy", "Locked");
+        unopenable.open = Err("Folder is not available".to_string());
+        let model = model_with(
+            vec![registered("c1", "claude", "Main"), unopenable, registered("x1", "codex", "Main")],
+            SharePicks::default(),
+        );
+        let rows = model.rows(&no_resting);
+        let locked = rows.iter().find(|row| row.key == "agy:a3").expect("the registered account stays");
+        assert!(!locked.can_pick && locked.hint == "Folder is not available", "{locked:?}");
+    }
+
+    #[test]
+    fn test_the_default_cli_hint_uses_an_before_a_vowel() {
+        let model =
+            model_with(vec![default_cli("claude"), default_cli("agy"), default_cli("codex")], SharePicks::default());
+        let rows = model.rows(&no_resting);
+        let hint = |key: &str| rows.iter().find(|row| row.key == key).map(|row| row.hint.as_str());
+        assert_eq!(hint("agy:default"), Some("Open an Antigravity terminal in this folder first"));
+        assert_eq!(hint("codex:default"), Some("Open a Codex terminal in this folder first"));
+        assert_eq!(with_article("Claude"), "a Claude");
+        assert_eq!(with_article("Opus"), "an Opus");
     }
 }

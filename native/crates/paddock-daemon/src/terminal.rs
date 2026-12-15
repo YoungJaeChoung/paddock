@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use paddock_core::account_session::SessionIdentity;
 use paddock_core::agent_account::AccountProfile;
 use paddock_core::claude_wrapper_path::with_wrapper_path;
-use paddock_core::replay_ring::ReplayRing;
+use paddock_core::replay_ring::{RING_BYTES, ReplayRing};
 use paddock_core::shell_catalog::{ShellSpec, TerminalEnv, shell_spec};
 use paddock_core::terminal_history::{HistoryInput, HistoryLimits, HistoryRecord, TrailingDebounce, build_record};
 use paddock_core::wsl_probe::{MARKER, forwarded_wslenv};
@@ -22,9 +22,6 @@ use crate::log;
 use crate::outbox::Outbox;
 use crate::probe::{Probe, ProbeTarget, Reading, SystemProbe, WslTarget};
 use crate::pty::{self, PtyHandle, PtyMsg};
-
-/// 터미널마다 보관하는 원시 출력 바이트 수(1 MiB).
-pub const RING_BYTES: usize = 1 << 20;
 
 /// 재생 프레임 하나에 담는 바이트 수.
 const REPLAY_CHUNK_BYTES: usize = 64 * 1024;
@@ -83,12 +80,12 @@ impl Live {
         }
     }
 
-    /// 링 스냅샷을 `REPLAY`로 보내고 `REPLAY_END`로 맺는다. 셸이 이미 끝났다면 종료 코드를 `EXITED`로 이어 보낸다.
+    /// 링 재생(밀려난 출력의 터미널 모드 접두 + 링 스냅샷)을 `REPLAY`로 보내고 `REPLAY_END`로 맺는다. 셸이 이미 끝났다면 종료 코드를 `EXITED`로 이어 보낸다.
     fn send_replay(
         &self,
         outbox: &Outbox,
     ) {
-        for chunk in self.ring.snapshot().chunks(REPLAY_CHUNK_BYTES) {
+        for chunk in self.ring.replay().chunks(REPLAY_CHUNK_BYTES) {
             outbox.send(Frame::new(kind::REPLAY, chunk.to_vec()));
         }
         outbox.send(Frame::new(kind::REPLAY_END, Vec::new()));

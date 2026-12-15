@@ -5,7 +5,9 @@ use gpui_kit::{Context, Window};
 use paddock_core::another_ai::answer_text::paste_safe;
 use paddock_core::another_ai::placement::{AgentNow, Hold, PasteDecision, paste_decision};
 
-use super::held::{CLOSED_TEXT, HeldKind, PlacedNotice, agent_now_of, not_wrapped_text, placed_text};
+use super::held::{
+    CLOSED_TEXT, HeldKind, PlacedNotice, agent_not_wrapped_text, agent_now_of, not_wrapped_text, placed_text,
+};
 use crate::window_view::WorkWindow;
 use crate::work::list_view::terminal_state;
 
@@ -143,7 +145,10 @@ impl WorkWindow {
             self.held.take(id);
             self.announce_placed(id, held.kind, &held.from_title);
         } else if !is_wrapped_seen {
-            self.status = Some(not_wrapped_text(tool));
+            // 에이전트가 앞에 떠 있는데 감싸기가 꺼져 있으면 도구를 다시 켜라고, 아직 없으면 먼저 띄우라고 알린다.
+            let is_agent_in_front = terminal_state(self, id)
+                .is_some_and(|state| state.is_agent && state.program.as_deref() == Some(held.provider.as_str()));
+            self.status = Some(if is_agent_in_front { agent_not_wrapped_text(tool) } else { not_wrapped_text(tool) });
         } else {
             self.status = Some(format!("The {} was not sent.", held.kind.noun()));
         }

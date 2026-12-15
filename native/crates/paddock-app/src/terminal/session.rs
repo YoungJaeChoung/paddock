@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::Processor;
+use paddock_core::replay_ring::RING_BYTES;
 use paddock_core::shared_environment::shared_environment;
 use paddock_protocol::frame::Frame;
 use paddock_protocol::message::{Attach, Attached, Launch, List, New, Resize, TerminalState, kind};
@@ -182,6 +183,9 @@ pub fn start_session_with_screen(
     }
 }
 
+/// 재생 길이가 링 용량에서 이만큼 모자라도 앞이 잘린 것으로 본다(링은 글자 경계를 맞추려고 UTF-8 이어지는 바이트를 최대 3개 버린다).
+const CUT_SLACK_BYTES: usize = 3;
+
 /// 데몬이 보낸 재생·출력·종료 프레임을 격자에 먹인다. 연결이 끊겨 프레임이 더 오지 않으면 끝난다.
 ///
 /// `RESYNC`는 읽는 속도가 느려 출력 일부가 건너뛰어졌다는 뜻이다. 그때까지 쌓은 화면과 파서 상태를 버리고
@@ -204,6 +208,8 @@ pub fn run_receive_loop(
                 grid.shared.replaying.store(false, Ordering::Relaxed);
                 let on_alt_screen = grid.term.lock().mode().contains(TermMode::ALT_SCREEN);
                 grid.shared.replay_notice.store(on_alt_screen, Ordering::Relaxed);
+                // 글자 경계를 맞추느라 링이 최대 3바이트 덜 오므로 그만큼 빼고 용량과 견준다.
+                grid.shared.replay_cut.store(n_replay_bytes + CUT_SLACK_BYTES >= RING_BYTES, Ordering::Relaxed);
                 grid.shared.dirty.store(true, Ordering::Relaxed);
                 app_log::event(&format!(
                     "replay applied: {n_replay_bytes} bytes, connect to replay end {} ms",
@@ -407,6 +413,53 @@ mod tests {
         // 사용자가 입력하면 안내가 사라진다.
         grid.input(b"x".to_vec());
         assert!(!grid.shared.replay_notice.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_replay_of_a_ring_that_lost_the_bracketed_paste_start_still_turns_it_on() {
+        use paddock_core::replay_ring::ReplayRing;
+        // 시작에 감싸기를 켜고 링 용량을 넘게 출력한 뒤 재접속한 재생(링 접두 + 스냅샷)을 먹인다.
+        let _home = TempHome::new();
+        let mut ring = ReplayRing::new(RING_BYTES);
+        ring.push(b"\x1b[?2004hprompt\r\n");
+        for _ in 0..(RING_BYTES / 1000 + 8) {
+            ring.push(&[b'x'; 1000]);
+        }
+        let replay_frames = |bytes: Vec<u8>| {
+            let mut frames: Vec<Frame> =
+                bytes.chunks(64 * 1024).map(|chunk| Frame::new(kind::REPLAY, chunk.to_vec())).collect();
+            frames.push(Frame::new(kind::REPLAY_END, vec![]));
+            frames
+        };
+        let (grid, _) = grid_with_counter();
+        run_loop_over(&grid, replay_frames(ring.replay()));
+        assert!(grid.term.lock().mode().contains(TermMode::BRACKETED_PASTE));
+        assert!(grid.shared.replay_cut.load(Ordering::Relaxed));
+        // 접두 없이 스냅샷만 오는 옛 데몬은 모드가 꺼진 채지만 앞이 잘린 것은 알아챈다.
+        let (old, _) = grid_with_counter();
+        run_loop_over(&old, replay_frames(ring.snapshot()));
+        assert!(!old.term.lock().mode().contains(TermMode::BRACKETED_PASTE));
+        assert!(old.shared.replay_cut.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn test_replay_cut_flag_is_decided_again_at_each_replay_end_and_kept_during_a_resync_replay() {
+        let _home = TempHome::new();
+        let (grid, _) = grid_with_counter();
+        run_loop_over(&grid, vec![Frame::new(kind::REPLAY, b"short".to_vec()), Frame::new(kind::REPLAY_END, vec![])]);
+        assert!(!grid.shared.replay_cut.load(Ordering::Relaxed));
+        // 글자 경계로 최대 3바이트 덜 와도 잘린 것으로 본다.
+        let (full, _) = grid_with_counter();
+        run_loop_over(
+            &full,
+            vec![Frame::new(kind::REPLAY, vec![b'x'; RING_BYTES - 3]), Frame::new(kind::REPLAY_END, vec![])],
+        );
+        assert!(full.shared.replay_cut.load(Ordering::Relaxed));
+        // RESYNC 뒤 재생을 먹는 동안에는 표시를 내리지 않는다(그 사이 붙여넣기가 감싸지 않는 틈이 없게). 재생이 끝날 때 다시 정한다.
+        run_loop_over(&full, vec![Frame::new(kind::RESYNC, vec![]), Frame::new(kind::REPLAY, b"short".to_vec())]);
+        assert!(full.shared.replay_cut.load(Ordering::Relaxed));
+        run_loop_over(&full, vec![Frame::new(kind::REPLAY_END, vec![])]);
+        assert!(!full.shared.replay_cut.load(Ordering::Relaxed));
     }
 
     #[test]

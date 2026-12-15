@@ -4,8 +4,8 @@
 use gpui_kit::component::input::{Paste, Textarea, TextareaState};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::{
-    Context, Div, Entity, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    Context, Deferred, Div, Entity, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, deferred, div,
 };
 use paddock_core::menu_nav::MenuNav;
 use paddock_core::theme::{accounts_dialog, dialog as dialog_size, files_header, quick_settings as select, text};
@@ -38,18 +38,17 @@ mod size {
     pub const CARD_PADDING_Y: f32 = 10.0;
     pub const CARD_RADIUS: f32 = 6.0;
     /// 보낼 곳 한 줄과 열린 목록의 행.
-    pub const CHOICE_HEIGHT: f32 = 40.0;
-    pub const CHOICE_GAP: f32 = 9.0;
-    pub const AVATAR: f32 = 20.0;
+    pub const CHOICE_HEIGHT: f32 = 32.0;
+    pub const CHOICE_GAP: f32 = 8.0;
+    pub const AVATAR: f32 = 18.0;
     pub const TICK_WIDTH: f32 = 14.0;
-    /// 열린 목록의 최대 높이는 창 높이의 절반이고 이 값(하한)보다 낮아지지 않는다. 목록이 최대 높이보다 길면 목록 안에서 스크롤한다.
-    pub const LIST_HEIGHT_FLOOR: f32 = 240.0;
+    /// 열린 목록의 최대 높이(행 여덟 개쯤): 넘치면 마지막 행이 잘려 보여 더 있음을 알리고 목록 안에서 스크롤한다. 창이 낮으면 창 높이의 절반을 넘지 않는다.
+    pub const LIST_MAX_HEIGHT: f32 = 264.0;
     /// 넘치는 목록의 세로 스크롤바가 차지하는 오른쪽 자리. 행의 체크 표시가 스크롤바 밑에 깔리지 않게 비워 둔다.
     pub const LIST_SCROLLBAR_GUTTER: f32 = 12.0;
     pub const LIST_PADDING: f32 = 4.0;
     pub const LIST_RADIUS: f32 = 6.0;
     pub const LIST_GAP: f32 = 4.0;
-    pub const BADGE_MARGIN_LEFT: f32 = 8.0;
     pub const BADGE_PADDING_X: f32 = 6.0;
     pub const BADGE_RADIUS: f32 = 3.0;
     pub const INPUT_PADDING: f32 = 6.0;
@@ -139,8 +138,8 @@ pub fn use_another_ai_dialog(
     let readiness =
         if state.is_sending { Readiness::Blocked(label::OPENING.to_string()) } else { model.readiness(&rows, is_busy) };
     let is_continue = model.is_continue(&rows);
-    // 열린 목록은 창 높이의 절반까지 늘고, 넘치면 목록 안에서 스크롤한다.
-    let list_height = list_max_height(f32::from(window.viewport_size().height) / zoom(), size::LIST_HEIGHT_FLOOR);
+    // 열린 목록의 높이는 고정이고(낮은 창에서는 창 높이의 절반까지), 넘치면 목록 안에서 스크롤한다.
+    let list_height = list_max_height(f32::from(window.viewport_size().height) / zoom(), size::LIST_MAX_HEIGHT);
     // 제목줄과 아래 두 줄은 늘 보이고, 그 사이 본문만 창 높이에 맞춰 줄어들며 스크롤한다.
     let max_height = (f32::from(window.viewport_size().height) / zoom()
         - accounts_dialog::SCREEN_MARGIN
@@ -360,7 +359,8 @@ fn section_title(title: impl Into<SharedString>) -> Div {
         .child(title.into())
 }
 
-/// 보낼 곳 행의 내용: 도구 색 원, 이름(지금 계정이면 `Current`), 이름 아래 작은 글.
+/// 보낼 곳 행의 내용(한 줄): 도구 색 원, 이름(지금 계정이면 `Current`), 오른쪽 끝의 작은 글(줄임).
+/// 이름이 먼저 자리를 갖고 작은 글이 먼저 줄어든다.
 fn choice_content(row: &RowView) -> Div {
     let palette = colors();
     div()
@@ -371,32 +371,27 @@ fn choice_content(row: &RowView) -> Div {
         .items_center()
         .gap(zpx(size::CHOICE_GAP))
         .child(provider_avatar(&row.provider, size::AVATAR))
+        .child(div().min_w_0().truncate().child(row.name.clone()))
+        .children(row.is_current.then(|| {
+            div()
+                .flex_none()
+                .px(zpx(size::BADGE_PADDING_X))
+                .rounded(zpx(size::BADGE_RADIUS))
+                .bg(hsla(avatar_color::BADGE))
+                .text_size(zpx(text::TINY))
+                .text_color(hsla(avatar_color::LETTER))
+                .child(label::CURRENT)
+        }))
+        // 남는 자리를 모두 쥐므로 이름이 길어지면 이 글이 먼저 줄어든다.
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().flex().flex_row().items_center().child(div().truncate().child(row.name.clone())).children(
-                    row.is_current.then(|| {
-                        div()
-                            .flex_none()
-                            .ml(zpx(size::BADGE_MARGIN_LEFT))
-                            .px(zpx(size::BADGE_PADDING_X))
-                            .rounded(zpx(size::BADGE_RADIUS))
-                            .bg(hsla(avatar_color::BADGE))
-                            .text_size(zpx(text::TINY))
-                            .text_color(hsla(avatar_color::LETTER))
-                            .child(label::CURRENT)
-                    }),
-                ))
-                .children((!row.hint.is_empty()).then(|| {
-                    div()
-                        .truncate()
-                        .text_size(zpx(text::SMALL))
-                        .text_color(hsla(palette.fg_muted))
-                        .child(row.hint.clone())
-                })),
+                .truncate()
+                .text_right()
+                .text_size(zpx(text::SMALL))
+                .text_color(hsla(palette.fg_muted))
+                .child(row.hint.clone()),
         )
 }
 
@@ -461,7 +456,7 @@ fn target_list(
     scroll: &ScrollHandle,
     max_height: f32,
     cx: &mut Context<WorkWindow>,
-) -> Stateful<Div> {
+) -> Deferred {
     let palette = colors();
     let has_scrollbar = f32::from(scroll.max_offset().y) > 0.0;
     let mut list = div()
@@ -520,24 +515,28 @@ fn target_list(
                 styles.thumb(move |style| style.bg(thumb)).thumb_hover(move |style| style.bg(thumb_hover))
             }),
     );
-    div()
-        .id("another-ai-target-list")
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_full()
-        .mb(zpx(size::LIST_GAP))
-        .p(zpx(size::LIST_PADDING))
-        .rounded(zpx(size::LIST_RADIUS))
-        .border_1()
-        .border_color(hsla(palette.popup_border))
-        .bg(hsla(palette.popup_bg))
-        .shadow_lg()
-        .occlude()
-        .on_mouse_down_out(
-            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.another_ai_close_list(window, cx)),
-        )
-        .child(div().relative().child(list).child(scrollbar))
+    // 창 판의 테두리(자식 뒤에 그려진다)와 다른 요소 위에 놓도록 가장 나중에 그린다. 자리는 원래 자리에서 잡고(절대 배치), 그릴 때만 미룬다.
+    deferred(
+        div()
+            .id("another-ai-target-list")
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_full()
+            .mb(zpx(size::LIST_GAP))
+            .p(zpx(size::LIST_PADDING))
+            .rounded(zpx(size::LIST_RADIUS))
+            .border_1()
+            .border_color(hsla(palette.popup_border))
+            .bg(hsla(palette.popup_bg))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| this.another_ai_close_list(window, cx)),
+            )
+            .child(div().relative().child(list).child(scrollbar)),
+    )
+    .with_priority(1)
 }
 
 /// 아래 줄: 아직 보내지 못하는 이유, `Cancel`, 시작 단추(`Send to …`·`Continue with …`).

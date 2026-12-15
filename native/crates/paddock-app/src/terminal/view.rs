@@ -31,6 +31,7 @@ use paddock_core::paste_paths::{ImageKind, PastePlace, paste_path_text};
 use paddock_core::terminal_action::{
     SelectionUnit, TerminalAction, opens_terminal_menu, selection_unit, terminal_action, terminal_menu_items,
 };
+use paddock_core::terminal_modes::is_paste_wrapped;
 use paddock_core::theme::menu as menu_size;
 use paddock_core::theme::terminal as terminal_size;
 
@@ -673,6 +674,16 @@ impl TerminalView {
         self.grid.clear();
     }
 
+    /// 붙여넣기를 감싸서 보내야 하는가. 터미널 모드가 켜져 있거나, 재생 앞이 잘린 에이전트 터미널이면 그렇다(`is_paste_wrapped`).
+    ///
+    /// 오래 쓴 에이전트 터미널은 시작 때 켠 감싸기가 재생에서 빠져 모드가 꺼져 보일 수 있다. 감싸지 않으면 여러 줄 글이 줄마다 실행된다.
+    pub fn is_paste_wrapped(&self) -> bool {
+        let mode_on = self.grid.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let is_replay_cut = self.grid.shared.replay_cut.load(Ordering::Relaxed);
+        let program = self.grid.shared.state.lock().unwrap().as_ref().and_then(|state| state.program.clone());
+        is_paste_wrapped(mode_on, is_replay_cut, program.as_deref())
+    }
+
     /// 프로그램이 붙여넣기 감싸기를 켰는지에 맞춰 만든 글을 붙여 넣는다. 만든 글이 비면 붙이지 않고 false다.
     ///
     /// 감싸기가 꺼져 있으면 글의 줄바꿈이 Enter로 간다. 글을 다듬는 때와 보내는 때 사이에 프로그램이 감싸기를 바꿔도
@@ -682,7 +693,7 @@ impl TerminalView {
         prepare: impl FnOnce(bool) -> String,
         cx: &mut Context<Self>,
     ) -> bool {
-        let bracketed = self.grid.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let bracketed = self.is_paste_wrapped();
         let text = prepare(bracketed);
         if !text.is_empty() {
             self.send(paste_bytes(&text, bracketed), cx);
@@ -696,7 +707,7 @@ impl TerminalView {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        let bracketed = self.grid.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let bracketed = self.is_paste_wrapped();
         self.send(paste_bytes(text, bracketed), cx);
     }
 

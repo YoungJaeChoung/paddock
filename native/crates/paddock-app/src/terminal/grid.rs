@@ -56,6 +56,8 @@ pub struct Shared {
     pub disconnected: AtomicBool,
     /// 대체 화면(vim 등)이 켜진 채 재생을 마쳤다는 표시. 입력이 들어오면 내린다.
     pub replay_notice: AtomicBool,
+    /// 마지막 재생이 링 용량까지 차서 앞이 잘렸다. 시작 때 켠 터미널 모드가 재생에서 빠졌을 수 있다는 뜻이다(재생이 끝날 때마다 다시 정한다. 재생을 먹는 동안은 이전 값을 그대로 둔다).
+    pub replay_cut: AtomicBool,
     /// 다른 창(연결)이 이 터미널의 출력을 이어받아 이 연결로는 더 오지 않는다.
     pub detached: AtomicBool,
     /// 원격 기기가 이 터미널의 크기를 바꿨다. 이 창에 입력이 들어오면 원래 창 크기로 되돌린다.

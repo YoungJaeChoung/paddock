@@ -62,6 +62,7 @@ pub mod terminal_action;
 pub mod terminal_find;
 pub mod terminal_history;
 pub mod terminal_link;
+pub mod terminal_modes;
 pub mod terminal_restore;
 pub mod text_file;
 pub mod theme;

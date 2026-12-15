@@ -232,7 +232,7 @@ pub fn placed_text(
 /// | `NeedsInput`        | `Handover` | `Claude needs your input first. The handover is waiting.`                                |
 /// | `Working`           | `Answer`   | `Claude is busy. The answer is waiting.`                                                 |
 /// | `OtherProgram`      | `Question` | `Claude is not running in this terminal. The question is waiting.`                       |
-/// | `NotWrapped`        | `Question` | `This terminal would run the text line by line. Start Claude first.`                     |
+/// | `NotWrapped`        | `Question` | `Claude is not accepting pasted text. Restart it, then press Paste again.`                    |
 /// | `NotWatched`        | 아무거나   | (없음)                                                                                   |
 pub fn hold_text(
     hold: Hold,
@@ -251,14 +251,19 @@ pub fn hold_text(
         Hold::NeedsInput => Some(format!("{tool} needs your input first. The {noun} is waiting.")),
         Hold::Working => Some(format!("{tool} is busy. The {noun} is waiting.")),
         Hold::OtherProgram => Some(format!("{tool} is not running in this terminal. The {noun} is waiting.")),
-        Hold::NotWrapped => Some(not_wrapped_text(tool)),
+        Hold::NotWrapped => Some(agent_not_wrapped_text(tool)),
         Hold::NotWatched => None,
     }
 }
 
-/// 터미널이 붙여넣기 감싸기를 쓰지 않아 글을 놓을 수 없을 때의 상태 줄 글.
+/// 에이전트가 앞에 없고 터미널이 붙여넣기 감싸기를 쓰지 않아 글을 놓을 수 없을 때의 상태 줄 글. 도구를 먼저 띄우라고 알린다.
 pub fn not_wrapped_text(tool: &str) -> String {
     format!("This terminal would run the text line by line. Start {tool} first.")
+}
+
+/// 에이전트가 이미 앞에 떠 있는데 붙여넣기 감싸기가 꺼져 있어 글을 놓을 수 없을 때의 상태 줄 글. 도구를 다시 켜라고 알린다.
+pub fn agent_not_wrapped_text(tool: &str) -> String {
+    format!("{tool} is not accepting pasted text. Restart it, then press Paste again.")
 }
 
 /// 들고 있던 글을 놓기 전에 터미널이 닫혔을 때의 상태 줄 글.
@@ -392,5 +397,13 @@ mod tests {
             Some("Paddock cannot tell when Codex is ready. Click Paste question when you see its prompt.")
         );
         assert_eq!(not_wrapped_text("Claude"), "This terminal would run the text line by line. Start Claude first.");
+        assert_eq!(
+            agent_not_wrapped_text("Antigravity"),
+            "Antigravity is not accepting pasted text. Restart it, then press Paste again."
+        );
+        assert_eq!(
+            hold_text(Hold::NotWrapped, "Claude", HeldKind::Question).as_deref(),
+            Some("Claude is not accepting pasted text. Restart it, then press Paste again.")
+        );
     }
 }
