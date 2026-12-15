@@ -58,6 +58,8 @@ pub struct Shared {
     pub replay_notice: AtomicBool,
     /// 다른 창(연결)이 이 터미널의 출력을 이어받아 이 연결로는 더 오지 않는다.
     pub detached: AtomicBool,
+    /// 원격 기기가 이 터미널의 크기를 바꿨다. 이 창에 입력이 들어오면 원래 창 크기로 되돌린다.
+    pub remote_resized: AtomicBool,
     /// 아직 답하지 못한 색 질의(번호와 응답 글자 만드는 함수). 격자를 처리하는 도중에는 격자 잠금을 쥐고 있어
     /// 프로그램이 바꾼 팔레트를 읽을 수 없으므로, 처리가 끝난 뒤 `Grid::answer_color_requests`가 답한다.
     color_requests: Mutex<Vec<(usize, ColorReply)>>,
@@ -79,6 +81,8 @@ pub struct Shared {
     input: Mutex<Option<InputFn>>,
     /// 마지막으로 알린 (열, 행, 셀 너비 px, 셀 높이 px).
     size: Mutex<(u16, u16, u16, u16)>,
+    /// 이 창이 그릴 수 있는 최신 칸 크기(원격 크기 맞춤 뒤 입력이 오면 이 크기로 되돌린다).
+    window_size: Mutex<(u16, u16, u16, u16)>,
 }
 
 /// 색 질의 응답을 글자로 만드는 함수(색을 받아 응답 글자를 돌려준다).
@@ -166,6 +170,7 @@ impl Grid {
     ) -> Self {
         let shared = Arc::new(Shared::default());
         *shared.size.lock().unwrap() = (cols, rows, INITIAL_CELL_SIZE.0, INITIAL_CELL_SIZE.1);
+        *shared.window_size.lock().unwrap() = (cols, rows, INITIAL_CELL_SIZE.0, INITIAL_CELL_SIZE.1);
         *shared.input.lock().unwrap() = Some(Arc::new(input));
         let config = Config { scrolling_history: SCROLLBACK_LINES, ..Config::default() };
         let term = Term::new(config, &GridSize { cols: cols as usize, rows: rows as usize }, Proxy(shared.clone()));
@@ -298,12 +303,20 @@ impl Grid {
         }
     }
 
-    /// 사용자 입력을 데몬으로 보낸다. 입력이 있으면 재생 뒤 안내(`replay_notice`)와 선택은 사라진다.
+    /// 사용자 입력을 데몬으로 보낸다. 입력이 있으면 재생 뒤 안내(`replay_notice`)와 선택은 사라지고,
+    /// 원격 기기가 바꾼 크기 상태였으면 이 창의 원래 칸 크기로 되돌린다.
     pub fn input(
         &self,
         bytes: Vec<u8>,
     ) {
         self.shared.replay_notice.store(false, Ordering::Relaxed);
+        if self.shared.remote_resized.swap(false, Ordering::Relaxed) {
+            let (cols, rows, cell_w, cell_h) = *self.shared.window_size.lock().unwrap();
+            if cols > 0 && rows > 0 {
+                self.resize(cols, rows, cell_w, cell_h);
+            }
+            self.shared.dirty.store(true, Ordering::Relaxed);
+        }
         // 입력하면 선택은 풀린다(xterm.js와 같다). 그래야 선택이 남은 채로 명령을 실행해도 다음 Ctrl+C가 복사가 아닌 셸의 ^C가 된다.
         self.term.lock().selection = None;
         *self.picked.lock().unwrap() = None;
@@ -312,10 +325,32 @@ impl Grid {
         }
     }
 
+    /// 다른 원격 기기가 바꾼 크기에 격자를 맞춘다(`RESIZE`를 되돌려 보내지 않는다).
+    pub fn apply_remote_resize(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) {
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        {
+            let mut term = self.term.lock();
+            if term.columns() != cols as usize || term.screen_lines() != rows as usize {
+                term.resize(GridSize { cols: cols as usize, rows: rows as usize });
+            }
+        }
+        let mut size = self.shared.size.lock().unwrap();
+        size.0 = cols;
+        size.1 = rows;
+        self.shared.remote_resized.store(true, Ordering::Relaxed);
+        self.shared.dirty.store(true, Ordering::Relaxed);
+    }
+
     /// 격자와 PTY를 같은 열·행으로 맞춘다. 같은 크기거나 재생 중이면 아무것도 하지 않고 false다.
     ///
-    /// 재생 바이트는 데몬이 가진 크기를 기준으로 만든 화면이라, 재생 도중 크기를 바꾸면 줄이 다른 폭으로 접혀 화면이 어긋난다.
-    /// 재생이 끝나면 화면을 다시 그리므로(`dirty`) 그때 그리기가 크기를 맞춘다.
+    /// 원격 기기가 크기를 바꾼 상태(`remote_resized`)에서는 같은 창 크기의 반복 그리기 호출을 무시해 두 쪽이 크기를 두고 다투지 않는다.
+    /// 창 자체가 새 크기로 바뀌거나 사용자가 이 창에 입력하면 원래대로 이 창 크기에 맞춘다.
     pub fn resize(
         &self,
         cols: u16,
@@ -323,6 +358,18 @@ impl Grid {
         cell_width: u16,
         cell_height: u16,
     ) -> bool {
+        let prev_window = {
+            let mut win = self.shared.window_size.lock().unwrap();
+            let prev = *win;
+            *win = (cols, rows, cell_width, cell_height);
+            prev
+        };
+        if self.shared.remote_resized.load(Ordering::Relaxed) {
+            if prev_window.0 == cols && prev_window.1 == rows {
+                return false;
+            }
+            self.shared.remote_resized.store(false, Ordering::Relaxed);
+        }
         let replaying = self.shared.replaying.load(Ordering::Relaxed);
         let changed = !replaying && {
             let mut term = self.term.lock();

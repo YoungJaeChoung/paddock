@@ -68,6 +68,15 @@ impl Connections {
     pub fn count(&self) -> usize {
         self.registry.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
     }
+
+    /// 지금 WebSocket이 열려 있는 기기 ID 목록(정렬·중복 제거).
+    pub fn connected_device_ids(&self) -> Vec<String> {
+        let registry = self.registry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ids: Vec<String> = registry.values().map(|(id, _)| id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
 }
 
 impl Drop for ConnectionGuard {

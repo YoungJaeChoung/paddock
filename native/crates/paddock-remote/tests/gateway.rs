@@ -706,3 +706,161 @@ fn test_rejected_pairing_requests_do_not_flood_the_log() {
     let n_lines = gateway.log_text().lines().filter(|line| line.contains("pairing rejected")).count();
     assert!(n_lines <= 20, "{n_lines} pairing-rejected lines for 200 requests");
 }
+
+#[test]
+fn test_static_assets_serve_css_js_manifest_and_icon() {
+    let home = new_home();
+    let _daemon = FakeDaemon::start(home.path());
+    let gateway = Gateway::start(home.path(), None);
+    for (path, content_type) in [
+        ("/", "text/html"),
+        ("/app.css", "text/css"),
+        ("/app.js", "application/javascript"),
+        ("/manifest.webmanifest", "application/manifest+json"),
+        ("/icon.svg", "image/svg+xml"),
+    ] {
+        let res = get(gateway.port, path, &[]);
+        assert_eq!(res.status, 200, "{path}");
+        assert!(res.head.contains(content_type), "{path}: {}", res.head);
+        assert!(!res.body.is_empty(), "{path} body must not be empty");
+    }
+}
+
+/// LIST·WATCH·INPUT·OUTPUT·재접속 재생을 처리하는 다중 연결 테스트 데몬으로 WebSocket 중계 왕복을 검증한다.
+#[test]
+fn test_relay_watch_input_output_and_reconnect_replay() {
+    use paddock_protocol::message::{Attached, List, TerminalInfo, Watch};
+    use std::sync::{Arc, Mutex};
+
+    let home = new_home();
+    let native = home.path().join(".paddock").join("native");
+    let endpoint = native.join("run").join("daemon.sock").to_string_lossy().into_owned();
+    std::fs::create_dir_all(native.join("run")).unwrap();
+    let listener = create_listener(&endpoint).unwrap();
+    let info = DaemonInfo {
+        pid: std::process::id(),
+        endpoint,
+        token: "daemon-token".into(),
+        fingerprint: "fp".into(),
+        started: "now".into(),
+        breakaway_denied: false,
+    };
+    std::fs::write(native.join("daemon.json"), serde_json::to_string(&info).unwrap()).unwrap();
+
+    let ring = Arc::new(Mutex::new(b"PROMPT$ ".to_vec()));
+    let ring_server = ring.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let ring = ring_server.clone();
+            std::thread::spawn(move || {
+                let Ok(hello) = Frame::read_from(&mut stream) else { return };
+                if hello.kind != daemon_kind::HELLO {
+                    return;
+                }
+                let ok =
+                    HelloOk { pid: std::process::id(), fingerprint: "fp".into(), protocol_version: PROTOCOL_VERSION };
+                if Frame::json(daemon_kind::HELLO_OK, &ok).write_to(&mut stream).is_err() {
+                    return;
+                }
+                while let Ok(req) = Frame::read_from(&mut stream) {
+                    match req.kind {
+                        daemon_kind::LIST => {
+                            let list = List {
+                                terminals: vec![TerminalInfo {
+                                    id: 7,
+                                    pid: 1007,
+                                    cols: 80,
+                                    rows: 24,
+                                    alive: true,
+                                    shell: "bash".into(),
+                                    exit_code: None,
+                                    state: None,
+                                    account: None,
+                                }],
+                            };
+                            let _ = Frame::json(daemon_kind::LIST_REPLY, &list).write_to(&mut stream);
+                        }
+                        daemon_kind::WATCH => {
+                            let watch: Watch = req.parse_json().unwrap();
+                            let attached = Attached { id: watch.id, pid: 1007, cols: 80, rows: 24, alive: true };
+                            let _ = Frame::json(daemon_kind::ATTACHED, &attached).write_to(&mut stream);
+                            let snapshot = ring.lock().unwrap().clone();
+                            let _ = Frame::new(daemon_kind::REPLAY, snapshot).write_to(&mut stream);
+                            let _ = Frame::new(daemon_kind::REPLAY_END, Vec::new()).write_to(&mut stream);
+                        }
+                        daemon_kind::INPUT => {
+                            let mut data = req.payload;
+                            ring.lock().unwrap().extend_from_slice(&data);
+                            data.extend_from_slice(b":ECHOED");
+                            ring.lock().unwrap().extend_from_slice(b":ECHOED");
+                            let _ = Frame::new(daemon_kind::OUTPUT, data).write_to(&mut stream);
+                        }
+                        daemon_kind::BYE => break,
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+
+    let gateway = Gateway::start(home.path(), None);
+    let token = pair_device(&gateway);
+
+    // 1차 연결: hello → list → watch → input → 바이너리 출력 수신.
+    let (status, stream) = open_websocket(gateway.port, cookie_header(&token));
+    assert_eq!(status, 101);
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut socket = WebSocket::from_raw_socket(stream, Role::Client, None);
+
+    // hello 수신
+    let hello_msg = socket.read().unwrap();
+    assert!(hello_msg.to_text().unwrap().contains("\"type\":\"hello\""));
+
+    // watch 전송 후 재생 + 입력 왕복 확인
+    socket.send(Message::text(r#"{"type":"watch","id":7}"#)).unwrap();
+    socket.send(Message::text(r#"{"type":"input","id":7,"data":"hello-phone"}"#)).unwrap();
+
+    let mut received_bytes = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match socket.read() {
+            Ok(Message::Binary(bin)) if bin.len() > 4 => {
+                let id = u32::from_be_bytes([bin[0], bin[1], bin[2], bin[3]]);
+                assert_eq!(id, 7);
+                received_bytes.extend_from_slice(&bin[4..]);
+                if String::from_utf8_lossy(&received_bytes).contains("hello-phone:ECHOED") {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&received_bytes);
+    assert!(text.contains("PROMPT$ "), "{text}");
+    assert!(text.contains("hello-phone:ECHOED"), "{text}");
+    drop(socket);
+
+    // 2차 재접속: 다시 watch하면 이전 출력이 링에서 그대로 재생된다.
+    let (status, stream2) = open_websocket(gateway.port, cookie_header(&token));
+    assert_eq!(status, 101);
+    stream2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut socket2 = WebSocket::from_raw_socket(stream2, Role::Client, None);
+    let _ = socket2.read().unwrap(); // hello
+    socket2.send(Message::text(r#"{"type":"watch","id":7}"#)).unwrap();
+    let mut replayed = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match socket2.read() {
+            Ok(Message::Binary(bin)) if bin.len() > 4 => {
+                replayed.extend_from_slice(&bin[4..]);
+                if String::from_utf8_lossy(&replayed).contains("hello-phone:ECHOED") {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(String::from_utf8_lossy(&replayed).contains("hello-phone:ECHOED"));
+}

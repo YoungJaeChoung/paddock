@@ -19,6 +19,8 @@ pub mod kind {
     pub const REVOKE: u8 = 4;
     /// 내용 없음. `OK`로 답한 뒤 게이트웨이가 끝난다.
     pub const STOP: u8 = 5;
+    /// 내용 없음. Tailscale 상태를 지금 다시 확인하고 `STATUS_REPLY`로 답한다.
+    pub const REFRESH_TAILSCALE: u8 = 6;
 
     // -- 게이트웨이 -> 앱 --
     /// `GatewayStatus` JSON.
@@ -33,27 +35,93 @@ pub mod kind {
     pub const ERR: u8 = 105;
 }
 
+/// Tailscale 연동 상태. 앱의 원격 화면은 이 값에 따라 딱 한 가지 다음 행동만 보인다.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum TailscaleState {
+    /// `--host`·`--login`을 직접 넘겨 실행한 수동(개발·시험) 모드.
+    #[default]
+    Manual,
+    /// `tailscale` 실행 파일을 찾지 못했다.
+    NotInstalled,
+    /// Tailscale 데몬이 꺼져 있다.
+    Stopped,
+    /// Tailscale에 아직 로그인하지 않았거나 기기 승인이 필요하다.
+    NeedsLogin,
+    /// MagicDNS 또는 HTTPS 인증서가 꺼져 있다.
+    NeedsHttps,
+    /// 같은 HTTPS 포트에 다른 `tailscale serve` 항목이 이미 걸려 있다(덮어쓰지 않는다).
+    PortInUse { port: u16 },
+    /// 같은 HTTPS 포트에 Funnel(공개 노출)이 걸려 있어 열지 않는다.
+    FunnelConflict { port: u16 },
+    /// `tailscale serve` 실행이 실패했다.
+    ServeError { message: String },
+    /// `tailscale serve`가 열려 있고 폰 접속을 받을 준비가 끝났다.
+    Ready,
+}
+
+impl TailscaleState {
+    /// 사람이 읽는 짧은 상태 이름(기록·자동 점검용).
+    pub fn name(&self) -> &'static str {
+        match self {
+            TailscaleState::Manual => "manual",
+            TailscaleState::NotInstalled => "not-installed",
+            TailscaleState::Stopped => "stopped",
+            TailscaleState::NeedsLogin => "needs-login",
+            TailscaleState::NeedsHttps => "needs-https",
+            TailscaleState::PortInUse { .. } => "port-in-use",
+            TailscaleState::FunnelConflict { .. } => "funnel-conflict",
+            TailscaleState::ServeError { .. } => "serve-error",
+            TailscaleState::Ready => "ready",
+        }
+    }
+
+    /// 폰 브라우저가 실제로 붙을 수 있는 상태인가.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, TailscaleState::Ready | TailscaleState::Manual)
+    }
+}
+
 /// 게이트웨이의 지금 상태.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayStatus {
     pub pid: u32,
     /// 127.0.0.1에서 듣는 포트.
     pub port: u16,
-    /// 접속을 받는 기대 Host(`이름:포트`)와 이 맥의 로그인. 둘이 맞는 요청만 게이트를 지난다.
+    /// `tailscale serve`가 여는 HTTPS 포트(기본 8443).
+    #[serde(default = "default_https_port")]
+    pub https_port: u16,
+    /// 접속을 받는 기대 Host(`이름:포트`)와 이 컴퓨터의 로그인. 둘이 맞는 요청만 게이트를 지난다.
     pub expected_host: String,
     pub expected_login: String,
+    /// Tailscale 연동 상태.
+    #[serde(default)]
+    pub tailscale_state: TailscaleState,
+    /// 준비됐을 때 브라우저로 여는 주소(`https://<host>`).
+    #[serde(default)]
+    pub url: Option<String>,
     /// 데몬에 붙어 있고 데몬의 프로토콜 버전이 게이트웨이와 같은가. 거짓이면 터미널을 잇지 못한다.
     pub daemon_compatible: bool,
     /// 폐기·만료되지 않은 기기 수.
     pub n_devices: u32,
     /// 지금 열려 있는 기기 WebSocket 수.
     pub n_connections: u32,
+    /// 지금 WebSocket으로 연결돼 있는 기기 ID 목록(중복 없음).
+    #[serde(default)]
+    pub connected_device_ids: Vec<String>,
     /// 기기 승인 창이 열려 있는가.
     pub pairing_open: bool,
     /// 가장 최근에 열었던 창이 닫힌 이유(`accepted`·`too-many-failures`·`expired`). 열려 있거나 연 적이 없으면 없다.
     /// 앱은 `too-many-failures`를 보고 사용자에게 창을 다시 열자고 안내한다.
     #[serde(default)]
     pub pairing_closed_reason: Option<String>,
+    /// 이 게이트웨이 실행 파일의 지문(앱 옆 실행 파일이 바뀌었는지 확인하는 데 쓴다).
+    #[serde(default)]
+    pub binary_fingerprint: Option<String>,
+}
+
+fn default_https_port() -> u16 {
+    8443
 }
 
 /// 새로 연 기기 승인 창. 코드는 이 응답으로만 나가고 디스크에는 닿지 않는다.
@@ -95,7 +163,8 @@ mod tests {
 
     #[test]
     fn test_kind_numbers_are_unique_and_split_by_direction() {
-        let requests = [kind::STATUS, kind::OPEN_PAIRING, kind::DEVICES, kind::REVOKE, kind::STOP];
+        let requests =
+            [kind::STATUS, kind::OPEN_PAIRING, kind::DEVICES, kind::REVOKE, kind::STOP, kind::REFRESH_TAILSCALE];
         let replies = [kind::STATUS_REPLY, kind::PAIRING_OPENED, kind::DEVICES_REPLY, kind::OK, kind::ERR];
         let mut all: Vec<u8> = requests.iter().chain(replies.iter()).copied().collect();
         all.sort_unstable();
@@ -110,13 +179,18 @@ mod tests {
         let status = GatewayStatus {
             pid: 7,
             port: 9000,
+            https_port: 8443,
             expected_host: "mac.tail.ts.net:8443".into(),
             expected_login: "me@example.com".into(),
+            tailscale_state: TailscaleState::Ready,
+            url: Some("https://mac.tail.ts.net:8443".into()),
             daemon_compatible: true,
             n_devices: 2,
             n_connections: 1,
+            connected_device_ids: vec!["ab".into()],
             pairing_open: false,
             pairing_closed_reason: Some("expired".into()),
+            binary_fingerprint: Some("fp".into()),
         };
         let frame = Frame::json(kind::STATUS_REPLY, &status);
         assert_eq!(frame.parse_json::<GatewayStatus>().unwrap(), status);

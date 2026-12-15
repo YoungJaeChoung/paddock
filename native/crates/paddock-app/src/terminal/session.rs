@@ -228,6 +228,11 @@ pub fn run_receive_loop(
                 grid.shared.dirty.store(true, Ordering::Relaxed);
                 app_log::event("terminal taken over by another connection");
             }
+            kind::RESIZED => {
+                if let Ok(resized) = frame.parse_json::<paddock_protocol::message::Resized>() {
+                    grid.apply_remote_resize(resized.cols, resized.rows);
+                }
+            }
             kind::TERMINAL_STATE => {
                 if let Ok(state) = frame.parse_json::<TerminalState>() {
                     record_state(grid, state);
@@ -594,20 +599,41 @@ mod tests {
     }
 
     #[test]
-    fn test_a_resized_notification_is_dropped_as_an_unknown_kind() {
+    fn test_resized_notification_fits_grid_and_input_restores_window_size() {
+        use alacritty_terminal::grid::Dimensions;
         let _home = TempHome::new();
-        let (grid, _) = grid_with_counter();
+        let resizes = Arc::new(std::sync::Mutex::new(Vec::<(u16, u16)>::new()));
+        let resizes_cb = resizes.clone();
+        let grid = Grid::new(
+            80,
+            24,
+            |_| {},
+            move |cols, rows| {
+                resizes_cb.lock().unwrap().push((cols, rows));
+            },
+        );
         run_loop_over(
             &grid,
             vec![
                 Frame::new(kind::REPLAY, b"screen".to_vec()),
                 Frame::new(kind::REPLAY_END, vec![]),
-                Frame::json(kind::RESIZED, &paddock_protocol::message::Resized { cols: 50, rows: 30 }),
+                Frame::json(kind::RESIZED, &paddock_protocol::message::Resized { cols: 44, rows: 18 }),
                 Frame::new(kind::OUTPUT, b" tail".to_vec()),
             ],
         );
         assert_eq!(grid.visible_text()[0], "screen tail");
-        assert!(!grid.shared.detached.load(Ordering::Relaxed));
+        assert!(grid.shared.remote_resized.load(Ordering::Relaxed));
+        assert_eq!(grid.term.lock().columns(), 44);
+        assert_eq!(grid.term.lock().screen_lines(), 18);
+        // 같은 창 크기로 다시 그리기가 불려도 원격 크기를 덮어쓰지 않는다(다투지 않음).
+        assert!(!grid.resize(80, 24, 8, 16));
+        assert!(resizes.lock().unwrap().is_empty());
+        // 사용자가 이 창에 키를 입력하면 원래 창 크기(80x24)로 되돌아가고 배너 표시가 내려간다.
+        grid.input(b"a".to_vec());
+        assert!(!grid.shared.remote_resized.load(Ordering::Relaxed));
+        assert_eq!(grid.term.lock().columns(), 80);
+        assert_eq!(grid.term.lock().screen_lines(), 24);
+        assert_eq!(*resizes.lock().unwrap(), vec![(80, 24)]);
     }
 
     #[test]

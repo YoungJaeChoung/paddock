@@ -6,6 +6,7 @@ license.workspace = true
 description = "Remote gateway: serves the browser terminal on loopback behind tailscale serve."
 
 [dependencies]
+paddock-core.workspace = true
 paddock-protocol.workspace = true
 interprocess.workspace = true
 serde.workspace = true

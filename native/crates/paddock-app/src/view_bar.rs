@@ -111,6 +111,53 @@ pub fn view_bar(
             cx,
         ))
         .child(div().flex_1())
+        .child({
+            let remote_status = window_view.remote.model.status_bar_label();
+            let remote_open = window_view.overlay == crate::overlay::Overlay::Remote;
+            let remote_dot = remote_status
+                .as_ref()
+                .map(|(_, ready)| if *ready { palette.terminal_ansi[10] } else { palette.warning });
+            let remote_tip = match &remote_status {
+                Some((label, _)) => format!("Remote access ({label})"),
+                None => "Remote access (Off)".to_string(),
+            };
+            let btn = view_button()
+                .id("remote-access-button")
+                .group("remote-access-button")
+                .relative()
+                .cursor_pointer()
+                .tooltip(crate::usage::bar::tooltip(remote_tip))
+                .child(
+                    icon(
+                        Icon::DeviceMobile,
+                        size::ICON_SIZE,
+                        if remote_open { palette.accent } else { palette.fg_muted },
+                    )
+                    .group_hover("remote-access-button", |style| style.text_color(hsla(colors().fg))),
+                )
+                .children(remote_dot.map(|dot_color| {
+                    div()
+                        .absolute()
+                        .top(zpx(4.0))
+                        .right(zpx(4.0))
+                        .w(zpx(6.0))
+                        .h(zpx(6.0))
+                        .rounded(zpx(3.0))
+                        .bg(hsla(dot_color))
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_remote(window, cx);
+                    }),
+                );
+            if remote_open {
+                btn.bg(hsla(palette.current_bg))
+            } else {
+                btn.hover(|style| style.bg(hsla(colors().hover_bg)))
+            }
+        })
         .child(
             view_button()
                 .id("quick-settings-button")

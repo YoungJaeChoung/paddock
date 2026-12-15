@@ -1,47 +1,66 @@
 //! 원격 게이트웨이 실행 파일.
 //!
-//! 실행 인자:
-//! - `--host <이름:포트>`: 브라우저가 쓰는 주소. 요청의 `Host`가 이 값과 같아야 한다(필수).
-//! - `--login <로그인>`: 이 맥의 Tailscale 로그인. 요청의 `Tailscale-User-Login`이 이 값과 같아야 한다(필수).
+//! 실행 모드:
+//! - **Tailscale 자동 모드**(기본): `--host`·`--login` 없이 실행한다. `--https-port <포트>`(기본 8443)로 `tailscale serve`를 열고 30초마다 상태를 다시 본다.
+//! - **수동 모드**(개발·시험): `--host <이름:포트>`와 `--login <로그인>`을 둘 다 넘기면 `tailscale`을 부르지 않고 그 값으로 게이트를 연다.
 //! - `--port <포트>`: 127.0.0.1에서 들을 포트. 없으면 운영체제가 빈 포트를 고르고, 고른 포트는 시작할 때 표준 출력 한 줄과 제어 소켓의 상태로 알린다.
 //!
-//! 같은 사용자의 게이트웨이는 하나만 뜬다(`remote.lock`). 데몬에 붙어 있는 동안만 살고, 데몬 연결이 끊기면 끝난다.
+//! 같은 사용자의 게이트웨이는 하나만 뜬다(`remote.lock`). 데몬에 붙어 있는 동안만 살고, 데몬 연결이 끊기면 `tailscale serve` 항목을 거두고 끝난다.
 use std::io::Write;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use paddock_protocol::daemon_info::{ensure_private_dir, native_dir};
 use paddock_protocol::daemon_lock::DaemonLock;
 use paddock_protocol::endpoint::{create_listener, remote_control_endpoint_name};
+use paddock_protocol::fingerprint::fingerprint_of;
+use paddock_protocol::remote_control::TailscaleState;
 use paddock_remote::devices::Devices;
 use paddock_remote::gate::GateConfig;
 use paddock_remote::gateway::{Gateway, StopReason};
 use paddock_remote::log::{self, Event};
+use paddock_remote::tailscale::{DEFAULT_HTTPS_PORT, TailscaleManager};
 use paddock_remote::{control, daemon_link, http};
+
+/// Tailscale 상태 자동 재확인 주기.
+const TAILSCALE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 실행 모드.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    /// `--host`·`--login`을 직접 넘긴 수동 모드.
+    Manual { host: String, login: String },
+    /// `tailscale status`와 `tailscale serve`를 자동으로 다루는 모드.
+    Tailscale,
+}
 
 /// 실행 인자.
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
-    host: String,
-    login: String,
+    mode: Mode,
     port: u16,
+    https_port: u16,
 }
 
-/// 실행 인자를 읽는다. 모르는 인자·빠진 값·필수 인자 누락은 오류 문장이다.
+/// 실행 인자를 읽는다. 모르는 인자·빠진 값·반쪽짜리 수동 인자는 오류 문장이다.
 ///
 /// Examples
 /// --------
-/// | 인자                                      | 결과                         |
-/// |-------------------------------------------|------------------------------|
-/// | `--host h:1 --login a@b`                  | `Ok`, 포트 0                 |
-/// | `--host h:1 --login a@b --port 9000`      | `Ok`, 포트 9000              |
-/// | `--host h:1`                              | `Err`(login 누락)            |
-/// | `--bogus`                                 | `Err`(모르는 인자)           |
+/// | 인자                                      | 결과                               |
+/// |-------------------------------------------|------------------------------------|
+/// | (없음)                                    | `Ok`, Tailscale 모드, 8443         |
+/// | `--https-port 9443`                       | `Ok`, Tailscale 모드, 9443         |
+/// | `--host h:1 --login a@b`                  | `Ok`, 수동 모드, 포트 0            |
+/// | `--host h:1 --login a@b --port 9000`      | `Ok`, 수동 모드, 포트 9000         |
+/// | `--host h:1`                              | `Err`(login 누락)                  |
+/// | `--bogus`                                 | `Err`(모르는 인자)                 |
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut host = None;
-    let mut login = None;
+    let mut host: Option<String> = None;
+    let mut login: Option<String> = None;
     let mut port = 0u16;
+    let mut https_port = DEFAULT_HTTPS_PORT;
     let mut args = args;
     let mut result = Ok(());
     while let Some(arg) = args.next() {
@@ -56,14 +75,28 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--port" => value("--port", &mut args)
                 .and_then(|text| text.parse::<u16>().map_err(|_| format!("--port is not a port number: {text}")))
                 .map(|number| port = number),
+            "--https-port" => value("--https-port", &mut args)
+                .and_then(|text| {
+                    text.parse::<u16>()
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or_else(|| format!("--https-port is not a valid port number: {text}"))
+                })
+                .map(|number| https_port = number),
             other => Err(format!("unknown argument: {other}")),
         };
     }
     result?;
-    match (host.filter(|host| !host.is_empty()), login.filter(|login| !login.is_empty())) {
-        (Some(host), Some(login)) => Ok(Args { host, login, port }),
-        (None, _) => Err("--host is required".to_string()),
-        (_, None) => Err("--login is required".to_string()),
+    match (host, login) {
+        (None, None) => Ok(Args { mode: Mode::Tailscale, port, https_port }),
+        (Some(host), Some(login)) if !host.is_empty() && !login.is_empty() => {
+            Ok(Args { mode: Mode::Manual { host, login }, port, https_port })
+        }
+        (Some(host), _) if host.is_empty() => Err("--host must not be empty".to_string()),
+        (_, Some(login)) if login.is_empty() => Err("--login must not be empty".to_string()),
+        (Some(_), None) => Err("--login is required when --host is set".to_string()),
+        (None, Some(_)) => Err("--host is required when --login is set".to_string()),
+        _ => unreachable!(),
     }
 }
 
@@ -102,10 +135,42 @@ fn run(args: &Args) -> Result<StopReason, Box<dyn std::error::Error>> {
     let port = listener.local_addr()?.port();
     let control_endpoint = remote_control_endpoint_name()?;
     let control_listener = create_listener(&control_endpoint)?;
+    let binary_fingerprint = std::env::current_exe().ok().and_then(|path| fingerprint_of(&path).ok());
 
     let (stop_tx, stop_rx) = mpsc::channel();
-    let config = GateConfig { expected_host: args.host.clone(), expected_login: args.login.clone() };
-    let gateway = Arc::new(Gateway::new(config, devices, port, link.info.pid, link.compatible, stop_tx.clone()));
+    let (config, initial_state, initial_url, tailscale_manager) = match &args.mode {
+        Mode::Manual { host, login } => (
+            GateConfig { expected_host: host.clone(), expected_login: login.clone() },
+            TailscaleState::Manual,
+            Some(format!("https://{host}")),
+            None,
+        ),
+        Mode::Tailscale => {
+            let mut manager = TailscaleManager::new(args.https_port, port);
+            let outcome = manager.reconcile();
+            log::write(&Event::TailscaleStateChanged { state: outcome.state.name() });
+            (
+                GateConfig { expected_host: outcome.host, expected_login: outcome.login },
+                outcome.state,
+                outcome.url,
+                Some(Arc::new(Mutex::new(manager))),
+            )
+        }
+    };
+
+    let gateway = Arc::new(Gateway::new(
+        config,
+        initial_state,
+        initial_url,
+        tailscale_manager.clone(),
+        devices,
+        port,
+        args.https_port,
+        link.info.pid,
+        link.compatible,
+        binary_fingerprint,
+        stop_tx.clone(),
+    ));
 
     let http_gateway = gateway.clone();
     std::thread::spawn(move || http::serve(listener, http_gateway));
@@ -116,9 +181,26 @@ fn run(args: &Args) -> Result<StopReason, Box<dyn std::error::Error>> {
         let _ = stop_tx.send(StopReason::DaemonLost);
     });
 
-    log::write(&Event::Started { port, host: &args.host, login: &args.login });
+    // Tailscale 자동 모드에서는 30초마다 상태를 다시 확인해 꺼짐·재켜짐에 따라간다.
+    if tailscale_manager.is_some() {
+        let poll_gateway = gateway.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(TAILSCALE_POLL_INTERVAL);
+                poll_gateway.refresh_tailscale();
+            }
+        });
+    }
+
+    let snap = gateway.gate_config();
+    log::write(&Event::Started { port, host: &snap.expected_host, login: &snap.expected_login });
     let _ = writeln!(std::io::stdout(), "paddock-remote listening on 127.0.0.1:{port}");
     let reason = stop_rx.recv().unwrap_or(StopReason::DaemonLost);
+
+    // 우리가 연 tailscale serve 항목을 정리한다.
+    if let Some(manager) = tailscale_manager {
+        manager.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).teardown();
+    }
 
     // Unix의 제어 소켓은 파일이라 직접 지운다. Windows의 파이프는 프로세스가 끝나면 사라진다.
     #[cfg(unix)]
@@ -136,9 +218,14 @@ mod tests {
 
     #[test]
     fn test_parse_args() {
+        assert_eq!(parse(&[]).unwrap(), Args { mode: Mode::Tailscale, port: 0, https_port: DEFAULT_HTTPS_PORT });
+        assert_eq!(
+            parse(&["--https-port", "9443"]).unwrap(),
+            Args { mode: Mode::Tailscale, port: 0, https_port: 9443 }
+        );
         assert_eq!(
             parse(&["--host", "h:1", "--login", "a@b"]).unwrap(),
-            Args { host: "h:1".into(), login: "a@b".into(), port: 0 }
+            Args { mode: Mode::Manual { host: "h:1".into(), login: "a@b".into() }, port: 0, https_port: 8443 }
         );
         assert_eq!(parse(&["--host", "h:1", "--login", "a@b", "--port", "9000"]).unwrap().port, 9000);
         assert!(parse(&["--host", "h:1"]).unwrap_err().contains("--login"));
@@ -146,6 +233,7 @@ mod tests {
         assert!(parse(&["--bogus"]).unwrap_err().contains("unknown"));
         assert!(parse(&["--host"]).unwrap_err().contains("needs a value"));
         assert!(parse(&["--host", "h", "--login", "a", "--port", "70000"]).is_err());
+        assert!(parse(&["--https-port", "0"]).is_err());
         assert!(parse(&["--host", "", "--login", "a"]).is_err());
     }
 }

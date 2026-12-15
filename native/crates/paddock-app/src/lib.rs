@@ -39,6 +39,8 @@ pub mod quick_settings;
 pub mod quit_policy;
 #[cfg(feature = "gui")]
 pub mod quit_prompt;
+pub mod remote;
+pub mod remote_launch;
 pub mod restore;
 pub mod scm;
 pub mod search;

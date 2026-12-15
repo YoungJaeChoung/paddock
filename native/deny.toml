@@ -2,7 +2,7 @@
 # 실행: cargo deny check licenses (Windows·Linux 모두 같은 의존 그래프를 보도록 두 대상을 함께 검사한다)
 
 [graph]
-targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"]
 
 [licenses]
 # 허용 목록에 있는 라이선스만 통과한다. 목록에 없는 것(GPL 계열 포함)은 모두 거부된다.

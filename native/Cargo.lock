@@ -4998,6 +4998,7 @@ dependencies = [
  "chrono",
  "httparse",
  "interprocess",
+ "paddock-core",
  "paddock-protocol",
  "rand 0.8.8",
  "serde",

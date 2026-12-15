@@ -15,10 +15,14 @@ use crate::gate::{self, Admission, RequestHead, Route};
 use crate::gateway::Gateway;
 use crate::log::{self, Event};
 use crate::pairing::Submission;
-use crate::websocket;
+use crate::relay;
 
-/// 정적 화면. 실행 파일에 묶어 외부 자원이 없다.
+/// 정적 화면 자산. 모두 실행 파일에 묶어 외부 자원이 없다.
 const INDEX_HTML: &[u8] = include_bytes!("../web/index.html");
+const APP_CSS: &[u8] = include_bytes!("../web/app.css");
+const APP_JS: &[u8] = include_bytes!("../web/app.js");
+const MANIFEST_JSON: &[u8] = include_bytes!("../web/manifest.webmanifest");
+const ICON_SVG: &[u8] = include_bytes!("../web/icon.svg");
 
 /// 서버가 지키는 상한.
 pub struct Limits;
@@ -139,9 +143,9 @@ fn dispatch(
     gateway: &Gateway,
     slot: PreAuthSlot,
 ) {
-    let verdict = gateway
-        .devices
-        .with_records(|records| gate::check(&request.head, &gateway.config, records, Gateway::now_secs()));
+    let config = gateway.gate_config();
+    let verdict =
+        gateway.devices.with_records(|records| gate::check(&request.head, &config, records, Gateway::now_secs()));
     match verdict {
         Err(denial) => {
             gateway
@@ -149,7 +153,7 @@ fn dispatch(
             respond_empty(&mut stream, denial.status());
         }
         Ok(admission) => match admission.route {
-            Route::Static => respond(&mut stream, 200, Some("text/html; charset=utf-8"), INDEX_HTML, None),
+            Route::Static => serve_static(&mut stream, &request.head.path),
             Route::Pair => pair(&mut stream, &request, gateway),
             Route::WebSocket => upgrade(stream, &request, &admission, gateway, slot),
             Route::Unknown => respond_empty(&mut stream, 404),
@@ -267,7 +271,7 @@ fn upgrade(
                     slot.release();
                     let login = request.head.login.as_deref().unwrap_or("");
                     log::write(&Event::DeviceConnected { device: device_name, login });
-                    websocket::run(stream, device_name);
+                    relay::run(stream, device_name, gateway);
                     log::write(&Event::DeviceDisconnected { device: device_name });
                 }
             }
@@ -391,6 +395,25 @@ fn set_once(
     } else {
         *slot = Some(value);
     }
+}
+
+/// 내장된 정적 파일을 경로에 맞는 Content-Type으로 돌려준다.
+fn serve_static(
+    stream: &mut TcpStream,
+    path: &str,
+) {
+    let (content_type, body): (&str, &[u8]) = match path {
+        "/" | "/index.html" => ("text/html; charset=utf-8", INDEX_HTML),
+        "/app.css" => ("text/css; charset=utf-8", APP_CSS),
+        "/app.js" => ("application/javascript; charset=utf-8", APP_JS),
+        "/manifest.webmanifest" => ("application/manifest+json; charset=utf-8", MANIFEST_JSON),
+        "/icon.svg" => ("image/svg+xml", ICON_SVG),
+        _ => {
+            respond_empty(stream, 404);
+            return;
+        }
+    };
+    respond(stream, 200, Some(content_type), body, None);
 }
 
 /// 모든 응답에 붙는 보안 헤더. 외부 자원 0·프레임 삽입 금지·형식 추측 금지·참조 주소 미전송.

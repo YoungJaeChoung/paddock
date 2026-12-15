@@ -59,6 +59,10 @@ pub mod key {
     pub const EDITOR_WORD_WRAP: &str = "editor.wordWrap";
     /// 원격이 있는 저장소를 3분마다 자동으로 fetch할지(기본 켬, 기존 앱과 같은 키).
     pub const GIT_AUTOFETCH: &str = "git.autofetch";
+    /// 폰 원격(Tailscale) 게이트웨이를 켤지(기본 끔).
+    pub const REMOTE_ENABLED: &str = "paddock.remote.enabled";
+    /// `tailscale serve`가 여는 HTTPS 포트(기본 8443).
+    pub const REMOTE_HTTPS_PORT: &str = "paddock.remote.httpsPort";
 }
 
 /// 빠른 설정이 받아들이는 값의 범위.
@@ -81,6 +85,8 @@ pub mod limit {
     pub const AUTO_SAVE_DELAY_MS_DEFAULT: u64 = 1000;
     pub const AUTO_SAVE_DELAY_MS_MIN: u64 = 100;
     pub const AUTO_SAVE_DELAY_MS_MAX: u64 = 60_000;
+    /// 폰 원격(Tailscale) `serve` HTTPS 포트의 기본값.
+    pub const REMOTE_HTTPS_PORT_DEFAULT: u16 = 8443;
 }
 
 /// `files.exclude` 설정이 없을 때 숨기는 패턴. 기존 앱 번들 설정의 기본값과 같다.
@@ -608,6 +614,20 @@ impl SettingValues {
             _ => RestoreOnRestart::Always,
         }
     }
+
+    /// 폰 원격 접속을 켤지. 기본은 끔(false)이다.
+    pub fn remote_enabled(&self) -> bool {
+        self.get(key::REMOTE_ENABLED).and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// `tailscale serve` HTTPS 포트. 없거나 1..=65535 밖이면 기본 8443이다.
+    pub fn remote_https_port(&self) -> u16 {
+        self.get(key::REMOTE_HTTPS_PORT)
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|port| *port > 0)
+            .unwrap_or(limit::REMOTE_HTTPS_PORT_DEFAULT)
+    }
 }
 
 #[cfg(test)]
@@ -886,5 +906,20 @@ mod tests {
                 .appearance()
                 .copy_on_selection
         );
+    }
+
+    #[test]
+    fn test_remote_settings_default_to_off_and_port_8443() {
+        let empty = SettingValues::from_texts("", "");
+        assert!(!empty.remote_enabled());
+        assert_eq!(empty.remote_https_port(), 8443);
+
+        let configured =
+            SettingValues::from_texts(r#"{"paddock.remote.enabled": true, "paddock.remote.httpsPort": 9443}"#, "");
+        assert!(configured.remote_enabled());
+        assert_eq!(configured.remote_https_port(), 9443);
+
+        let zero_port = SettingValues::from_texts(r#"{"paddock.remote.httpsPort": 0}"#, "");
+        assert_eq!(zero_port.remote_https_port(), 8443);
     }
 }

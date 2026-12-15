@@ -75,6 +75,8 @@ pub enum Overlay {
     NewBranch,
     /// WSL 터미널에도 Claude 사용량을 보이도록 `~/.bashrc`에 줄을 넣어도 되는지 묻는다(Windows + WSL, 설정이 `ask`일 때 시작 때 한 번).
     WslLauncher,
+    /// 폰 원격 접속(Tailscale) 설정·QR 페어링·기기 관리 창.
+    Remote,
 }
 
 impl Overlay {
@@ -100,6 +102,7 @@ impl Overlay {
             Overlay::ReplaceAll { .. } => "replace-all",
             Overlay::WslLauncher => "wsl-launcher",
             Overlay::NewBranch => "new-branch",
+            Overlay::Remote => "remote",
         }
     }
 }
@@ -190,6 +193,7 @@ impl WorkWindow {
             Overlay::NewBranch => self.scm_commit_new_branch(window, cx),
             // 사용자 파일을 고치는 선택이 Enter 한 번으로 되지 않게, 기본 선택은 "나중에"(그대로 두고 다음 시작에 다시 묻기)다.
             Overlay::WslLauncher => self.cancel_overlay(window, cx),
+            Overlay::Remote => {}
             Overlay::None => {}
         }
     }
@@ -383,6 +387,9 @@ impl WorkWindow {
             }
             Overlay::WslLauncher => {
                 root = root.child(crate::usage::launcher_dialog::wsl_launcher_dialog(&self.overlay_focus, cx));
+            }
+            Overlay::Remote => {
+                root = root.child(crate::remote::dialog::remote_dialog(&self.remote.model, &self.overlay_focus, cx));
             }
             Overlay::QuickOpen => {
                 if let Some(dialog) = crate::quick_open::view::quick_open_dialog(self, cx) {

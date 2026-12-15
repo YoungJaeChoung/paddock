@@ -19,7 +19,7 @@ fail() {
     n_failures=$((n_failures + 1))
 }
 
-for exe in paddock-app.exe paddock-daemon.exe paddock-pen-mcp.exe; do
+for exe in paddock-app.exe paddock-daemon.exe paddock-pen-mcp.exe paddock-remote.exe; do
     path="$folder/$exe"
     if [ ! -f "$path" ]; then
         fail "$exe is missing"

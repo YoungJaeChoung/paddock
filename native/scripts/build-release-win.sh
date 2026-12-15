@@ -30,7 +30,7 @@ SHADER_MODULES="quad shadow path_rasterization path_sprite underline monochrome_
 
 build() {
     cd "$native_dir" && XWIN_ACCEPT_LICENSE=1 cargo xwin build --release --target "$target" \
-        -p paddock-app -p paddock-daemon -p paddock-pen-mcp --message-format=json-render-diagnostics
+        -p paddock-app -p paddock-daemon -p paddock-pen-mcp -p paddock-remote --message-format=json-render-diagnostics
 }
 
 find_fxc() {
@@ -118,6 +118,6 @@ if ! build >"$messages"; then
     build >"$messages"
 fi
 
-for exe in paddock-app paddock-daemon paddock-pen-mcp; do
+for exe in paddock-app paddock-daemon paddock-pen-mcp paddock-remote; do
     ls -l "$release_dir/$exe.exe"
 done

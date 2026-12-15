@@ -68,6 +68,17 @@ pub enum Event<'a> {
         n_events: u32,
     },
     ControlRefused,
+    TailscaleStateChanged {
+        state: &'a str,
+    },
+    TerminalWatched {
+        device: &'a str,
+        terminal_id: u32,
+    },
+    TerminalCreated {
+        device: &'a str,
+        terminal_id: u32,
+    },
 }
 
 impl Event<'_> {
@@ -96,6 +107,13 @@ impl Event<'_> {
             Event::DenialsSuppressed { n_events } => format!("{n_events} more rejected requests not logged"),
             Event::DeviceSaveFailed { error_kind } => format!("device list could not be saved: {}", clean(error_kind)),
             Event::ControlRefused => "control connection refused: other user".to_string(),
+            Event::TailscaleStateChanged { state } => format!("tailscale state: {}", clean(state)),
+            Event::TerminalWatched { device, terminal_id } => {
+                format!("device {} watched terminal {terminal_id}", clean(device))
+            }
+            Event::TerminalCreated { device, terminal_id } => {
+                format!("device {} created terminal {terminal_id}", clean(device))
+            }
         }
     }
 }

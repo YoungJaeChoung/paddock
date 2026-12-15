@@ -84,12 +84,12 @@ PATH="$HOME/.cargo/bin:$PATH"
 cd "$native_dir"
 # 실행 파일이 요구하는 최소 macOS 버전을 Info.plist의 LSMinimumSystemVersion과 같게 맞춘다(안 주면 10.12로 찍힌다).
 # 이 값은 cargo의 재빌드 판정에 들어가지 않아, 값을 바꾼 뒤에는 `cargo clean --release`로 다시 빌드해야 이미 만든 결과물에도 반영된다.
-MACOSX_DEPLOYMENT_TARGET="$min_macos" cargo build --release -p paddock-app -p paddock-daemon -p paddock-pen-mcp
+MACOSX_DEPLOYMENT_TARGET="$min_macos" cargo build --release -p paddock-app -p paddock-daemon -p paddock-pen-mcp -p paddock-remote
 
 # 묶음은 매번 새로 만든다(남은 파일이 서명 봉인에 섞이지 않게).
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-for exe in paddock-app paddock-daemon paddock-pen-mcp; do
+for exe in paddock-app paddock-daemon paddock-pen-mcp paddock-remote; do
     cp "$release_dir/$exe" "$bundle/Contents/MacOS/$exe"
 done
 make_icns "$bundle/Contents/Resources/paddock-native.icns"

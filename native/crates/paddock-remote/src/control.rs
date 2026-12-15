@@ -75,6 +75,10 @@ fn reply_to(
             },
         },
         kind::STOP => Frame::new(kind::OK, Vec::new()),
+        kind::REFRESH_TAILSCALE => {
+            gateway.refresh_tailscale();
+            Frame::json(kind::STATUS_REPLY, &gateway.status())
+        }
         _ => Frame::text(kind::ERR, "Unknown request"),
     }
 }

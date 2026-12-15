@@ -45,7 +45,7 @@ jobs:
           Write-Output "fxc: $($fxc.FullName)"
 
       - name: Build release
-        run: cargo build --release -p paddock-app -p paddock-daemon -p paddock-pen-mcp
+        run: cargo build --release -p paddock-app -p paddock-daemon -p paddock-pen-mcp -p paddock-remote
 
       # 셰이더를 미리 컴파일했다면 exe에 실행 중 컴파일(D3DCompileFromFile) 호출이 들어 있지 않다.
       - name: No runtime shader compile in the exe
@@ -54,7 +54,7 @@ jobs:
           $exe = "target\release\paddock-app.exe"
           $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($exe))
           if ($text.Contains("D3DCompileFromFile")) { throw "paddock-app.exe still compiles shaders at run time" }
-          Get-ChildItem target\release\paddock-app.exe, target\release\paddock-daemon.exe, target\release\paddock-pen-mcp.exe | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+          Get-ChildItem target\release\paddock-app.exe, target\release\paddock-daemon.exe, target\release\paddock-pen-mcp.exe, target\release\paddock-remote.exe | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -63,6 +63,7 @@ jobs:
             native/target/release/paddock-app.exe
             native/target/release/paddock-daemon.exe
             native/target/release/paddock-pen-mcp.exe
+            native/target/release/paddock-remote.exe
           if-no-files-found: error
 
   # build의 exe로 설치 파일을 만든다. 로컬 WSL과 같은 Makefile 대상·같은 makensis 3.09(Ubuntu nsis 패키지를 사용자 공간에 풂)를 쓴다.

@@ -1,12 +1,109 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Paddock Remote</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1e1e1e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Paddock Remote</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<h1>Paddock Remote</h1>
-<p>The terminal view is not available yet.</p>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-back" class="icon-btn hidden" type="button" aria-label="Back to list">&#8592;</button>
+        <span id="topbar-title" class="topbar-title">Paddock Remote</span>
+      </div>
+      <div class="topbar-right">
+        <span id="conn-badge" class="conn-badge connecting">
+          <span class="conn-dot"></span>
+          <span id="conn-label">Connecting…</span>
+        </span>
+        <button id="btn-new" class="action-btn hidden" type="button">+ New</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- 페어링 화면 -->
+    <section id="pair-view" class="pair-view hidden">
+      <div class="pair-card">
+        <h1>Pair this device</h1>
+        <p class="pair-desc">Enter or scan the one-time pairing code shown in Paddock on your computer.</p>
+        <form id="pair-form" class="pair-form">
+          <label class="field">
+            <span>Device name</span>
+            <input id="pair-name" type="text" maxlength="64" autocomplete="off" placeholder="My Phone">
+          </label>
+          <label class="field">
+            <span>Pairing code</span>
+            <input id="pair-code" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="32-character code">
+          </label>
+          <p id="pair-error" class="pair-error hidden"></p>
+          <button id="pair-submit" class="primary-btn" type="submit">Connect device</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 새 터미널 폴더 선택 모달 -->
+    <div id="new-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="new-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="new-modal-title">New terminal</h2>
+          <button id="new-cancel" class="icon-btn" type="button" aria-label="Close">&#215;</button>
+        </div>
+        <p class="modal-desc">Choose a folder from your current terminals or home directory.</p>
+        <div id="folder-choices" class="folder-choices"></div>
+      </div>
+    </div>
+
+    <!-- 메인 분할(모바일: 전환 / 와이드: 나란히) -->
+    <main id="workspace" class="workspace hidden">
+      <aside id="list-pane" class="list-pane">
+        <div id="terminal-list" class="terminal-list"></div>
+        <div id="empty-list" class="empty-state hidden">
+          <p>No terminals are running yet.</p>
+          <button id="btn-empty-new" class="primary-btn" type="button">+ Open a terminal</button>
+        </div>
+      </aside>
+
+      <section id="term-pane" class="term-pane">
+        <div id="term-placeholder" class="empty-state">
+          <p>Select a terminal to view and send commands.</p>
+        </div>
+        <div id="term-active" class="term-active hidden">
+          <div id="term-meta" class="term-meta">
+            <span id="term-meta-title" class="term-meta-title"></span>
+            <span id="term-meta-size" class="term-meta-size"></span>
+          </div>
+          <div id="term-screen-wrap" class="term-screen-wrap">
+            <pre id="term-screen" class="term-screen" aria-label="Terminal output"></pre>
+          </div>
+          <div id="key-strip" class="key-strip" role="toolbar" aria-label="Terminal keys">
+            <button type="button" class="vkey" data-key="esc">Esc</button>
+            <button type="button" class="vkey" data-key="tab">Tab</button>
+            <button type="button" class="vkey" data-key="stab">S-Tab</button>
+            <button type="button" class="vkey" id="key-ctrl" data-key="ctrl">Ctrl</button>
+            <button type="button" class="vkey" data-key="ctrlc">^C</button>
+            <button type="button" class="vkey" data-key="up">&#8593;</button>
+            <button type="button" class="vkey" data-key="down">&#8595;</button>
+            <button type="button" class="vkey" data-key="left">&#8592;</button>
+            <button type="button" class="vkey" data-key="right">&#8594;</button>
+            <button type="button" class="vkey" data-key="ctrll">^L</button>
+            <button type="button" class="vkey" data-key="fit">Fit</button>
+          </div>
+          <form id="compose-form" class="compose-bar">
+            <textarea id="compose-input" class="compose-input" rows="1" placeholder="Type a message or command…" enterkeyhint="send"></textarea>
+            <button id="compose-send" class="send-btn" type="submit">Send</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js"></script>
 </body>
 </html>

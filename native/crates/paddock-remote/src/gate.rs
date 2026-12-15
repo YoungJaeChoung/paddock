@@ -75,7 +75,7 @@ impl Route {
 /// | `GET /ws`(승격 없음) · 그 밖 전부  | `Unknown`   |
 pub fn route_of(head: &RequestHead) -> Route {
     match (head.method.as_str(), head.path.as_str()) {
-        ("GET", "/" | "/index.html") => Route::Static,
+        ("GET", "/" | "/index.html" | "/app.css" | "/app.js" | "/manifest.webmanifest" | "/icon.svg") => Route::Static,
         ("POST", "/pair") => Route::Pair,
         ("GET", "/ws") if head.is_websocket_upgrade => Route::WebSocket,
         _ => Route::Unknown,
@@ -166,12 +166,14 @@ fn check_host_and_login(
 ) -> Result<(), Denial> {
     if let Some(name) = head.duplicate_header {
         Err(Denial::DuplicateHeader(name))
-    } else if head.host.as_deref() != Some(config.expected_host.as_str()) {
+    } else if config.expected_host.is_empty() || head.host.as_deref() != Some(config.expected_host.as_str()) {
         Err(Denial::HostMismatch)
     } else {
         match head.login.as_deref() {
             None => Err(Denial::LoginMissing),
-            Some(login) if login != config.expected_login => Err(Denial::LoginMismatch),
+            Some(login) if config.expected_login.is_empty() || login != config.expected_login => {
+                Err(Denial::LoginMismatch)
+            }
             Some(_) => Ok(()),
         }
     }

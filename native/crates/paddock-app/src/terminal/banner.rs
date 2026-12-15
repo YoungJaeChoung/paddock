@@ -7,6 +7,7 @@ use crate::terminal::grid::Shared;
 const REPLAY_NOTICE_TEXT: &str = "Screen may differ \u{2014} press Ctrl+L";
 const DISCONNECTED_TEXT: &str = "Disconnected from the terminal daemon";
 const DETACHED_TEXT: &str = "This terminal was opened in another Paddock window";
+const REMOTE_RESIZED_TEXT: &str = "Sized for a remote device \u{2014} type here to fit this window";
 
 /// 지금 띄울 안내 문구. 안내가 필요 없으면 None이다.
 ///
@@ -32,6 +33,8 @@ pub fn banner_text(shared: &Shared) -> Option<String> {
         })
     } else if shared.detached.load(Ordering::Relaxed) {
         Some(DETACHED_TEXT.to_string())
+    } else if shared.remote_resized.load(Ordering::Relaxed) {
+        Some(REMOTE_RESIZED_TEXT.to_string())
     } else if shared.replay_notice.load(Ordering::Relaxed) {
         Some(REPLAY_NOTICE_TEXT.to_string())
     } else {
@@ -49,6 +52,11 @@ mod tests {
         assert_eq!(banner_text(&shared), None);
         shared.replay_notice.store(true, Ordering::Relaxed);
         assert_eq!(banner_text(&shared).as_deref(), Some("Screen may differ \u{2014} press Ctrl+L"));
+        shared.remote_resized.store(true, Ordering::Relaxed);
+        assert_eq!(
+            banner_text(&shared).as_deref(),
+            Some("Sized for a remote device \u{2014} type here to fit this window")
+        );
         shared.detached.store(true, Ordering::Relaxed);
         assert_eq!(banner_text(&shared).as_deref(), Some("This terminal was opened in another Paddock window"));
         shared.exited.store(true, Ordering::Relaxed);

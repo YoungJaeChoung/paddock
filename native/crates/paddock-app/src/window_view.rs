@@ -14,7 +14,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Context, DragMoveEvent, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    ScrollHandle, Styled, Window, div, px,
+    ScrollHandle, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use paddock_core::agent_account::Runtime;
 use paddock_core::app_shortcut::{AppShortcut, app_shortcut, file_shortcut, preview_shortcut};
@@ -328,6 +328,8 @@ pub struct WorkWindow {
     file_body_width: Cell<f32>,
     /// Accounts 창의 상태.
     pub(crate) accounts: AccountsPanel,
+    /// 폰 원격(Tailscale) 창의 상태.
+    pub(crate) remote: crate::remote::RemotePanel,
     /// 빠른 설정 패널의 열림·펼친 선택상자.
     pub(crate) quick: QuickState,
     /// 패널을 열 때 읽은, 이 컴퓨터에 설치된 글꼴 이름들.
@@ -501,6 +503,13 @@ impl WorkWindow {
             graveyard: Graveyard::default(),
             file_body_width: Cell::new(0.0),
             accounts: AccountsPanel::default(),
+            remote: {
+                let settings = Settings::load();
+                crate::remote::RemotePanel::new(
+                    settings.values().remote_enabled(),
+                    settings.values().remote_https_port(),
+                )
+            },
             quick: QuickState::default(),
             installed_fonts: Vec::new(),
             quick_settings: Settings::default(),
@@ -576,6 +585,7 @@ impl WorkWindow {
             this.connect(Connect::Open(Policy::ReplaceIfIdle), window, cx);
         }
         this.watch_agents(window, cx);
+        this.remote_watch_loop(window, cx);
         // 창 크기가 바뀌는 사건에서 바로 다시 그린다. 200ms 주기 확인을 기다리면 탭 열 구간이 그만큼 낡은 폭으로 남는다.
         // 창 위치·크기도 다음 시작에 되살리려고 움직임이 멈추면 저장한다.
         cx.observe_window_bounds(window, |this, window, cx| {
@@ -1056,6 +1066,7 @@ impl WorkWindow {
                 self.load_visible_file(window, cx);
                 self.focus_selected(window, cx);
                 self.persist();
+                self.remote_startup(window, cx);
                 app_log::event(&format!(
                     "window ready with {} terminals{}",
                     self.n_terminals(),
@@ -2675,6 +2686,7 @@ impl WorkWindow {
             status_bar::PADDING_X,
         );
         self.usage_mode.set(usage_mode);
+        let remote_status = self.remote.model.status_bar_label();
         let status = div()
             .flex_none()
             .h(zpx(status_bar::HEIGHT))
@@ -2697,6 +2709,29 @@ impl WorkWindow {
                     .items_center()
                     .gap(zpx(paddock_core::theme::usage_group::GROUP_GAP))
                     .text_color(hsla(palette.status_bar_fg))
+                    .children(remote_status.map(|(label, ready)| {
+                        let dot_color = if ready { palette.terminal_ansi[10] } else { palette.warning };
+                        div()
+                            .id("status-remote")
+                            .h_full()
+                            .px(zpx(6.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(zpx(5.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(gpui_kit::rgba(colors().status_hover_bg)))
+                            .tooltip(crate::usage::bar::tooltip("Open Remote access".to_string()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_remote(window, cx);
+                                }),
+                            )
+                            .child(div().w(zpx(6.0)).h(zpx(6.0)).rounded(zpx(3.0)).bg(hsla(dot_color)))
+                            .child(label)
+                    }))
                     .children(crate::usage::bar::usage_elements(self, &usage_groups, usage_mode, cx))
                     .children(memory_shown.then(|| crate::usage::bar::memory_group(self.memory.gauge.as_ref())))
                     .children(review_label)

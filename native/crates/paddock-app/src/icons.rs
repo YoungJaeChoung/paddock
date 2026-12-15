@@ -81,6 +81,7 @@ icons! {
     LayoutSidebarLeftOff => "layout-sidebar-left-off",
     ListTree => "list-tree",
     SourceControl => "source-control",
+    DeviceMobile => "device-mobile",
     SettingsGear => "settings-gear",
     Account => "account",
     GitBranch => "git-branch",

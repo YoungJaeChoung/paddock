@@ -11,4 +11,6 @@ pub mod gateway;
 pub mod http;
 pub mod log;
 pub mod pairing;
+pub mod relay;
+pub mod tailscale;
 pub mod websocket;
