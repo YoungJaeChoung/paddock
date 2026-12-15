@@ -173,6 +173,54 @@ pub fn to_file_uri(windows_path: &str) -> String {
     format!("file://{host}{encoded}")
 }
 
+/// `file://` 주소를 Windows 경로로 되돌린다(`to_file_uri`의 반대). 호스트가 있으면 UNC 경로가 되고, 경로 조각의 `%XX`는 UTF-8 바이트로
+/// 풀어 읽는다. `file://`로 시작하지 않는 값은 이미 경로 표기이므로 그대로 돌려준다.
+///
+/// Examples
+/// --------
+/// | 주소 또는 경로                              | 결과                                   |
+/// |---------------------------------------------|----------------------------------------|
+/// | `file:///C:/w/a%20b.pen`                    | `C:\w\a b.pen`                       |
+/// | `file://wsl.localhost/Ubuntu/home/u/a.pen`  | `\\wsl.localhost\Ubuntu\home\u\a.pen` |
+/// | `file:///C:/w/%ED%95%9C.pen`                | `C:\w\한.pen`                        |
+/// | `/Ubuntu/h/a.pen`                           | `/Ubuntu/h/a.pen`                      |
+pub fn from_file_uri(value: &str) -> String {
+    let after_scheme = value.get(..7).filter(|scheme| scheme.eq_ignore_ascii_case("file://")).map(|_| &value[7..]);
+    // 호스트 뒤에 `/`가 없는 주소는 경로를 알 수 없으므로 값 그대로 둔다.
+    let split = after_scheme.and_then(|rest| rest.split_once('/'));
+    match split {
+        Some((host, path)) => {
+            let decoded = path.split('/').map(percent_decode).collect::<Vec<_>>().join("\\");
+            if host.is_empty() { decoded } else { format!("\\\\{host}\\{decoded}") }
+        }
+        None => value.to_string(),
+    }
+}
+
+/// `%XX`를 바이트로 풀어 UTF-8 글로 읽는다. 올바른 두 자리 16진수가 아닌 `%`는 글자 그대로 둔다.
+fn percent_decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[index], hex) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 /// Pencil MCP 프로그램. 한 번 부를 때마다 프로세스를 띄우고 답을 받으면 끝낸다.
 pub struct Pencil {
     exe: PathBuf,
@@ -332,18 +380,27 @@ fn tool_outcome(reply: Option<&Value>) -> ToolOutcome {
     }
 }
 
-/// `get_app_state` 결과에서 활성 문서 표기를 꺼낸다(`active canvas editor: \`<표기>\``). 열린 문서가 없으면 None이다.
+/// `get_app_state` 결과에서 활성 문서를 Windows 경로 표기로 꺼낸다. 옛 표기(`active canvas editor: \`<경로>\``)와 지금 표기
+/// (`Currently active canvas editor URI: \`<file 주소>\``)를 모두 읽고, file 주소는 `from_file_uri`로 경로로 되돌린다.
+/// 열린 문서가 없으면 None이다.
 ///
 /// Examples
 /// --------
-/// | 결과 글                                         | 결과              |
-/// |-------------------------------------------------|-------------------|
-/// | `... active canvas editor: \`/Ubuntu/h/a.pen\`` | `/Ubuntu/h/a.pen` |
-/// | `no editor open`                                | None              |
+/// | 결과 글                                                                  | 결과                              |
+/// |--------------------------------------------------------------------------|-----------------------------------|
+/// | `... active canvas editor: \`/Ubuntu/h/a.pen\``                          | `/Ubuntu/h/a.pen`                 |
+/// | `Currently active canvas editor URI: \`file://wsl.localhost/Ubuntu/u/a.pen\`` | `\\wsl.localhost\Ubuntu\u\a.pen`  |
+/// | `Currently active canvas editor URI: \`file:///C:/w/a%20b.pen\``          | `C:\w\a b.pen`                    |
+/// | `no editor open`                                                         | None                              |
 pub fn parse_active_document(state: &str) -> Option<String> {
-    const MARKER: &str = "active canvas editor: `";
-    let start = state.find(MARKER)? + MARKER.len();
-    state[start..].find('`').map(|length| state[start..start + length].to_string())
+    const MARKER: &str = "active canvas editor";
+    let reported = state.match_indices(MARKER).find_map(|(index, _)| {
+        let after = &state[index + MARKER.len()..];
+        let after = after.strip_prefix(" URI").unwrap_or(after);
+        let after = after.strip_prefix(": `")?;
+        after.find('`').map(|length| &after[..length])
+    });
+    reported.map(from_file_uri)
 }
 
 /// 맨 위 노드 id를 읽는 `execute` 결과(`TOP <id>`)에서 id를 꺼낸다.
@@ -638,5 +695,45 @@ mod tests {
         let new = pen.tools();
         assert!(new.has("save"));
         assert_eq!(new.document_argument, DocumentArgument::Uri);
+    }
+
+    #[test]
+    fn test_pencil_11_the_old_active_editor_notation_is_read_as_is() {
+        assert_eq!(
+            parse_active_document("Editors:\n- active canvas editor: `/Ubuntu/h/a.pen`\n").as_deref(),
+            Some("/Ubuntu/h/a.pen")
+        );
+    }
+
+    #[test]
+    fn test_pencil_12_the_new_notation_with_a_wsl_uri_becomes_a_unc_path() {
+        assert_eq!(
+            parse_active_document("Currently active canvas editor URI: `file://wsl.localhost/Ubuntu/home/u/a.pen`")
+                .as_deref(),
+            Some("\\\\wsl.localhost\\Ubuntu\\home\\u\\a.pen")
+        );
+    }
+
+    #[test]
+    fn test_pencil_13_the_new_notation_with_a_drive_uri_is_percent_decoded() {
+        assert_eq!(
+            parse_active_document("Currently active canvas editor URI: `file:///C:/w/a%20b.pen`").as_deref(),
+            Some("C:\\w\\a b.pen")
+        );
+    }
+
+    #[test]
+    fn test_pencil_14_no_open_document_gives_none() {
+        assert_eq!(parse_active_document("Currently active canvas editor URI: none"), None);
+        assert_eq!(parse_active_document("Currently active canvas editor URI: `file:///C:/w/a.pen"), None);
+    }
+
+    #[test]
+    fn test_pencil_15_the_value_from_the_new_notation_matches_the_normalized_wsl_path() {
+        use paddock_core::pen_paths::normalize_document;
+        let active =
+            parse_active_document("Currently active canvas editor URI: `file://wsl.localhost/Ubuntu/home/u/a.pen`")
+                .unwrap();
+        assert_eq!(normalize_document(&active), normalize_document("\\\\wsl.localhost\\Ubuntu\\home\\u\\a.pen"));
     }
 }
