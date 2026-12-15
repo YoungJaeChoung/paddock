@@ -9,7 +9,7 @@ use paddock_core::another_ai::placement::is_resting;
 
 use super::context::read_turns;
 use super::held::{Held, HeldKind, agent_now_of};
-use super::link::{n_turns_ready, return_text, selection_return_text};
+use super::link::{is_unreadable_tool, n_turns_ready, return_text, selection_return_text};
 use super::read::turns_source_of;
 use crate::window_view::WorkWindow;
 use crate::work::list_view::terminal_state;
@@ -84,7 +84,8 @@ impl WorkWindow {
             link.begin_read(version);
             let marker = link.seed.marker.clone();
             cx.spawn(async move |this, cx| {
-                // 기록 파일이 없는 도구면 바깥 None, 파일을 못 읽었으면 안쪽 None이다.
+                // 기록 파일을 못 찾았으면 바깥 None, 파일을 못 읽었으면 안쪽 None이다. 바깥 None이 읽을 수 없는 도구라는 뜻인지는
+                // 도구가 정한다(막 연 터미널은 기록 파일이 아직 없을 뿐이다).
                 let read = cx
                     .background_executor()
                     .spawn(async move {
@@ -94,7 +95,7 @@ impl WorkWindow {
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(link) = this.links.get_mut(id) {
-                        link.is_unreadable = read.is_none();
+                        link.is_unreadable = is_unreadable_tool(&link.target_provider, read.is_some());
                         link.finish_read(read.flatten());
                         cx.notify();
                     }

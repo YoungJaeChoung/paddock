@@ -1,17 +1,22 @@
 //! Use another AI 창 동작: 열기, 작업 스레드가 읽은 값 채우기, 고르기, 보내기.
 use gpui_kit::component::input::{InputEvent, TextareaState};
-use gpui_kit::{AppContext, Context, Entity, Window};
+use gpui_kit::{AppContext, Context, Entity, ScrollHandle, Window};
 use paddock_core::agent_account::Runtime;
 use paddock_core::agent_provider::Providers;
 use paddock_core::another_ai::placement::{Candidate, find_target, is_resting};
 use paddock_core::another_ai::views::marker_text;
+use paddock_core::incoming::{Incoming, incoming_of};
 use paddock_core::menu_nav::{MenuNav, NavKey};
+use paddock_core::paste_paths::{CONTROL_CHARACTER_NOTICE, ImageKind};
 use paddock_core::work_model::new_terminal_place;
 use paddock_protocol::message::TerminalState;
 
 use super::context::{read_git_diff, read_turns, turns_read_of};
 use super::dialog::UseAnotherAiState;
-use super::dialog_model::{Account, DialogModel, LinkSeed, Origin, RowView, Share, Start, Target, Task, TurnsRead};
+use super::dialog_model::{
+    Account, DialogModel, LinkSeed, Origin, RowView, Share, Start, Target, Task, TurnsRead, pasted_image_text,
+    pasted_paths_text,
+};
 use super::held::{Held, HeldKind, agent_now_of};
 use super::link::Link;
 use super::read::{read_start, turns_source_of};
@@ -19,6 +24,8 @@ use super::store::AnotherAiStore;
 use crate::accounts::switch_job::source_of;
 use crate::agent_view::account_label;
 use crate::app_log;
+use crate::files::clipboard::{parts_of, read_clipboard, text_of};
+use crate::files::write_service::{PastedImageOwner, WriteCommand};
 use crate::window_view::{Overlay, WorkWindow};
 use crate::work::list_view::terminal_state;
 
@@ -29,6 +36,9 @@ const TEXT_LINES: (usize, usize) = (2, 6);
 /// 기록 파일에 아직 쓰이지 않았을 수 있어, 합쳐 2초 안팎만 다시 읽고 그친다.
 const N_REREADS: usize = 4;
 const REREAD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// 보낼 곳 목록을 연 뒤 첫 그리기가 끝나기를 기다리는 시간. 그 뒤에 고른 행으로 다시 스크롤한다.
+const OPEN_SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// 한 번 보내는 일에 필요한 값: 어느 터미널의 무엇을 누구에게 어떤 글로 보내는가.
 struct Outgoing {
@@ -104,6 +114,7 @@ impl WorkWindow {
             opinion_input: opinion_input.clone(),
             handover_input,
             list: None,
+            list_scroll: ScrollHandle::new(),
             is_sending: false,
         });
         self.open_overlay(Overlay::UseAnotherAi, window, cx);
@@ -345,18 +356,46 @@ impl WorkWindow {
         self.change_another_ai(cx, |dialog| dialog.model.toggle_share(share));
     }
 
-    /// 보낼 곳 줄을 눌렀다: 목록을 열고(고른 행에 강조) 열려 있으면 닫는다.
-    pub(crate) fn another_ai_toggle_list(
+    /// 닫혀 있던 보낼 곳 목록을 연다: 고른 행에 강조가 가고 그 행이 보이게 스크롤한다. 이미 열려 있으면 아무 일도 없다.
+    ///
+    /// 열린 목록을 닫는 것은 목록의 바깥 누름(`another_ai_close_list`)이다. 보낼 곳 줄은 목록 밖이라 줄을 누르면 그 바깥 누름이 닫는다.
+    pub(crate) fn another_ai_open_list(
         &mut self,
         cx: &mut Context<Self>,
     ) {
         let rows = self.another_ai_rows();
         self.change_another_ai(cx, |dialog| {
-            dialog.list = match dialog.list {
-                Some(_) => None,
-                None => Some(MenuNav { highlight: rows.iter().position(|row| row.is_chosen) }),
-            };
+            if dialog.list.is_none() {
+                let highlight = rows.iter().position(|row| row.is_chosen);
+                // 전에 연 목록의 스크롤 위치를 물려받지 않도록 새로 만든다.
+                dialog.list_scroll = ScrollHandle::new();
+                if let Some(index) = highlight {
+                    dialog.list_scroll.scroll_to_item(index);
+                }
+                dialog.list = Some(MenuNav { highlight });
+            }
         });
+        // 새 스크롤 상태는 첫 그리기 전에는 크기를 몰라 위의 요청이 스크롤 없이 지워진다. 첫 그리기 뒤에 지금 강조 행으로 다시 요청하고
+        // 다시 그려, 열 때 고른 행이 보이고 스크롤바 자리도 맞게 잡히게 한다.
+        let window_id =
+            self.another_ai.as_ref().filter(|dialog| dialog.list.is_some()).map(|dialog| dialog.window_id());
+        if let Some(window_id) = window_id {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(OPEN_SETTLE).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(dialog) = &this.another_ai
+                        && dialog.window_id() == window_id
+                        && let Some(nav) = dialog.list
+                    {
+                        if let Some(index) = nav.highlight {
+                            dialog.list_scroll.scroll_to_item(index);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// 목록을 닫고 글 칸이 있으면(이어 열기가 아니면) 초점을 글 칸으로 돌려 바로 이어 쓸 수 있게 한다.
@@ -383,7 +422,21 @@ impl WorkWindow {
         }
     }
 
-    /// 마우스를 올린 목록 행으로 강조를 옮긴다.
+    /// 창 안의 누름(빈 곳 포함)이 안쪽 처리를 모두 마친 뒤: 목록이 닫혀 있으면 초점을 지금 일의 글 칸으로 돌린다.
+    ///
+    /// 창의 빈 곳을 누르면 초점이 창 뿌리로 가 글 칸이 Ctrl+V·Ctrl+C·글자 입력을 받지 못한다. 목록이 열려 있는 동안은 글 칸이 초점을
+    /// 쥐면 안 된다: 글 칸의 키 연결이 ↑·↓·Enter를 목록보다 먼저 받는다. 창이 이미 닫혔으면 아무 일도 없다.
+    pub(crate) fn another_ai_after_press(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.another_ai.as_ref().is_some_and(|dialog| dialog.list.is_none()) {
+            self.focus_another_ai_text(window, cx);
+        }
+    }
+
+    /// 마우스를 올린 목록 행으로 강조를 옮긴다. 스크롤은 하지 않는다(올린 행은 이미 보이는 행이다).
     pub(crate) fn another_ai_hover(
         &mut self,
         index: usize,
@@ -428,9 +481,14 @@ impl WorkWindow {
         let mut is_handled = true;
         if is_list_open {
             if let Some(nav) = NavKey::from_name(key) {
+                // 고를 수 없는 행은 건너뛰고, 강조한 행이 보이게 스크롤한다.
+                let is_pickable: Vec<bool> = rows.iter().map(|row| row.can_pick).collect();
                 self.change_another_ai(cx, |dialog| {
                     if let Some(list) = &mut dialog.list {
-                        list.step(nav, rows.len());
+                        list.step_among(nav, &is_pickable);
+                        if let Some(index) = list.highlight {
+                            dialog.list_scroll.scroll_to_item(index);
+                        }
                     }
                 });
             } else if key == "enter" {
@@ -458,6 +516,128 @@ impl WorkWindow {
             is_handled = false;
         }
         is_handled
+    }
+
+    /// 글 칸의 붙여넣기(Ctrl+V·오른쪽 메뉴 `Paste`): 클립보드에 글자가 있으면 입력칸이 그대로 넣고, 글자 없이 그림이나 파일 경로만 있으면
+    /// 여기서 받아 글 칸의 커서 자리에 `[image: …]`·`[file: …]`로 넣는다. 그림·파일은 입력칸으로 전파하지 않는다.
+    pub(crate) fn another_ai_paste(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dialog) = &mut self.another_ai {
+            dialog.model.clear_paste_notice();
+        }
+        let item = read_clipboard(cx);
+        let has_text = item.as_ref().and_then(text_of).is_some();
+        let incoming = if has_text { None } else { incoming_of(&item.as_ref().map(parts_of).unwrap_or_default()) };
+        if let Some(incoming) = incoming {
+            cx.stop_propagation();
+            let rows = self.another_ai_rows();
+            // 같은 대화를 이어 여는 보내기에는 글 칸이 없어 넣을 곳이 없다.
+            let has_text_box = self.another_ai.as_ref().is_some_and(|dialog| !dialog.model.is_continue(&rows));
+            if has_text_box {
+                match incoming {
+                    Incoming::Image { kind, bytes } => self.another_ai_paste_image(kind, bytes, cx),
+                    Incoming::Paths(paths) => self.another_ai_paste_paths(&paths, window, cx),
+                }
+            }
+        }
+    }
+
+    /// 붙여 넣은 그림을 쓰기 길로 `pasted-images`에 저장하게 맡긴다. 저장하는 동안은 보낼 수 없고, 끝나면 `finish_another_ai_image`가 경로를 넣는다.
+    fn another_ai_paste_image(
+        &mut self,
+        kind: ImageKind,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dialog) = &mut self.another_ai {
+            let owner = PastedImageOwner::AnotherAi { window: dialog.window_id(), task: dialog.model.task() };
+            dialog.model.begin_image_save();
+            self.writes.submit(WriteCommand::pasted_image(owner, kind, bytes));
+            cx.notify();
+        }
+    }
+
+    /// 탐색기에서 복사한 파일 경로를 저장 없이 지금 일의 글 칸에 넣는다. 제어 문자가 든 경로가 있으면 아무것도 넣지 않고 알린다.
+    fn another_ai_paste_paths(
+        &mut self,
+        paths: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pasted_paths_text(paths) {
+            Some(text) => {
+                let task = self.another_ai.as_ref().map(|dialog| dialog.model.task());
+                if let Some(task) = task.filter(|_| !text.is_empty()) {
+                    self.insert_into_another_ai_text(task, text, paths, window, cx);
+                }
+            }
+            None => self.notify_paste_problem(CONTROL_CHARACTER_NOTICE.to_string(), cx),
+        }
+    }
+
+    /// 그림 저장이 끝났다(`window_id`는 붙여 넣은 창, `task`는 그때 고른 일). 같은 창이 아직 열려 있으면 저장 중 표시를 풀고, 성공이면 그 일의 글 칸
+    /// 커서 자리에 `[image: <경로>]`를 넣는다. 창이 이미 닫혔거나 다시 연 다른 창이면 넣지 않는다. 실패하면 이유를 상태 줄에 알린다.
+    pub(crate) fn finish_another_ai_image(
+        &mut self,
+        window_id: u64,
+        task: Task,
+        result: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_same_window = self.overlay == Overlay::UseAnotherAi
+            && self.another_ai.as_ref().is_some_and(|dialog| dialog.window_id() == window_id);
+        if is_same_window && let Some(dialog) = &mut self.another_ai {
+            dialog.model.finish_image_save();
+        }
+        match result {
+            Ok(path) if is_same_window => {
+                self.insert_into_another_ai_text(task, pasted_image_text(&path), &[path], window, cx)
+            }
+            Ok(_) => {}
+            Err(message) if is_same_window => self.notify_paste_problem(message, cx),
+            Err(message) => {
+                self.status = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 붙여넣기 실패·거부 이유를 알린다: 창이 열려 있으면 창 아래 줄에(가림막 뒤 상태 줄은 보이지 않는다), 아니면 상태 줄에 쓴다.
+    fn notify_paste_problem(
+        &mut self,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        match &mut self.another_ai {
+            Some(dialog) => dialog.model.set_paste_notice(message),
+            None => self.status = Some(message),
+        }
+        cx.notify();
+    }
+
+    /// 일의 글 칸의 커서 자리(고른 글이 있으면 그 글 자리)에 `text`를 넣고, 붙인 `paths`를 모델에 기억시킨다.
+    fn insert_into_another_ai_text(
+        &mut self,
+        task: Task,
+        text: String,
+        paths: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dialog) = &mut self.another_ai {
+            // 한글 조합 중이면 먼저 확정한다. 아니면 넣는 글이 조합 글자를 덮을 수 있다. 초점이 다른 입력칸에 있어도 확정된 글자는 그 입력칸에 들어간다.
+            crate::platform_keys::complete_composition(window);
+            let input = dialog.input_of(task).clone();
+            input.update(cx, |input, cx| input.replace(text, window, cx));
+            // 입력칸이 알리는 글 바뀜을 기다리지 않고 지금 글을 모델에 옮긴다(보내기 가능 여부가 바로 맞도록).
+            dialog.model.set_text(task, input.read(cx).value().to_string());
+            dialog.model.add_pasted_paths(paths);
+            cx.notify();
+        }
     }
 
     /// 입력칸의 지금 글을 모델에 옮긴다. 한글 조합 중인 글자는 `Change` 사건을 내지 않아, 보내기 직전에 입력칸에서 직접 읽는다.

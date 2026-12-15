@@ -4,6 +4,7 @@
 //! 붙일 때를 정하는 판정은 `paddock_core::another_ai::placement`이고, 이 모듈은 터미널마다 들고 있는 글과 사용자에게 보일 글만 맡는다.
 use std::collections::HashMap;
 
+use paddock_core::agent_model::StatusState;
 use paddock_core::another_ai::placement::{AgentNow, Hold};
 use paddock_protocol::message::TerminalState;
 
@@ -123,6 +124,68 @@ impl HeldTexts {
         held.last_hold = Some(hold);
         let tool = paddock_core::account_profile::provider_name(&held.provider).unwrap_or("The tool");
         is_new.then(|| hold_text(hold, tool, held.kind)).flatten()
+    }
+}
+
+/// 글을 입력 줄에 놓았다고 상태 줄에 알린 기억: 어느 터미널에 어떤 글을 알렸는가.
+///
+/// 사용자가 Enter로 글을 실행하면 그 안내("… not run yet. Press Enter to run it.")는 사실이 아니게 된다.
+/// 실행은 그 터미널이 직접 알린 상태(`signal`)가 `working`으로 바뀌는 것으로 안다. 신호 없는 추정(`activity`)은
+/// 글을 붙이는 것만으로도 바뀌어 실행의 증거가 아니다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedNotice {
+    pub terminal: u32,
+    text: String,
+    /// 마지막으로 본 직접 신호가 `working`이었다. 이미 일하는 중에 놓은 글은 `working`이 이어지는 동안 실행으로 치지 않는다.
+    was_working: bool,
+}
+
+impl PlacedNotice {
+    /// `terminal`에 글을 놓고 `text`를 상태 줄에 알렸다. `signal`은 그때 그 터미널의 직접 신호다.
+    pub fn new(
+        terminal: u32,
+        text: String,
+        signal: Option<StatusState>,
+    ) -> Self {
+        Self { terminal, text, was_working: signal == Some(StatusState::Working) }
+    }
+
+    /// 그 터미널의 지금 직접 신호를 받는다. 직전까지 `working`이 아니다가 `working`이 되었으면(글이 실행되기 시작했으면) true다.
+    ///
+    /// Examples
+    /// --------
+    /// | 놓을 때 | 신호 순서                    | 결과 (신호마다)        |
+    /// |---------|------------------------------|------------------------|
+    /// | idle    | idle, working                | 거짓, 참               |
+    /// | idle    | (없음), done                 | 거짓, 거짓             |
+    /// | working | working, idle, working       | 거짓, 거짓, 참         |
+    pub fn on_signal(
+        &mut self,
+        signal: Option<StatusState>,
+    ) -> bool {
+        let is_working = signal == Some(StatusState::Working);
+        let is_started = is_working && !self.was_working;
+        self.was_working = is_working;
+        is_started
+    }
+
+    /// 상태 줄이 아직 이 안내와 똑같은가. 다른 안내로 바뀌었으면 지우면 안 된다.
+    pub fn is_shown(
+        &self,
+        status: Option<&str>,
+    ) -> bool {
+        status == Some(self.text.as_str())
+    }
+
+    /// 같은 대화를 이어 열어 터미널 번호가 `old`에서 `new`로 바뀌면 기억도 새 번호를 따른다.
+    pub fn move_terminal(
+        &mut self,
+        old: u32,
+        new: u32,
+    ) {
+        if self.terminal == old {
+            self.terminal = new;
+        }
     }
 }
 
@@ -246,6 +309,43 @@ mod tests {
         assert_eq!(texts.note_hold(1, Hold::NotWatched), None);
         assert!(texts.note_hold(1, Hold::Working).is_some());
         assert_eq!(texts.note_hold(9, Hold::Working), None, "no held text on that terminal");
+    }
+
+    #[test]
+    fn a_placed_notice_ends_when_the_direct_signal_turns_to_working() {
+        let text = placed_text(HeldKind::Question, "x");
+        let mut notice = PlacedNotice::new(4, text.clone(), Some(StatusState::Idle));
+        assert!(!notice.on_signal(Some(StatusState::Idle)));
+        assert!(!notice.on_signal(None), "no signal is no evidence of a run");
+        assert!(notice.on_signal(Some(StatusState::Working)));
+        assert!(!notice.on_signal(Some(StatusState::Working)), "it reports the start once");
+        assert!(!notice.on_signal(Some(StatusState::Done)));
+        assert!(notice.on_signal(Some(StatusState::Working)));
+        // 일하는 중에 놓은 글은 그 신호가 이어지는 동안 실행으로 치지 않는다.
+        let mut busy = PlacedNotice::new(4, text, Some(StatusState::Working));
+        assert!(!busy.on_signal(Some(StatusState::Working)));
+        assert!(!busy.on_signal(Some(StatusState::Idle)));
+        assert!(busy.on_signal(Some(StatusState::Working)));
+    }
+
+    #[test]
+    fn a_placed_notice_is_cleared_only_while_the_status_line_still_shows_it() {
+        let text = placed_text(HeldKind::Handover, "x");
+        let notice = PlacedNotice::new(4, text.clone(), None);
+        assert!(notice.is_shown(Some(&text)));
+        assert!(!notice.is_shown(Some("Copied 2 items into src")), "a newer status is kept");
+        assert!(!notice.is_shown(None));
+        // 같은 종류라도 글이 다른 안내(다른 터미널이 보낸 답)는 지우지 않는다.
+        assert!(!notice.is_shown(Some(&placed_text(HeldKind::Answer, "Claude \u{b7} Main"))));
+    }
+
+    #[test]
+    fn a_placed_notice_follows_a_moved_terminal() {
+        let mut notice = PlacedNotice::new(4, "text".to_string(), None);
+        notice.move_terminal(9, 10);
+        assert_eq!(notice.terminal, 4, "another terminal's move changes nothing");
+        notice.move_terminal(4, 10);
+        assert_eq!(notice.terminal, 10);
     }
 
     #[test]

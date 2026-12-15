@@ -1,11 +1,11 @@
 //! 들고 있는 글을 붙이는 동작: 판정이 허락할 때 스스로 붙이기, 단추로 붙이기, 버리기.
 //!
 //! 글은 입력 줄에 놓기만 하고 Enter는 보내지 않는다. 본문은 로그에 남기지 않는다.
-use gpui_kit::Context;
+use gpui_kit::{Context, Window};
 use paddock_core::another_ai::answer_text::paste_safe;
 use paddock_core::another_ai::placement::{AgentNow, Hold, PasteDecision, paste_decision};
 
-use super::held::{CLOSED_TEXT, HeldKind, agent_now_of, not_wrapped_text, placed_text};
+use super::held::{CLOSED_TEXT, HeldKind, PlacedNotice, agent_now_of, not_wrapped_text, placed_text};
 use crate::window_view::WorkWindow;
 use crate::work::list_view::terminal_state;
 
@@ -15,11 +15,45 @@ impl WorkWindow {
         self.focused_terminal().and_then(|id| self.held.get(id).map(|held| (id, held.kind)))
     }
 
-    /// 터미널이 탭에서 빠질 때 그 터미널에 붙이려던 글을 버리고, 글이 있었으면 알린다.
+    /// 글을 입력 줄에 놓았다고 상태 줄에 알리고, 그 터미널이 실행을 시작하면 지울 수 있게 기억한다.
+    fn announce_placed(
+        &mut self,
+        id: u32,
+        kind: HeldKind,
+        from_title: &str,
+    ) {
+        let text = placed_text(kind, from_title);
+        let signal = terminal_state(self, id).and_then(|state| state.signal).map(|signal| signal.state);
+        self.placed_notice = Some(PlacedNotice::new(id, text.clone(), signal));
+        self.status = Some(text);
+    }
+
+    /// 기억한 "놓았다" 안내를 잊고, 상태 줄이 아직 그 안내와 똑같으면 상태 줄도 비운다. 상태 줄을 비웠으면 true다.
+    fn clear_placed_notice(&mut self) -> bool {
+        let is_shown = self.placed_notice.take().is_some_and(|notice| notice.is_shown(self.status.as_deref()));
+        if is_shown {
+            self.status = None;
+        }
+        is_shown
+    }
+
+    /// 놓은 글을 그 터미널이 실행하기 시작했으면(직접 신호가 `working`으로 바뀜) "Press Enter to run it" 안내를 지운다. 상태가 바뀌었으면 true다.
+    pub(crate) fn pump_placed_notice(&mut self) -> bool {
+        let terminal = self.placed_notice.as_ref().map(|notice| notice.terminal);
+        let signal =
+            terminal.and_then(|id| terminal_state(self, id)).and_then(|state| state.signal).map(|signal| signal.state);
+        let is_started = self.placed_notice.as_mut().is_some_and(|notice| notice.on_signal(signal));
+        is_started && self.clear_placed_notice()
+    }
+
+    /// 터미널이 탭에서 빠질 때 그 터미널에 붙이려던 글을 버리고, 글이 있었으면 알린다. 그 터미널에 글을 놓았다는 안내도 거둔다.
     pub(crate) fn forget_held(
         &mut self,
         id: u32,
     ) {
+        if self.placed_notice.as_ref().is_some_and(|notice| notice.terminal == id) {
+            self.clear_placed_notice();
+        }
         if self.held.take(id).is_some() {
             self.status = Some(CLOSED_TEXT.to_string());
         }
@@ -69,7 +103,7 @@ impl WorkWindow {
             });
             if is_sent {
                 self.held.take(id);
-                self.status = Some(placed_text(kind, &from_title));
+                self.announce_placed(id, kind, &from_title);
                 changed = true;
             } else if let PasteDecision::Hold(hold) = decision
                 && let Some(text) = self.held.note_hold(id, hold)
@@ -87,6 +121,7 @@ impl WorkWindow {
     pub(crate) fn paste_held(
         &mut self,
         id: u32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(held) = self.held.get(id).cloned() else { return };
@@ -106,12 +141,14 @@ impl WorkWindow {
         });
         if is_sent {
             self.held.take(id);
-            self.status = Some(placed_text(held.kind, &held.from_title));
+            self.announce_placed(id, held.kind, &held.from_title);
         } else if !is_wrapped_seen {
             self.status = Some(not_wrapped_text(tool));
         } else {
             self.status = Some(format!("The {} was not sent.", held.kind.noun()));
         }
+        // 단추를 눌러도 키 입력은 터미널에 남는다: 안내가 말하는 Enter가 그 터미널로 간다.
+        self.focus_selected(window, cx);
         cx.notify();
     }
 
@@ -124,16 +161,22 @@ impl WorkWindow {
     ) {
         self.held.move_terminal(old, new);
         self.links.move_terminal(old, new);
+        if let Some(notice) = &mut self.placed_notice {
+            notice.move_terminal(old, new);
+        }
     }
 
     /// 탭 줄의 `×` 단추: 들고 있는 글을 붙이지 않고 버린다.
     pub(crate) fn discard_held(
         &mut self,
         id: u32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.held.take(id).is_some() {
             cx.notify();
         }
+        // 단추를 눌러도 키 입력은 터미널에 남는다.
+        self.focus_selected(window, cx);
     }
 }

@@ -148,6 +148,26 @@ impl Links {
     }
 }
 
+/// 대상 도구의 대화 기록을 읽을 수 없다고 확인했는가.
+///
+/// 기록 파일을 못 찾았어도 `claude`·`agy`는 읽을 수 있는 도구다: 막 연 터미널은 기록 파일이 아직 없을 뿐이다.
+/// 기록을 읽는 길이 없는 도구(그 밖의 모든 도구)가 파일을 못 찾았을 때만 참이다.
+///
+/// Examples
+/// --------
+/// | 대상 도구 | 기록 파일을 찾음 | 결과 |
+/// |-----------|------------------|------|
+/// | `claude`  | 아니오 (막 연 터미널) | 거짓 |
+/// | `agy`     | 아니오           | 거짓 |
+/// | `codex`   | 아니오           | 참   |
+/// | `codex`   | 예               | 거짓 |
+pub fn is_unreadable_tool(
+    target_provider: &str,
+    is_source_found: bool,
+) -> bool {
+    !is_source_found && !matches!(target_provider, "claude" | "agy")
+}
+
 /// 대상 기록에서 표지 뒤에 끝난 차례의 수. 표지를 못 찾았으면 0이다.
 pub fn n_turns_ready(
     turns: &[Turn],
@@ -231,6 +251,16 @@ mod tests {
         assert_eq!(links.get(7).map(|link| link.origin), Some(9));
         links.move_terminal(1, 2);
         assert_eq!(links.get(9).map(|link| link.origin), Some(2));
+    }
+
+    #[test]
+    fn test_a_missing_record_is_unreadable_only_for_tools_without_a_record() {
+        assert!(!is_unreadable_tool("claude", false), "a terminal just opened has no record file yet");
+        assert!(!is_unreadable_tool("agy", false));
+        assert!(is_unreadable_tool("codex", false));
+        assert!(!is_unreadable_tool("codex", true));
+        assert!(!is_unreadable_tool("claude", true));
+        assert!(is_unreadable_tool("", false), "an unknown tool has no record to read");
     }
 
     /// T28: 대상 터미널 하나에 연결 하나이고, 새 연결이 옛 연결을 바꾼다.

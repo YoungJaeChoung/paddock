@@ -1,15 +1,16 @@
 //! Use another AI 창 그리기: 일 고르기, 인용과 함께 넘길 것, 글 칸, 보낼 곳 한 줄 선택, 아래 줄.
 //!
 //! 무엇이 보이고 눌리는지는 `dialog_model`이 정하고, 이 파일은 그것을 그려 누름을 `actions`로 잇기만 한다.
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Paste, Textarea, TextareaState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::{
-    Context, Div, Entity, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div,
+    Context, Div, Entity, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 use paddock_core::menu_nav::MenuNav;
 use paddock_core::theme::{accounts_dialog, dialog as dialog_size, files_header, quick_settings as select, text};
 
-use super::dialog_model::{DialogModel, Quote, Readiness, RowView, Share, Task, label};
+use super::dialog_model::{DialogModel, Quote, Readiness, RowView, Share, Task, label, list_max_height};
 use crate::chrome::{ButtonKind, button, checkbox, dialog_sized, zpx};
 use crate::icons::{Icon, icon};
 use crate::look::{colors, zoom};
@@ -41,8 +42,10 @@ mod size {
     pub const CHOICE_GAP: f32 = 9.0;
     pub const AVATAR: f32 = 20.0;
     pub const TICK_WIDTH: f32 = 14.0;
-    /// 열린 목록이 이보다 길면 목록 안에서 스크롤한다.
-    pub const LIST_MAX_HEIGHT: f32 = 240.0;
+    /// 열린 목록의 최대 높이는 창 높이의 절반이고 이 값(하한)보다 낮아지지 않는다. 목록이 최대 높이보다 길면 목록 안에서 스크롤한다.
+    pub const LIST_HEIGHT_FLOOR: f32 = 240.0;
+    /// 넘치는 목록의 세로 스크롤바가 차지하는 오른쪽 자리. 행의 체크 표시가 스크롤바 밑에 깔리지 않게 비워 둔다.
+    pub const LIST_SCROLLBAR_GUTTER: f32 = 12.0;
     pub const LIST_PADDING: f32 = 4.0;
     pub const LIST_RADIUS: f32 = 6.0;
     pub const LIST_GAP: f32 = 4.0;
@@ -73,11 +76,18 @@ pub struct UseAnotherAiState {
     pub handover_input: Entity<TextareaState>,
     /// 보낼 곳 목록. 열려 있으면 키보드 강조를 쥔다.
     pub list: Option<MenuNav>,
+    /// 열린 목록의 스크롤 위치. 열 때마다 새로 만들어, 열 때 고른 행과 키보드로 옮긴 강조 행이 보이게 스크롤한다.
+    pub list_scroll: ScrollHandle,
     /// 새 터미널을 여는 중이다. 열리면 창이 닫히고, 실패하면 글이 남은 채 창이 그대로라 다시 보낼 수 있다.
     pub is_sending: bool,
 }
 
 impl UseAnotherAiState {
+    /// 이 창의 번호. 붙여 넣은 그림의 저장 결과가 돌아올 때 같은 창인지 가리는 데 쓰고, 창을 열 때마다 다르다(의견 글 칸의 번호).
+    pub fn window_id(&self) -> u64 {
+        self.opinion_input.entity_id().as_u64()
+    }
+
     /// 일의 글 칸.
     pub fn input_of(
         &self,
@@ -129,6 +139,8 @@ pub fn use_another_ai_dialog(
     let readiness =
         if state.is_sending { Readiness::Blocked(label::OPENING.to_string()) } else { model.readiness(&rows, is_busy) };
     let is_continue = model.is_continue(&rows);
+    // 열린 목록은 창 높이의 절반까지 늘고, 넘치면 목록 안에서 스크롤한다.
+    let list_height = list_max_height(f32::from(window.viewport_size().height) / zoom(), size::LIST_HEIGHT_FLOOR);
     // 제목줄과 아래 두 줄은 늘 보이고, 그 사이 본문만 창 높이에 맞춰 줄어들며 스크롤한다.
     let max_height = (f32::from(window.viewport_size().height) / zoom()
         - accounts_dialog::SCREEN_MARGIN
@@ -151,14 +163,24 @@ pub fn use_another_ai_dialog(
         .flex_col()
         .gap(zpx(size::GROUP_GAP))
         .child(body)
-        .child(send_to(state, &rows, cx))
+        .child(send_to(state, &rows, list_height, cx))
         .child(footer(model, &rows, &readiness, cx));
     // 창 뿌리의 키 문맥은 글 칸 안의 Ctrl+Enter를 시작 동작으로 잇는 데 쓴다(글 칸의 기본 동작은 줄바꿈이다).
-    Some(
-        dialog_sized(&window_view.overlay_focus, "Use another AI", size::WIDTH, content)
-            .key_context("AnotherAiDialog")
-            .on_action(cx.listener(|this, _: &StartAnotherAi, window, cx| this.commit_another_ai(window, cx))),
-    )
+    let dialog = dialog_sized(&window_view.overlay_focus, "Use another AI", size::WIDTH, content)
+        .key_context("AnotherAiDialog")
+        .on_action(cx.listener(|this, _: &StartAnotherAi, window, cx| this.commit_another_ai(window, cx)))
+        // 글 칸의 Ctrl+V와 오른쪽 메뉴의 `Paste`가 함께 지나는 자리: 글자는 입력칸에 맡기고, 그림·파일은 여기서 받는다.
+        .capture_action(cx.listener(|this, _: &Paste, window, cx| this.another_ai_paste(window, cx)));
+    // 창의 빈 곳(제목·인용·여백·글 칸 둘레)을 눌러도 초점이 창 뿌리로 가지 않고 글 칸에 남는다. 안쪽 누름 처리가 모두 끝난 뒤
+    // 이 처리가 마지막으로 돌며, 모든 마우스 단추를 받아 오른쪽 메뉴를 연 글 칸의 초점도 잃지 않는다.
+    let dialog =
+        [MouseButton::Left, MouseButton::Right, MouseButton::Middle].into_iter().fold(dialog, |dialog, button| {
+            dialog.on_mouse_down(
+                button,
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| this.another_ai_after_press(window, cx)),
+            )
+        });
+    Some(dialog)
 }
 
 fn muted_small(text_value: impl Into<SharedString>) -> Div {
@@ -382,6 +404,7 @@ fn choice_content(row: &RowView) -> Div {
 fn send_to(
     state: &UseAnotherAiState,
     rows: &[RowView],
+    list_height: f32,
     cx: &mut Context<WorkWindow>,
 ) -> Div {
     let palette = colors();
@@ -413,40 +436,40 @@ fn send_to(
     .child(icon(Icon::ChevronDown, select::ICON_SIZE, if is_open { palette.accent } else { palette.fg_muted }))
     .on_mouse_down(
         MouseButton::Left,
-        cx.listener(|this, _event: &MouseDownEvent, _window, cx| this.another_ai_toggle_list(cx)),
+        // 목록이 열려 있었으면 이 줄은 목록 밖이라 목록의 바깥 누름이 이미 닫았다. 여기서 다시 열면 줄을 눌러도 닫히지 않는다.
+        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+            if !is_open {
+                this.another_ai_open_list(cx)
+            }
+        }),
     );
     let mut wrapper = div().relative().flex_none().flex().flex_col().gap(zpx(size::TITLE_GAP));
     wrapper = wrapper.child(section_title("Send to")).child(frame);
     if let Some(nav) = state.list {
-        wrapper = wrapper.child(target_list(rows, nav, cx)).on_mouse_down_out(
-            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.another_ai_close_list(window, cx)),
-        );
+        wrapper = wrapper.child(target_list(rows, nav, &state.list_scroll, list_height, cx));
     }
     wrapper
 }
 
 /// 열린 보낼 곳 목록: 줄 위로 열리고 고른 행에 체크가 붙는다. 고를 수 없는 행은 흐리고 눌리지 않는다.
+///
+/// 목록은 뒤에 겹친 것(체크·일 카드·스크롤하는 본문)이 누름과 휠을 받지 않게 막고, 목록 밖을 누를 때만 닫힌다.
+/// 행이 `max_height`를 넘으면 목록 안에서 스크롤하고 세로 스크롤바가 늘 보인다.
 fn target_list(
     rows: &[RowView],
     nav: MenuNav,
+    scroll: &ScrollHandle,
+    max_height: f32,
     cx: &mut Context<WorkWindow>,
 ) -> Stateful<Div> {
     let palette = colors();
+    let has_scrollbar = f32::from(scroll.max_offset().y) > 0.0;
     let mut list = div()
-        .id("another-ai-target-list")
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_full()
-        .mb(zpx(size::LIST_GAP))
-        .max_h(zpx(size::LIST_MAX_HEIGHT))
+        .id("another-ai-target-scroll")
+        .max_h(zpx(max_height))
         .overflow_y_scroll()
-        .p(zpx(size::LIST_PADDING))
-        .rounded(zpx(size::LIST_RADIUS))
-        .border_1()
-        .border_color(hsla(palette.popup_border))
-        .bg(hsla(palette.popup_bg))
-        .shadow_lg();
+        .track_scroll(scroll)
+        .pr(zpx(if has_scrollbar { size::LIST_SCROLLBAR_GUTTER } else { 0.0 }));
     for (index, row) in rows.iter().enumerate() {
         let key = row.key.clone();
         let is_highlighted = nav.highlight == Some(index);
@@ -485,7 +508,36 @@ fn target_list(
             item.opacity(files_header::DISABLED_OPACITY)
         });
     }
-    list
+    // 스크롤바는 스크롤하는 영역과 같은 크기의 겹침 층에 그린다(스크롤하는 영역 안에 두면 내용과 함께 움직인다).
+    let thumb = hsla(palette.fg_muted);
+    let thumb_hover = hsla(palette.fg_strong);
+    let scrollbar = div().absolute().inset_0().child(
+        Scrollbar::vertical(scroll)
+            .id("another-ai-target-scrollbar")
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout()
+            .styles(move |styles| {
+                styles.thumb(move |style| style.bg(thumb)).thumb_hover(move |style| style.bg(thumb_hover))
+            }),
+    );
+    div()
+        .id("another-ai-target-list")
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_full()
+        .mb(zpx(size::LIST_GAP))
+        .p(zpx(size::LIST_PADDING))
+        .rounded(zpx(size::LIST_RADIUS))
+        .border_1()
+        .border_color(hsla(palette.popup_border))
+        .bg(hsla(palette.popup_bg))
+        .shadow_lg()
+        .occlude()
+        .on_mouse_down_out(
+            cx.listener(|this, _event: &MouseDownEvent, window, cx| this.another_ai_close_list(window, cx)),
+        )
+        .child(div().relative().child(list).child(scrollbar))
 }
 
 /// 아래 줄: 아직 보내지 못하는 이유, `Cancel`, 시작 단추(`Send to …`·`Continue with …`).
@@ -497,10 +549,20 @@ fn footer(
 ) -> Div {
     let palette = colors();
     let (message, color) = match readiness {
-        Readiness::Ready => (String::new(), palette.fg_muted),
+        // 보내기를 막는 이유가 없을 때만 붙여넣기 안내(그림 저장 실패·경로 거부)를 보인다. 보내기는 막지 않는다.
+        Readiness::Ready => match model.paste_notice() {
+            Some(notice) => (notice.to_string(), palette.warning),
+            None => (String::new(), palette.fg_muted),
+        },
         Readiness::Blocked(reason) => {
-            let is_waiting = [label::READING_ACCOUNTS, label::READING_ANSWER, label::READING_FOLDER, label::OPENING]
-                .contains(&reason.as_str());
+            let is_waiting = [
+                label::READING_ACCOUNTS,
+                label::READING_ANSWER,
+                label::READING_FOLDER,
+                label::OPENING,
+                label::SAVING_IMAGE,
+            ]
+            .contains(&reason.as_str());
             (reason.clone(), if is_waiting { palette.fg_muted } else { palette.warning })
         }
     };

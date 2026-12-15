@@ -66,6 +66,46 @@ impl MenuNav {
         };
     }
 
+    /// `step`과 같되 고를 수 없는 항목(`is_pickable`이 거짓)은 건너뛴다. 항목 수는 `is_pickable`의 길이다.
+    ///
+    /// 끝을 넘으면 반대쪽 끝의 고를 수 있는 항목으로 돈다. 강조가 없을 때 ↓는 첫 번째, ↑는 마지막으로 고를 수 있는 항목이고,
+    /// Home·End는 첫 번째·마지막으로 고를 수 있는 항목이다. 고를 수 있는 항목이 없으면 강조도 없다.
+    ///
+    /// Examples
+    /// --------
+    /// | 고를 수 있음      | 강조 | 키   | 결과 |
+    /// |-------------------|------|------|------|
+    /// | 참 거짓 참        | 0    | ↓    | 2    |
+    /// | 참 거짓 참        | 2    | ↓    | 0    |
+    /// | 거짓 참 참        | 없음 | ↓    | 1    |
+    /// | 참 참 거짓        | 없음 | ↑    | 1    |
+    /// | 거짓 참 거짓      | 1    | ↓    | 1    |
+    /// | 거짓 거짓         | 없음 | ↓    | 없음 |
+    pub fn step_among(
+        &mut self,
+        key: NavKey,
+        is_pickable: &[bool],
+    ) {
+        let n_items = is_pickable.len();
+        let pickable_at = |at: usize| is_pickable.get(at).copied().unwrap_or(false);
+        // `from`에서 `distance`칸 앞(또는 뒤)의 고를 수 있는 첫 항목. 한 바퀴 돌아 제자리까지 본다.
+        let find_from = |from: usize, forward: bool| {
+            (1..=n_items)
+                .map(
+                    |distance| {
+                        if forward { (from + distance) % n_items } else { (from + n_items - distance) % n_items }
+                    },
+                )
+                .find(|at| pickable_at(*at))
+        };
+        self.highlight = match (key, self.highlight) {
+            (NavKey::Home, _) | (NavKey::Down, None) => (0..n_items).find(|at| pickable_at(*at)),
+            (NavKey::End, _) | (NavKey::Up, None) => (0..n_items).rev().find(|at| pickable_at(*at)),
+            (NavKey::Down, Some(at)) => find_from(at.min(n_items.saturating_sub(1)), true),
+            (NavKey::Up, Some(at)) => find_from(at.min(n_items.saturating_sub(1)), false),
+        };
+    }
+
     /// 마우스를 올린 항목으로 강조를 옮긴다.
     pub fn hover(
         &mut self,
@@ -106,6 +146,48 @@ mod tests {
         assert_eq!(after(&[NavKey::Down, NavKey::Up], 3), Some(2));
         assert_eq!(after(&[NavKey::Down], 1), Some(0));
         assert_eq!(after(&[NavKey::Up, NavKey::Up], 1), Some(0));
+    }
+
+    fn after_among(
+        keys: &[NavKey],
+        is_pickable: &[bool],
+    ) -> Option<usize> {
+        let mut nav = MenuNav::default();
+        for key in keys {
+            nav.step_among(*key, is_pickable);
+        }
+        nav.highlight
+    }
+
+    #[test]
+    fn test_step_among_skips_the_items_that_cannot_be_picked_and_wraps_around() {
+        let pickable = [true, false, true, false, true];
+        assert_eq!(after_among(&[NavKey::Down], &pickable), Some(0));
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Down], &pickable), Some(2));
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Down, NavKey::Down], &pickable), Some(4));
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Down, NavKey::Down, NavKey::Down], &pickable), Some(0));
+        assert_eq!(after_among(&[NavKey::Up], &pickable), Some(4));
+        assert_eq!(after_among(&[NavKey::Up, NavKey::Up], &pickable), Some(2));
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Up], &pickable), Some(4));
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Down, NavKey::Home], &pickable), Some(0));
+        assert_eq!(after_among(&[NavKey::End], &[false, true, true, false]), Some(2));
+        assert_eq!(after_among(&[NavKey::Home], &[false, true, true, false]), Some(1));
+    }
+
+    #[test]
+    fn test_step_among_stays_on_the_only_pickable_item_and_has_no_highlight_without_one() {
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Down], &[false, true, false]), Some(1));
+        assert_eq!(after_among(&[NavKey::Down, NavKey::Up], &[false, true, false]), Some(1));
+        assert_eq!(after_among(&[NavKey::Down], &[false, false]), None);
+        assert_eq!(after_among(&[NavKey::Up, NavKey::End, NavKey::Home], &[false, false]), None);
+        assert_eq!(after_among(&[NavKey::Down], &[]), None);
+        // 강조가 고를 수 없는 항목에 있어도(목록이 바뀐 경우) 다음 키는 고를 수 있는 항목으로 간다.
+        let mut nav = MenuNav { highlight: Some(1) };
+        nav.step_among(NavKey::Down, &[true, false, true]);
+        assert_eq!(nav.highlight, Some(2));
+        let mut nav = MenuNav { highlight: Some(7) };
+        nav.step_among(NavKey::Up, &[true, false, true]);
+        assert_eq!(nav.highlight, Some(0), "a highlight beyond the items counts as the last item");
     }
 
     #[test]

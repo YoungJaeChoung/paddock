@@ -822,12 +822,12 @@ impl WorkWindow {
             }
             ["anotherpaste"] => {
                 if let Some(id) = self.workspace.selected() {
-                    self.paste_held(id, cx);
+                    self.paste_held(id, window, cx);
                 }
             }
             ["anotherdiscard"] => {
                 if let Some(id) = self.workspace.selected() {
-                    self.discard_held(id, cx);
+                    self.discard_held(id, window, cx);
                 }
             }
             ["anotherai"] => self.begin_use_another_ai(window, cx),

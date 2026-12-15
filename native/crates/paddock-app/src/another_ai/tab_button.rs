@@ -28,6 +28,10 @@ pub fn use_another_ai_button(
             .items_center()
             .rounded(zpx(account_picker::RADIUS))
             .text_size(zpx(account_picker::TEXT_SIZE))
+            // 테두리와 바탕으로 단추임을 보인다. 강조색은 `Send answer to …`·`Paste …` 단추의 것이라 쓰지 않는다.
+            .border_1()
+            .border_color(hsla(colors().control_border))
+            .bg(hsla(colors().control_bg))
             .text_color(hsla(colors().fg_muted))
             .cursor_pointer()
             .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
@@ -41,7 +45,7 @@ pub fn use_another_ai_button(
 }
 
 /// 의견을 물은 대상 터미널을 보고 있을 때 있는 단추: 답이 끝났으면 `Send answer to <도구>`, 기록에서 못 찾았으면 `Send selection to <도구>`.
-/// 눌러도 Enter는 가지 않는다. 글이 원래 터미널의 입력 줄에 놓일 뿐이다.
+/// 눌러도 Enter는 가지 않는다. 글이 원래 터미널의 입력 줄에 놓일 뿐이다. 눌러도 키 입력은 터미널에 남는다(`window.prevent_default()`로 탭 줄이 초점을 가져가지 못하게 한다).
 pub fn back_button(
     window_view: &WorkWindow,
     cx: &mut Context<WorkWindow>,
@@ -82,15 +86,25 @@ pub fn back_button(
     Some(match kind {
         BackButton::Answer => button.cursor_pointer().hover(|style| style.bg(hsla(colors().hover_bg))).on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _event: &MouseDownEvent, window, cx| this.send_answer_back(id, window, cx)),
+            cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                this.send_answer_back(id, window, cx)
+            }),
         ),
         BackButton::Selection => {
             button.cursor_pointer().hover(|style| style.bg(hsla(colors().hover_bg))).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _event: &MouseDownEvent, window, cx| this.send_selection_back(id, window, cx)),
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    this.send_selection_back(id, window, cx)
+                }),
             )
         }
-        BackButton::NeedsSelection => button.opacity(files_header::DISABLED_OPACITY),
+        // 흐린 단추도 눌렀을 때 초점을 빼앗지 않는다.
+        BackButton::NeedsSelection => button.opacity(files_header::DISABLED_OPACITY).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_this, _event: &MouseDownEvent, window, _cx| window.prevent_default()),
+        ),
     })
 }
 
@@ -131,7 +145,10 @@ pub fn held_buttons(
                     .child(kind.paste_label())
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| this.paste_held(id, cx)),
+                        cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            this.paste_held(id, window, cx)
+                        }),
                     ),
             )
             .child(
@@ -142,7 +159,10 @@ pub fn held_buttons(
                     .child("\u{d7}")
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| this.discard_held(id, cx)),
+                        cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            this.discard_held(id, window, cx)
+                        }),
                     ),
             )
     })

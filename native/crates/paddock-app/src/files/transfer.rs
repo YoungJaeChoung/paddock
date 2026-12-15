@@ -12,7 +12,7 @@ use paddock_core::paths::{file_name_of, rebased};
 use super::clipboard::{parts_of, read_clipboard};
 use super::open::{FileStamp, file_stamp};
 use super::pane::FileContent;
-use super::write_service::{WriteCommand, WriteResult};
+use super::write_service::{PastedImageOwner, WriteCommand, WriteResult};
 use crate::git::gate::Trigger;
 use crate::window_view::{RenameTarget, WorkWindow};
 
@@ -204,7 +204,7 @@ impl WorkWindow {
                     }
                     Err(message) => self.status = Some(message),
                 },
-                WriteResult::PastedImage { terminal, result } => match result {
+                WriteResult::PastedImage { owner: PastedImageOwner::Terminal(terminal), result } => match result {
                     Ok(path) => {
                         let view = self.workspace.tab(terminal).map(|tab| tab.content.view.clone());
                         if let Some(view) = view {
@@ -213,6 +213,9 @@ impl WorkWindow {
                     }
                     Err(message) => self.status = Some(message),
                 },
+                WriteResult::PastedImage { owner: PastedImageOwner::AnotherAi { window: dialog, task }, result } => {
+                    self.finish_another_ai_image(dialog, task, result, window, cx)
+                }
                 WriteResult::Renamed { from, result, stamps } => {
                     self.renaming.retain(|renaming| *renaming != from);
                     match result {

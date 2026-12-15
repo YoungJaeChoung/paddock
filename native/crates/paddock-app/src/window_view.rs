@@ -394,6 +394,8 @@ pub struct WorkWindow {
     seen_state_versions: BTreeMap<u32, u32>,
     /// 다른 터미널에서 온 글: 터미널 번호마다 붙일 때를 기다리며 들고 있는 글(메모리에만 둔다).
     pub(crate) held: crate::another_ai::held::HeldTexts,
+    /// 글을 입력 줄에 놓았다고 상태 줄에 알린 기억. 그 터미널이 실행을 시작하거나 닫히면 상태 줄의 안내를 지운다.
+    pub(crate) placed_notice: Option<crate::another_ai::held::PlacedNotice>,
     /// 의견을 물은 대상 터미널마다 답을 돌려받을 연결.
     pub(crate) links: crate::another_ai::link::Links,
     /// 완료 알림의 시각 기준(밀리초).
@@ -566,6 +568,7 @@ impl WorkWindow {
             done: DoneNotice::default(),
             seen_state_versions: BTreeMap::new(),
             held: crate::another_ai::held::HeldTexts::default(),
+            placed_notice: None,
             links: crate::another_ai::link::Links::default(),
             started: Instant::now(),
             tab_scrolls: RefCell::new(BTreeMap::new()),
@@ -793,6 +796,9 @@ impl WorkWindow {
             }
         }
         if self.pump_held(&watching, cx) {
+            changed = true;
+        }
+        if self.pump_placed_notice() {
             changed = true;
         }
         self.pump_links(cx);
@@ -1139,17 +1145,11 @@ impl WorkWindow {
         // 경로 없는 클립보드 그림: 쓰기 길로 `pasted-images`에 저장하고, 끝나면 그 경로를 이 터미널에 붙여 넣는다.
         let terminal = session.id;
         cx.subscribe_in(&view, window, move |this, _view, event: &crate::terminal::view::PasteImage, _window, _cx| {
-            let seconds = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
-            this.writes.submit(crate::files::write_service::WriteCommand::PastedImage {
-                terminal,
-                folder: paddock_protocol::daemon_info::native_dir().join("pasted-images"),
-                kind: event.kind,
-                bytes: event.bytes.clone(),
-                unix_seconds: seconds,
-                random: format!("{:04x}", rand::random::<u16>()),
-            });
+            this.writes.submit(crate::files::write_service::WriteCommand::pasted_image(
+                crate::files::write_service::PastedImageOwner::Terminal(terminal),
+                event.kind,
+                event.bytes.clone(),
+            ));
         })
         .detach();
         cx.subscribe_in(&view, window, |this, _view, _event: &crate::terminal::view::PasteRefused, _window, cx| {

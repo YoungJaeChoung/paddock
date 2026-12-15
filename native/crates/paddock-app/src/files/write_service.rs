@@ -15,6 +15,16 @@ use super::ops::{
     CopyOutcome, ReplaceJob, ReplaceOutcome, SaveOutcome, rename_entry, replace_in_files, run_copy_plan, save_file,
     save_pasted_image, write_image,
 };
+use crate::another_ai::dialog_model::Task;
+
+/// 붙여 넣은 그림 저장 결과의 주인: 저장이 끝나면 경로를 받을 곳.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PastedImageOwner {
+    /// 그림을 붙여 넣은 터미널(번호).
+    Terminal(u32),
+    /// 그림을 붙여 넣은 Use another AI 창과 그때 고른 일. `window`는 창마다 다른 번호라, 닫혔다 다시 열린 다른 창의 글 칸에는 경로가 들어가지 않는다.
+    AnotherAi { window: u64, task: Task },
+}
 
 /// 디스크에 쓰라는 명령.
 #[derive(Clone, Debug)]
@@ -23,8 +33,15 @@ pub enum WriteCommand {
     Copy { sources: Vec<String>, destination: String },
     /// 클립보드 그림을 `folder`에 `image.<확장자>`로 쓴다.
     Image { folder: String, kind: ImageKind, bytes: Vec<u8> },
-    /// 터미널에 붙여 넣을 클립보드 그림을 `folder`(`pasted-images`)에 쓴다. 결과는 그 터미널로 돌아온다.
-    PastedImage { terminal: u32, folder: PathBuf, kind: ImageKind, bytes: Vec<u8>, unix_seconds: u64, random: String },
+    /// 붙여 넣을 클립보드 그림을 `folder`(`pasted-images`)에 쓴다. 결과는 `owner`로 돌아온다.
+    PastedImage {
+        owner: PastedImageOwner,
+        folder: PathBuf,
+        kind: ImageKind,
+        bytes: Vec<u8>,
+        unix_seconds: u64,
+        random: String,
+    },
     /// `from` 항목의 이름을 같은 폴더 안에서 `new_name`으로 바꾼다. `watch`는 바꾼 뒤의 열린 파일 경로들이고, 바뀐 뒤 그 파일들의 쓴 시각·크기를 쓰기 스레드가 재어 결과에 싣는다.
     Rename { from: String, new_name: String, watch: Vec<String> },
     /// 열어 둔 파일의 편집 내용 `bytes`를 `path`에 쓴다. 디스크가 열었을 때(`expected`)와 달라졌으면 `force`가 아닌 한 쓰지 않는다.
@@ -40,7 +57,7 @@ pub enum WriteCommand {
 pub enum WriteResult {
     Copied { destination: String, outcome: CopyOutcome },
     Image { folder: String, result: Result<String, String> },
-    PastedImage { terminal: u32, result: Result<String, String> },
+    PastedImage { owner: PastedImageOwner, result: Result<String, String> },
     Renamed { from: String, result: Result<String, String>, stamps: Vec<(String, Option<FileStamp>)> },
     Saved { path: String, text: String, outcome: SaveOutcome },
     Replaced { outcome: ReplaceOutcome },
@@ -56,10 +73,9 @@ fn run(command: WriteCommand) -> WriteResult {
         WriteCommand::Image { folder, kind, bytes } => {
             WriteResult::Image { result: write_image(&folder, kind, &bytes), folder }
         }
-        WriteCommand::PastedImage { terminal, folder, kind, bytes, unix_seconds, random } => WriteResult::PastedImage {
-            terminal,
-            result: save_pasted_image(&folder, kind, &bytes, unix_seconds, &random),
-        },
+        WriteCommand::PastedImage { owner, folder, kind, bytes, unix_seconds, random } => {
+            WriteResult::PastedImage { owner, result: save_pasted_image(&folder, kind, &bytes, unix_seconds, &random) }
+        }
         WriteCommand::Rename { from, new_name, watch } => {
             let result = rename_entry(&from, &new_name);
             let stamps = if result.is_ok() {
@@ -87,10 +103,9 @@ fn failure_of(command: &WriteCommand) -> WriteResult {
         WriteCommand::Image { folder, .. } => {
             WriteResult::Image { folder: folder.clone(), result: Err(format!("Could not save the image: {stopped}.")) }
         }
-        WriteCommand::PastedImage { terminal, .. } => WriteResult::PastedImage {
-            terminal: *terminal,
-            result: Err(format!("Could not save the image: {stopped}.")),
-        },
+        WriteCommand::PastedImage { owner, .. } => {
+            WriteResult::PastedImage { owner: *owner, result: Err(format!("Could not save the image: {stopped}.")) }
+        }
         WriteCommand::Rename { from, .. } => WriteResult::Renamed {
             from: from.clone(),
             result: Err(format!("Could not rename: {stopped}.")),
@@ -104,6 +119,26 @@ fn failure_of(command: &WriteCommand) -> WriteResult {
             text: text.clone(),
             outcome: SaveOutcome::Failed(format!("{stopped}.")),
         },
+    }
+}
+
+impl WriteCommand {
+    /// 클립보드 그림을 앱의 `pasted-images` 폴더에 저장하는 명령. 파일 이름의 시각과 난수는 지금 값으로 정한다.
+    pub fn pasted_image(
+        owner: PastedImageOwner,
+        kind: ImageKind,
+        bytes: Vec<u8>,
+    ) -> Self {
+        let unix_seconds =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        Self::PastedImage {
+            owner,
+            folder: paddock_protocol::daemon_info::native_dir().join("pasted-images"),
+            kind,
+            bytes,
+            unix_seconds,
+            random: format!("{:04x}", rand::random::<u16>()),
+        }
     }
 }
 
@@ -220,7 +255,7 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         service.submit(WriteCommand::PastedImage {
-            terminal: 7,
+            owner: PastedImageOwner::Terminal(7),
             folder: dir.path().join("pasted"),
             kind: ImageKind::Png,
             bytes: b"png".to_vec(),
@@ -228,9 +263,38 @@ mod tests {
             random: "r".to_string(),
         });
         match wait_one(&service) {
-            WriteResult::PastedImage { terminal, result } => assert_eq!((terminal, result.is_ok()), (7, true)),
+            WriteResult::PastedImage { owner, result } => {
+                assert_eq!((owner, result.is_ok()), (PastedImageOwner::Terminal(7), true))
+            }
             other => panic!("unexpected {other:?}"),
         }
+        // 창 주인은 창 번호와 일을 그대로 싣고 돌아온다. 오류로 죽은 명령의 실패 결과도 같은 주인을 싣는다.
+        let window_owner = PastedImageOwner::AnotherAi { window: 9, task: Task::Handover };
+        service.submit(WriteCommand::PastedImage {
+            owner: window_owner,
+            folder: dir.path().join("pasted"),
+            kind: ImageKind::Png,
+            bytes: b"png".to_vec(),
+            unix_seconds: 2,
+            random: "s".to_string(),
+        });
+        match wait_one(&service) {
+            WriteResult::PastedImage { owner, result } => assert_eq!((owner, result.is_ok()), (window_owner, true)),
+            other => panic!("unexpected {other:?}"),
+        }
+        let failure = failure_of(&WriteCommand::PastedImage {
+            owner: window_owner,
+            folder: dir.path().join("pasted"),
+            kind: ImageKind::Png,
+            bytes: Vec::new(),
+            unix_seconds: 0,
+            random: String::new(),
+        });
+        assert!(matches!(
+            failure,
+            WriteResult::PastedImage { owner, result: Err(message) }
+                if owner == window_owner && message.contains("stopped unexpectedly")
+        ));
     }
 
     #[test]

@@ -10,6 +10,8 @@ use paddock_core::another_ai::share_picks::SharePicks;
 use paddock_core::another_ai::transcript::{Message, Speaker};
 use paddock_core::another_ai::types::CheckKind;
 use paddock_core::another_ai::views::Opinion;
+use paddock_core::file_kind::{FileKind, kind_of};
+use paddock_core::paste_paths::to_wsl_path;
 use paddock_core::usage_scopes::scope_key;
 
 use super::context::GitDiff;
@@ -28,6 +30,8 @@ pub mod label {
     pub const CURRENT: &str = "Current";
     /// 새 터미널을 여는 동안 시작 단추 자리에 보이는 글.
     pub const OPENING: &str = "Opening a terminal\u{2026}";
+    /// 붙여 넣은 그림을 파일로 저장하는 동안 보내지 못하는 이유.
+    pub const SAVING_IMAGE: &str = "Saving the image\u{2026}";
     /// 폴더를 모르는 터미널에서 이어 열기가 아닌 보내기를 막는 이유.
     pub const NO_FOLDER: &str = "Paddock does not know this terminal's folder yet. Only Continue works now.";
 }
@@ -236,6 +240,96 @@ pub fn account_names(listed: &[Listed]) -> Vec<String> {
     names
 }
 
+/// 열린 보낼 곳 목록의 최대 높이: 창 높이의 절반이고 `min`보다 낮아지지 않는다. 길이는 모두 100% 배율의 px이다.
+///
+/// Examples
+/// --------
+/// | 창 높이 | min | 결과 |
+/// |---------|-----|------|
+/// | 1000    | 240 | 500  |
+/// | 400     | 240 | 240  |
+pub fn list_max_height(
+    window_height: f32,
+    min: f32,
+) -> f32 {
+    (window_height / 2.0).max(min)
+}
+
+/// 붙여 넣은 그림을 글 칸에 놓을 글: `[image: <경로>] `. 끝의 빈칸은 이어 쓰는 글이 경로에 붙지 않게 한다.
+pub fn pasted_image_text(path: &str) -> String {
+    format!("[image: {path}] ")
+}
+
+/// 탐색기에서 복사한 파일 경로들을 글 칸에 놓을 글로 만든다: 경로마다 그림이면 `[image: …]`, 아니면 `[file: …]`이고 끝에 빈칸이 붙는다.
+///
+/// 줄바꿈 같은 제어 문자가 든 경로가 하나라도 있으면 None이다. 그 글자는 보낼 글의 줄 경계를 깨 글을 바꿀 수 있어 아무것도 넣지 않는다.
+/// 경로가 없으면 빈 글자다.
+///
+/// Examples
+/// --------
+/// | 경로                      | 결과                                     |
+/// |---------------------------|------------------------------------------|
+/// | `C:\a\shot.PNG`           | `[image: C:\a\shot.PNG] `                |
+/// | `C:\a\notes.txt`, `b.svg` | `[file: C:\a\notes.txt] [image: b.svg] ` |
+/// | `/a\nb.png`                | None                                     |
+pub fn pasted_paths_text(paths: &[String]) -> Option<String> {
+    let has_control = paths.iter().any(|path| path.chars().any(char::is_control));
+    (!has_control).then(|| {
+        paths
+            .iter()
+            .map(|path| match kind_of(path) {
+                FileKind::Image | FileKind::Svg => format!("[image: {path}] "),
+                _ => format!("[file: {path}] "),
+            })
+            .collect()
+    })
+}
+
+/// 글 속의 붙인 경로를 `runtime`이 읽는 표기로 바꾼다. WSL이면 `pasted_paths`에 있는 경로만 WSL 경로로 바뀌고(셸 감싸기는 없다 — 글은 산문이다),
+/// 사용자가 글에서 지운 경로는 찾지 못해 자연히 빠진다. 그 밖의 환경이면 글 그대로다.
+///
+/// 앞에서부터 한 번만 훑으며 같은 자리에서 시작하는 경로가 여럿이면 가장 긴 것으로 바꾼다. 한 경로가 다른 경로의 앞부분이어도 바뀐 글을 다시 바꾸지 않는다.
+///
+/// Examples
+/// --------
+/// | 글                                     | 붙인 경로                          | 환경   | 결과                              |
+/// |----------------------------------------|------------------------------------|--------|-----------------------------------|
+/// | `see [image: C:\a\x.png] here`         | `C:\a\x.png`                       | Wsl    | `see [image: /mnt/c/a/x.png] here` |
+/// | `[file: \\wsl.localhost\Ubuntu\home\a]` | `\\wsl.localhost\Ubuntu\home\a`    | Wsl    | `[file: /home/a]`                  |
+/// | `[image: C:\a\x.png]`                  | `C:\a\x.png`                       | Native | 글 그대로                         |
+/// | `[image: C:\a\x.png.png]`              | `C:\a\x.png`, `C:\a\x.png.png`   | Wsl    | `[image: /mnt/c/a/x.png.png]`      |
+pub fn localized_text(
+    text: &str,
+    pasted_paths: &[String],
+    runtime: Runtime,
+) -> String {
+    let mut localized = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let longest = if runtime == Runtime::Wsl {
+            pasted_paths
+                .iter()
+                .filter(|path| !path.is_empty() && rest.starts_with(path.as_str()))
+                .max_by_key(|path| path.len())
+        } else {
+            None
+        };
+        let n_taken = match longest {
+            Some(path) => {
+                localized.push_str(&to_wsl_path(path));
+                path.len()
+            }
+            None => {
+                let next = rest.chars().next().map_or(0, char::len_utf8);
+                localized.push_str(&rest[..next]);
+                next
+            }
+        };
+        rest = &rest[n_taken..];
+    }
+    localized
+}
+
 /// 마지막 답의 제목. 도구를 모르면 `Last answer`다.
 ///
 /// Examples
@@ -383,6 +477,12 @@ pub struct DialogModel {
     /// 일마다 따로 쥔 글. 일을 바꿔도 고친 글이 남는다.
     opinion_text: String,
     handover_text: String,
+    /// 글 칸에 붙여 넣은 그림·파일의 경로(이 컴퓨터 표기). 글 칸은 이 표기로 보이고, 보낼 때 대상의 표기로 바꾼다.
+    pasted_paths: Vec<String>,
+    /// 파일로 저장하는 중인 붙여 넣은 그림의 수. 0보다 크면 보내지 못한다.
+    n_saving_images: usize,
+    /// 가장 최근 붙여넣기가 실패했거나 거부된 이유. 창 아래 줄에 경고색으로 보이고, 다음 붙여넣기를 시작하면 지운다. 보내기는 막지 않는다.
+    paste_notice: Option<String>,
     // -- 읽은 것 --
     /// 읽는 중이면 None이다.
     accounts: Option<Vec<Account>>,
@@ -410,6 +510,9 @@ impl DialogModel {
             task: Task::default(),
             opinion_text: Task::Opinion.default_text().to_string(),
             handover_text: Task::Handover.default_text().to_string(),
+            pasted_paths: Vec::new(),
+            n_saving_images: 0,
+            paste_notice: None,
             accounts: None,
             turns: if is_busy { Turns::Skipped } else { Turns::Reading },
             git: None,
@@ -452,6 +555,46 @@ impl DialogModel {
             Task::Opinion => self.opinion_text = text,
             Task::Handover => self.handover_text = text,
         }
+    }
+
+    /// 글 칸에 붙인 경로를 기억한다. 같은 경로는 한 번만 쥔다.
+    pub fn add_pasted_paths(
+        &mut self,
+        paths: &[String],
+    ) {
+        for path in paths {
+            if !self.pasted_paths.contains(path) {
+                self.pasted_paths.push(path.clone());
+            }
+        }
+    }
+
+    /// 붙여넣기가 실패했거나 거부된 이유를 창 아래 줄에 알린다.
+    pub fn set_paste_notice(
+        &mut self,
+        notice: String,
+    ) {
+        self.paste_notice = Some(notice);
+    }
+
+    /// 새 붙여넣기를 시작해 지난 안내를 지운다.
+    pub fn clear_paste_notice(&mut self) {
+        self.paste_notice = None;
+    }
+
+    /// 창 아래 줄에 보일 붙여넣기 안내. 보내기를 막는 이유가 있으면 그 이유가 먼저라 안내는 가려진다(`readiness`가 `Ready`일 때만 보인다).
+    pub fn paste_notice(&self) -> Option<&str> {
+        self.paste_notice.as_deref()
+    }
+
+    /// 붙여 넣은 그림을 저장하기 시작했다. 끝날 때까지 보내지 못한다.
+    pub fn begin_image_save(&mut self) {
+        self.n_saving_images += 1;
+    }
+
+    /// 붙여 넣은 그림의 저장이 끝났다(성공이든 실패든).
+    pub fn finish_image_save(&mut self) {
+        self.n_saving_images = self.n_saving_images.saturating_sub(1);
     }
 
     /// 계정 목록과 지난 기억을 받는다. 사용자가 이미 바꾼 체크는 지난 기억이 덮지 않는다.
@@ -771,6 +914,7 @@ impl DialogModel {
     /// --------
     /// | 상황                                         | 결과                       |
     /// |----------------------------------------------|----------------------------|
+    /// | 붙여 넣은 그림을 저장하는 중                 | `Saving the image…`          |
     /// | 계정을 읽는 중                               | `Reading accounts…`          |
     /// | 기록을 읽는 중(이어 열기가 아님)             | `Reading the last answer…`   |
     /// | 폴더를 읽는 중(이어 열기가 아님)             | `Reading the folder…`        |
@@ -787,7 +931,9 @@ impl DialogModel {
         let tool = self.origin_tool().unwrap_or_else(|| "The AI".to_string());
         // 일하는 중이라 건너뛴 기록은 쉬는 중이 된 뒤 읽기 전까지 읽는 중과 같다.
         let is_reading_turns = self.turns == Turns::Reading || (self.turns == Turns::Skipped && !origin_is_busy);
-        let reason = if self.accounts.is_none() {
+        let reason = if self.n_saving_images > 0 {
+            Some(label::SAVING_IMAGE.to_string())
+        } else if self.accounts.is_none() {
             Some(label::READING_ACCOUNTS.to_string())
         } else if !is_continue && self.origin.folder.is_empty() {
             Some(label::NO_FOLDER.to_string())
@@ -848,11 +994,14 @@ impl DialogModel {
             .map(|diff| diff.text.clone())
             .unwrap_or_default();
         let text = self.text(self.task).trim().to_string();
+        // 글 칸에는 이 컴퓨터 표기의 경로가 보인다. 보낼 글은 받는 쪽이 읽는 표기로 바꾸고,
+        // 답을 돌려받을 때 원래 터미널에 되짚어 보여 줄 질문은 원래 터미널의 표기로 바꾼다.
+        let sent_text = localized_text(&text, &self.pasted_paths, account.listed.runtime);
         let started = if row.is_continue {
             Start::Continue { target }
         } else if self.task == Task::Handover {
             let messages = self.handover_messages();
-            Start::Handover { target, text: handover_prompt(&origin_tool, &text, &messages, &git_diff) }
+            Start::Handover { target, text: handover_prompt(&origin_tool, &sent_text, &messages, &git_diff) }
         } else {
             let answer = self.answer()?;
             let (earlier, user_message) = match self.found() {
@@ -862,10 +1011,11 @@ impl DialogModel {
                 ),
                 None => (Vec::new(), String::new()),
             };
-            let prompt = opinion_prompt(&origin_tool, &text, &earlier, &user_message, &answer, &git_diff, marker);
+            let prompt = opinion_prompt(&origin_tool, &sent_text, &earlier, &user_message, &answer, &git_diff, marker);
+            let origin_text = localized_text(&text, &self.pasted_paths, self.origin.runtime);
             let link = LinkSeed {
                 marker: marker.to_string(),
-                question: CheckKind::of_question(&text).question().map(str::to_string),
+                question: CheckKind::of_question(&origin_text).question().map(str::to_string),
                 answer,
                 target_tool: Providers::find(&row.provider)
                     .map(|provider| provider.title.to_string())
@@ -1469,5 +1619,146 @@ mod tests {
         let rows = model.rows(&no_resting);
         assert_eq!(model.readiness(&rows, false), Readiness::Ready);
         assert!(matches!(model.start(&rows, false, "paddock-0000abcd"), Some(Start::Continue { .. })));
+    }
+
+    /// 열린 목록은 창 높이의 절반까지 늘고, 낮은 창에서도 하한보다 작아지지 않는다.
+    #[test]
+    fn test_the_open_list_grows_to_half_the_window_but_never_below_the_floor() {
+        assert_eq!(list_max_height(1000.0, 240.0), 500.0);
+        assert_eq!(list_max_height(400.0, 240.0), 240.0);
+        assert_eq!(list_max_height(0.0, 240.0), 240.0);
+    }
+
+    #[test]
+    fn test_a_pasted_image_and_copied_files_become_marked_paths_in_the_text() {
+        assert_eq!(pasted_image_text("C:\\p\\paste-1.png"), "[image: C:\\p\\paste-1.png] ");
+        let paths = ["C:\\a\\shot.PNG", "C:\\a\\notes.txt", "b.svg"].map(str::to_string);
+        assert_eq!(
+            pasted_paths_text(&paths).as_deref(),
+            Some("[image: C:\\a\\shot.PNG] [file: C:\\a\\notes.txt] [image: b.svg] ")
+        );
+        assert_eq!(pasted_paths_text(&[]).as_deref(), Some(""));
+        let broken = ["/ok.png".to_string(), "/a\nb.png".to_string()];
+        assert_eq!(pasted_paths_text(&broken), None, "one path with a line break refuses all of them");
+    }
+
+    /// WSL 대상만 붙인 경로가 WSL 표기로 바뀌고, 지운 경로와 사용자가 직접 쓴 같은 모양의 글은 그대로다.
+    #[test]
+    fn test_only_the_pasted_paths_in_the_text_change_for_a_wsl_target() {
+        let windows = "C:\\Users\\me\\shot.png".to_string();
+        let unc = "\\\\wsl.localhost\\Ubuntu\\home\\me\\a.png".to_string();
+        let paths = [windows.clone(), unc.clone()];
+        let text = format!("look [image: {windows}] and [image: {unc}] but not D:\\typed\\x.png");
+        assert_eq!(
+            localized_text(&text, &paths, Runtime::Wsl),
+            "look [image: /mnt/c/Users/me/shot.png] and [image: /home/me/a.png] but not D:\\typed\\x.png"
+        );
+        assert_eq!(localized_text(&text, &paths, Runtime::Native), text, "a native target keeps this computer's paths");
+        // 사용자가 글에서 지운 경로는 바꿀 것이 없다.
+        assert_eq!(localized_text("no paths left", &paths, Runtime::Wsl), "no paths left");
+        assert_eq!(
+            localized_text("한글 [image: C:\\a.png] 끝", &["C:\\a.png".to_string()], Runtime::Wsl),
+            "한글 [image: /mnt/c/a.png] 끝"
+        );
+    }
+
+    /// 한 경로가 다른 경로의 앞부분이어도 각자 제 경로로 바뀌고, 이미 바뀐 글은 다시 바뀌지 않는다.
+    #[test]
+    fn test_overlapping_pasted_paths_each_change_to_their_own_wsl_path() {
+        let short = "C:\\img\\a.png".to_string();
+        let long = "C:\\img\\a.png.png".to_string();
+        let text = format!("[image: {long}] [image: {short}] [image: {long}]");
+        let expected = "[image: /mnt/c/img/a.png.png] [image: /mnt/c/img/a.png] [image: /mnt/c/img/a.png.png]";
+        assert_eq!(localized_text(&text, &[short.clone(), long.clone()], Runtime::Wsl), expected);
+        assert_eq!(
+            localized_text(&text, &[long, short], Runtime::Wsl),
+            expected,
+            "the order of the list does not matter"
+        );
+        // 바뀐 글 속 `/mnt/c/…`가 다른 붙인 경로와 겹쳐도 한 번만 바뀐다.
+        let linux_like = "/mnt/c/img/a.png".to_string();
+        assert_eq!(
+            localized_text("[image: C:\\img\\a.png]", &["C:\\img\\a.png".to_string(), linux_like], Runtime::Wsl),
+            "[image: /mnt/c/img/a.png]"
+        );
+    }
+
+    fn wsl_agy() -> Account {
+        let scope = Scope::of_profile(&profile("a2", "agy", "Work", Some("Ubuntu")));
+        let listed = Listed { scope, runtime: Runtime::Wsl, distribution: Some("Ubuntu".to_string()) };
+        Account { name: account_names(std::slice::from_ref(&listed)).remove(0), listed, open: Ok(()) }
+    }
+
+    /// 글 칸에는 이 컴퓨터 표기가 남고, 보낼 글만 대상이 WSL일 때 바뀐다. 의견의 질문은 원래 터미널의 표기로 돌아온다.
+    #[test]
+    fn test_the_sent_text_uses_the_targets_paths_while_the_text_box_keeps_this_computers() {
+        let path = "C:\\Users\\me\\shot.png".to_string();
+        let question = format!("Is [image: {path}] a bug?");
+        let build = |accounts: Vec<Account>, task: Task| {
+            let mut model = model_with(accounts, SharePicks::default());
+            model.choose_task(task);
+            model.set_text(task, question.clone());
+            model.add_pasted_paths(std::slice::from_ref(&path));
+            model.add_pasted_paths(std::slice::from_ref(&path));
+            model
+        };
+        let mut wsl = build(vec![registered("c1", "claude", "Main"), wsl_agy()], Task::Handover);
+        let rows = wsl.rows(&no_resting);
+        wsl.choose_target("agy:a2", &rows);
+        let rows = wsl.rows(&no_resting);
+        let Some(Start::Handover { text, .. }) = wsl.start(&rows, false, "paddock-0000abcd") else {
+            panic!("expected a handover start");
+        };
+        assert!(text.contains("Is [image: /mnt/c/Users/me/shot.png] a bug?"), "{text}");
+        assert_eq!(wsl.text(Task::Handover), question, "the text box keeps this computer's path");
+        let native = build(three_accounts(), Task::Handover);
+        let rows = native.rows(&no_resting);
+        let Some(Start::Handover { text, .. }) = native.start(&rows, false, "paddock-0000abcd") else {
+            panic!("expected a handover start");
+        };
+        assert!(text.contains(&question) && !text.contains("/mnt/c"), "{text}");
+        let mut opinion = build(vec![registered("c1", "claude", "Main"), wsl_agy()], Task::Opinion);
+        let rows = opinion.rows(&no_resting);
+        opinion.choose_target("agy:a2", &rows);
+        let rows = opinion.rows(&no_resting);
+        let Some(Start::Opinion { text, link, .. }) = opinion.start(&rows, false, "paddock-0000abcd") else {
+            panic!("expected an opinion start");
+        };
+        assert!(text.contains("/mnt/c/Users/me/shot.png"), "{text}");
+        assert_eq!(link.question.as_deref(), Some(question.as_str()), "the origin terminal reads its own paths");
+    }
+
+    /// 붙여 넣은 그림을 저장하는 동안은 보낼 수 없고, 저장이 끝나면(성공이든 실패든) 풀린다.
+    #[test]
+    fn test_sending_waits_while_a_pasted_image_is_being_saved() {
+        let mut model = ready_model();
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready);
+        model.begin_image_save();
+        model.begin_image_save();
+        assert_eq!(model.readiness(&rows, false), blocked(label::SAVING_IMAGE));
+        assert!(model.start(&rows, false, "paddock-0000abcd").is_none());
+        model.finish_image_save();
+        assert_eq!(model.readiness(&rows, false), blocked(label::SAVING_IMAGE), "one save is still running");
+        model.finish_image_save();
+        model.finish_image_save();
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready, "an extra finish does not go below zero");
+        assert_eq!(label::SAVING_IMAGE, "Saving the image\u{2026}");
+    }
+
+    /// 붙여넣기 안내는 보내기를 막지 않고, 막는 이유가 있으면 그 이유 뒤로 가려지며, 다음 붙여넣기에서 지워진다.
+    #[test]
+    fn test_a_paste_notice_never_blocks_sending_and_yields_to_a_blocking_reason() {
+        let mut model = ready_model();
+        model.set_paste_notice("Could not save the image: disk full".to_string());
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready, "the notice does not block");
+        assert!(model.start(&rows, false, "paddock-0000abcd").is_some());
+        assert_eq!(model.paste_notice(), Some("Could not save the image: disk full"));
+        // 막는 이유(여기서는 저장 중)는 `readiness`가 따로 알려, 아래 줄은 그 이유를 먼저 보인다.
+        model.begin_image_save();
+        assert_eq!(model.readiness(&rows, false), blocked(label::SAVING_IMAGE));
+        model.clear_paste_notice();
+        assert_eq!(model.paste_notice(), None);
     }
 }
