@@ -31,12 +31,12 @@ pub fn running_message(n_terminals: usize) -> String {
 }
 
 /// 종료 묻기의 설명. 앱이 닫혀도 터미널이 남지 못하는 환경이면 그 사실을 알린다.
-/// 문구는 기존 앱의 종료 묻기와 같다.
+/// 기존 앱의 종료 묻기 문구에 Stop all이 터미널을 다시 열지 않는다는 문장을 더했다.
 pub fn quit_detail(breakaway_denied: bool) -> &'static str {
     if breakaway_denied {
         "Terminals will stop when Paddock closes."
     } else {
-        "Keep them running to pick up where you left off the next time you open Paddock. You can change this later in Settings under \"Backend: On Quit\" (paddock.backend.onQuit)."
+        "Keep them running to pick up where you left off the next time you open Paddock. You can change this later in Settings under \"Backend: On Quit\" (paddock.backend.onQuit). Stop all ends the terminals for good: they are not reopened next time."
     }
 }
 
@@ -316,7 +316,8 @@ mod tests {
     fn test_quit_detail_warns_when_terminals_cannot_outlive_the_app() {
         assert_eq!(quit_detail(true), "Terminals will stop when Paddock closes.");
         assert!(quit_detail(false).starts_with("Keep them running"));
-        // 기존 앱의 종료 묻기와 같은 안내 문구다.
-        assert!(quit_detail(false).ends_with("under \"Backend: On Quit\" (paddock.backend.onQuit)."));
+        // 기존 앱의 종료 묻기 안내 문구 뒤에, Stop all은 다음에 다시 열지 않는다는 문장이 붙는다.
+        assert!(quit_detail(false).contains("under \"Backend: On Quit\" (paddock.backend.onQuit)."));
+        assert!(quit_detail(false).ends_with("they are not reopened next time."));
     }
 }

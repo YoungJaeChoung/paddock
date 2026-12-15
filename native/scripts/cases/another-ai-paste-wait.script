@@ -1,0 +1,22 @@
+# 들고 있는 글 붙이기: 에이전트가 일하는 중(working)이거나 허락을 기다리는 중(blocked)이면 붙지 않고, idle로 바뀌면 붙는다.
+# 위장 에이전트는 Enter마다 working → blocked → idle 신호를 차례로 찍는다. 다른 탭을 보고 있을 때 붙지 않는 일은 이 대본이 보지 않는다.
+waittabs 1 @30000
+send unset HISTFILE; mkdir -p /tmp/paddock-fake && ln -sf /bin/bash /tmp/paddock-fake/claude && export PATH=/tmp/paddock-fake:$PATH\r
+send echo READY-1\r
+waitline READY-1 @20000
+send claude -c 'printf "\033[?2004h"; for st in working blocked:kind=permission idle; do printf "\033]7501;state=%s:app=claude-code\007" "$st"; read -t 120 -r _; done; read -r line; printf "GOT:%s\n" "$line"; sleep 120'\r
+waitstate signal=working @20000
+act anotherhold question claude FAKE-QUESTION-THREE
+waitstate held=question: @10000
+state held-while-working
+send \r
+waitstate signal=blocked:permission @20000
+waitstate held=question: @5000
+state held-while-blocked
+send \r
+waitstate signal=idle @20000
+waitline FAKE-QUESTION-THREE @10000
+waitstate held=- @10000
+state held-after-idle
+shot held-after-idle
+quit

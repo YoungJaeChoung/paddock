@@ -1,0 +1,1473 @@
+//! Use another AI 창의 상태: 무엇을 누구에게 보낼지, 함께 넘길 것, 지금 보낼 수 있는지, 보낼 글.
+//!
+//! 파일·프로세스·화면을 모른다. 작업 스레드가 읽은 값(`read`)과 사용자의 누름을 받아 행과 시작 값(`Start`)을 만든다.
+use paddock_core::account_session::SwitchSource;
+use paddock_core::agent_account::{AccountProfile, Runtime, Scope, scope_name};
+use paddock_core::agent_provider::Providers;
+use paddock_core::another_ai::placement::{HandoverWay, handover_way};
+use paddock_core::another_ai::prompt::{handover_prompt, opinion_prompt};
+use paddock_core::another_ai::share_picks::SharePicks;
+use paddock_core::another_ai::transcript::{Message, Speaker};
+use paddock_core::another_ai::types::CheckKind;
+use paddock_core::another_ai::views::Opinion;
+use paddock_core::usage_scopes::scope_key;
+
+use super::context::GitDiff;
+
+/// 창에 보이는 글.
+pub mod label {
+    pub const READING_ACCOUNTS: &str = "Reading accounts\u{2026}";
+    pub const READING_ANSWER: &str = "Reading the last answer\u{2026}";
+    pub const READING_FOLDER: &str = "Reading the folder\u{2026}";
+    pub const NO_ANSWER: &str = "No finished answer found. Select the answer in the terminal, then open this again.";
+    pub const NO_QUESTION: &str = "Write a question";
+    pub const NO_NEXT_STEP: &str = "Write what it should do next";
+    pub const NO_TARGET: &str = "Choose where to send";
+    /// 같은 대화를 다른 계정으로 이어 열 때 글 칸 자리에 보이는 글.
+    pub const CONTINUES: &str = "This conversation continues as it is.";
+    pub const CURRENT: &str = "Current";
+    /// 새 터미널을 여는 동안 시작 단추 자리에 보이는 글.
+    pub const OPENING: &str = "Opening a terminal\u{2026}";
+    /// 폴더를 모르는 터미널에서 이어 열기가 아닌 보내기를 막는 이유.
+    pub const NO_FOLDER: &str = "Paddock does not know this terminal's folder yet. Only Continue works now.";
+}
+
+/// 창에서 고르는 두 일. 일마다 글 칸의 이름과 기본 글, 보낼 곳을 보이는 방식이 다르다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Task {
+    /// 다른 AI에게 의견을 묻고 답을 원래 터미널로 돌려받는다.
+    #[default]
+    Opinion,
+    /// 하던 일을 다른 AI나 다른 계정이 이어서 한다.
+    Handover,
+}
+
+impl Task {
+    /// 맨 위 선택 카드의 제목.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Opinion => "Ask for an opinion",
+            Self::Handover => "Hand over the work",
+        }
+    }
+
+    /// 선택 카드의 작은 글. `origin_tool`은 원래 터미널의 도구 이름이다.
+    pub fn about(
+        self,
+        origin_tool: Option<&str>,
+    ) -> String {
+        match self {
+            Self::Opinion => format!("The answer comes back to {}", origin_tool.unwrap_or("this terminal")),
+            Self::Handover => "Another AI or account continues".to_string(),
+        }
+    }
+
+    /// 글 칸 위의 이름.
+    pub fn text_label(self) -> &'static str {
+        match self {
+            Self::Opinion => "Question for the other AI",
+            Self::Handover => "What should it do next?",
+        }
+    }
+
+    /// 글 칸을 처음 채우는 글.
+    pub fn default_text(self) -> &'static str {
+        match self {
+            Self::Opinion => CheckKind::DEFAULT_QUESTION,
+            Self::Handover => "Continue this work from here.",
+        }
+    }
+
+    /// 글 칸이 비었을 때 보내지 못하는 이유.
+    fn blank_reason(self) -> &'static str {
+        match self {
+            Self::Opinion => label::NO_QUESTION,
+            Self::Handover => label::NO_NEXT_STEP,
+        }
+    }
+}
+
+/// 창을 연 터미널.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// 터미널의 표시 이름.
+    pub name: String,
+    /// 인용 묶음의 `From …` 글: `도구 · 계정`. 모르면 터미널 이름이다.
+    pub account_name: String,
+    /// 작업 폴더(앱이 읽는 표기. WSL 폴더면 `\wsl.localhost…`).
+    pub folder: String,
+    pub runtime: Runtime,
+    /// WSL 터미널의 배포판.
+    pub distribution: Option<String>,
+    /// 터미널에서 도는 에이전트의 도구와 계정.
+    pub provider: Option<String>,
+    pub scope: Option<Scope>,
+    /// 이어 갈 대화의 출처. 대화를 모르면 None이라 일 넘기기는 늘 글로 넘긴다.
+    pub source: Option<SwitchSource>,
+}
+
+/// 계정 목록에 올릴 계정과 그 실행 환경.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub scope: Scope,
+    pub runtime: Runtime,
+    pub distribution: Option<String>,
+}
+
+/// 보낼 곳으로 올린 계정.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub listed: Listed,
+    /// 화면과 보내는 글에 보이는 이름. 목록 안에서 겹치지 않는다.
+    pub name: String,
+    /// 이 폴더에서 새 터미널을 열 수 있는가. 못 열면 그 이유 글이다. 기본 CLI는 새 터미널을 열지 못한다.
+    pub open: Result<(), String>,
+}
+
+impl Account {
+    /// 고르기 기억과 화면 행이 쓰는 키.
+    pub fn key(&self) -> String {
+        scope_key(&self.listed.scope)
+    }
+
+    /// 등록 계정이면 그 계정(없으면 기본 CLI).
+    pub fn profile(&self) -> Option<&AccountProfile> {
+        self.listed.scope.profile.as_ref()
+    }
+}
+
+/// 실행 환경 글자(`This device`·`WSL · Ubuntu`).
+fn environment_text(listed: &Listed) -> String {
+    match (listed.runtime, listed.distribution.as_deref()) {
+        (Runtime::Native, _) => "This device".to_string(),
+        (Runtime::Wsl, Some(distribution)) => format!("WSL \u{b7} {distribution}"),
+        (Runtime::Wsl, None) => "WSL".to_string(),
+    }
+}
+
+fn same_distribution(
+    left: Option<&str>,
+    right: Option<&str>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// 보낼 곳에 올릴 계정과 순서를 정한다: 시작한 터미널의 계정, 같은 도구의 계정, 나머지 도구 순이다.
+///
+/// 등록 계정은 모두 넣고, 기본 CLI는 시작한 터미널의 환경 것만 `has_default`(설정 폴더가 있는가)가 참일 때 넣는다.
+/// 터미널의 기본 CLI가 같은 환경의 등록 계정과 같은 로그인이면 등록 계정 한 행만 남긴다. 등록되지 않은 폴더로 연 계정은
+/// 어느 계정인지 몰라 넣지 않는다.
+pub fn list_accounts(
+    profiles: &[AccountProfile],
+    origin: &Origin,
+    has_default: &dyn Fn(&str) -> bool,
+) -> Vec<Listed> {
+    let origin_scope = origin.scope.as_ref().filter(|scope| !scope.custom);
+    let in_origin_environment = |profile: &AccountProfile| {
+        profile.runtime == origin.runtime
+            && (profile.runtime == Runtime::Native
+                || same_distribution(profile.wsl_distribution.as_deref(), origin.distribution.as_deref()))
+    };
+    let linked = origin_scope
+        .and_then(|scope| scope.linked.as_ref())
+        .and_then(|linked| profiles.iter().find(|profile| profile.id == linked.id && in_origin_environment(profile)));
+    // 터미널의 계정. 기본 CLI가 등록 계정과 같은 로그인이면 그 등록 계정이다.
+    let first = linked.map(Scope::of_profile).or_else(|| origin_scope.cloned());
+    let mut listed: Vec<Listed> = profiles
+        .iter()
+        .filter(|profile| Providers::find(&profile.provider).is_some())
+        .map(|profile| Listed {
+            scope: Scope::of_profile(profile),
+            runtime: profile.runtime,
+            distribution: profile.wsl_distribution.clone(),
+        })
+        .collect();
+    for provider in Providers::IDS {
+        let is_first = first.as_ref().is_some_and(|scope| scope.provider == provider && scope.profile.is_none());
+        let is_linked = linked.is_some_and(|profile| profile.provider == provider);
+        if is_first || (!is_linked && has_default(provider)) {
+            let scope = if is_first { first.clone() } else { None };
+            listed.push(Listed {
+                scope: scope.unwrap_or_else(|| Scope::provider(provider)),
+                runtime: origin.runtime,
+                distribution: origin.distribution.clone(),
+            });
+        }
+    }
+    let first_key = first.as_ref().map(scope_key);
+    listed.sort_by_key(|item| {
+        (
+            Some(scope_key(&item.scope)) != first_key,
+            Some(item.scope.provider.as_str()) != origin.provider.as_deref(),
+            Providers::IDS.iter().position(|id| *id == item.scope.provider),
+        )
+    });
+    listed
+}
+
+/// 계정마다 겹치지 않는 이름(`Claude · Personal`)을 정한다.
+///
+/// 같은 이름이 둘이면 어느 계정인지 알 수 없다. 겹치면 실행 환경을, 그래도 겹치면 번호를 붙인다.
+pub fn account_names(listed: &[Listed]) -> Vec<String> {
+    let plain: Vec<String> = listed
+        .iter()
+        .map(|item| {
+            let tool = Providers::find(&item.scope.provider).map_or("", |provider| provider.title);
+            format!("{tool} \u{b7} {}", scope_name(Some(&item.scope)))
+        })
+        .collect();
+    let same = |left: &str, right: &str| left.to_lowercase() == right.to_lowercase();
+    let mut names: Vec<String> = Vec::new();
+    for (item, name) in listed.iter().zip(&plain) {
+        let is_shared = plain.iter().filter(|other| same(other, name)).count() > 1;
+        let base = if is_shared { format!("{name} \u{b7} {}", environment_text(item)) } else { name.clone() };
+        let mut unique = base.clone();
+        let mut n_same = 1;
+        while names.iter().any(|used| same(used, &unique)) {
+            n_same += 1;
+            unique = format!("{base} {n_same}");
+        }
+        names.push(unique);
+    }
+    names
+}
+
+/// 마지막 답의 제목. 도구를 모르면 `Last answer`다.
+///
+/// Examples
+/// --------
+/// | 도구     | 결과                    |
+/// |----------|-------------------------|
+/// | `Claude` | `Claude's last answer` |
+/// | (모름)   | `Last answer`           |
+pub fn last_answer_title(tool: Option<&str>) -> String {
+    tool.map_or_else(|| "Last answer".to_string(), |tool| format!("{tool}'s last answer"))
+}
+
+/// 터미널에서 고른 글을 답으로 쓸 때의 제목. 도구를 모르면 `Selected text`다.
+pub fn selected_title(tool: Option<&str>) -> String {
+    tool.map_or_else(|| "Selected text".to_string(), |tool| format!("Selected text from {tool}"))
+}
+
+/// 인용 묶음에 보이는 글의 줄 수. 빈 줄은 세지 않는다.
+const N_QUOTE_LINES: usize = 2;
+
+/// 글의 앞 두 줄(빈 줄 제외). 더 있으면 마지막 줄 끝에 `…`가 붙는다.
+fn preview_lines(text: &str) -> Vec<String> {
+    let mut rest = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let mut lines: Vec<String> = rest.by_ref().take(N_QUOTE_LINES).map(str::to_string).collect();
+    if rest.next().is_some()
+        && let Some(last) = lines.last_mut()
+    {
+        last.push('\u{2026}');
+    }
+    lines
+}
+
+/// 읽어 온 기록에서 뽑은 것: 의견을 물을 답과 일 넘기기에 넘길 최근 대화.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnsRead {
+    pub opinion: Option<Opinion>,
+    pub conversation: Vec<Message>,
+}
+
+/// 기록을 읽는 단계.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Turns {
+    Reading,
+    /// 터미널이 일하는 중이라 읽지 않았다. 일하는 중의 마지막 글은 끝난 답인지 알 수 없다.
+    Skipped,
+    Done(TurnsRead),
+}
+
+/// 함께 넘길 것 둘.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Share {
+    Messages,
+    GitDiff,
+}
+
+/// `Also shared:` 체크 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareView {
+    pub share: Share,
+    pub label: String,
+    pub checked: bool,
+}
+
+/// 인용 묶음.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Quote {
+    /// 아직 읽는 중이다.
+    Reading,
+    /// 보일 글이 있다. `from`은 오른쪽의 출처 글이다.
+    Shown { title: String, lines: Vec<String>, from: String },
+    /// 끝난 답도 고른 글도 없다.
+    Empty,
+}
+
+/// 보낼 곳 행 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowView {
+    pub key: String,
+    pub name: String,
+    pub provider: String,
+    /// 이름 아래 작은 글. 없으면 빈 글이다.
+    pub hint: String,
+    /// 지금 쓰는 계정이다(이름 옆 `Current` 표시).
+    pub is_current: bool,
+    pub is_chosen: bool,
+    /// 고를 수 있는 행이다. 아니면 흐리고 눌리지 않는다.
+    pub can_pick: bool,
+    /// 같은 대화를 다른 계정으로 이어 열 수 있는 행이다(일 넘기기에서만 뜻이 있다).
+    pub is_continue: bool,
+}
+
+/// 시작 단추의 상태와 막힌 이유.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// 아직 보낼 수 없다. 값은 바닥에 보일 이유 글이다.
+    Blocked(String),
+    Ready,
+}
+
+/// 보낼 계정.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub key: String,
+    pub provider: String,
+    pub scope: Scope,
+    pub name: String,
+}
+
+impl Target {
+    /// 등록 계정의 번호. 기본 CLI면 None이다.
+    pub fn profile_id(&self) -> Option<&str> {
+        self.scope.profile.as_ref().map(|profile| profile.id.as_str())
+    }
+}
+
+/// 의견을 물은 뒤 답을 돌려보낼 때 필요한 값. 표지 뒤의 대상 답을 찾는 열쇠와 원래 답을 쥔다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSeed {
+    pub marker: String,
+    /// 질문을 기본 글에서 고쳐 썼으면 그 글.
+    pub question: Option<String>,
+    /// 의견을 물은 원래 답(대상에게 보낸 것과 같다).
+    pub answer: String,
+    /// 답을 받는 도구의 이름(`Antigravity`).
+    pub target_tool: String,
+}
+
+/// 시작 단추가 만든 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// 대상 터미널에 의견을 묻는 글을 놓고, 답을 기다린다.
+    Opinion { target: Target, text: String, link: LinkSeed },
+    /// 대상 터미널에 일을 넘기는 글을 놓는다.
+    Handover { target: Target, text: String },
+    /// 같은 대화를 대상 계정으로 이어 연다.
+    Continue { target: Target },
+}
+
+/// 창의 상태 전체(글은 입력칸이 쥐고 `set_text`로 알려 온다).
+#[derive(Clone, Debug)]
+pub struct DialogModel {
+    pub origin: Origin,
+    task: Task,
+    // -- 글 칸 --
+    /// 일마다 따로 쥔 글. 일을 바꿔도 고친 글이 남는다.
+    opinion_text: String,
+    handover_text: String,
+    // -- 읽은 것 --
+    /// 읽는 중이면 None이다.
+    accounts: Option<Vec<Account>>,
+    turns: Turns,
+    /// 읽는 중이면 None이고, 읽었는데 git 저장소가 아니면 Some(None)이다.
+    git: Option<Option<GitDiff>>,
+    /// 창을 열 때 터미널에서 고른 글. 끝난 답을 못 찾았을 때 답 대신 쓴다.
+    selection: Option<String>,
+    // -- 고른 것 --
+    picks: SharePicks,
+    /// 사용자가 이 창에서 직접 바꾼 체크. 늦게 온 지난 기억이 덮지 않는다.
+    edited_shares: Vec<Share>,
+    /// 사용자가 이 창에서 직접 고른 계정의 키.
+    target_pick: Option<String>,
+}
+
+impl DialogModel {
+    pub fn new(
+        origin: Origin,
+        selection: Option<String>,
+        is_busy: bool,
+    ) -> Self {
+        Self {
+            origin,
+            task: Task::default(),
+            opinion_text: Task::Opinion.default_text().to_string(),
+            handover_text: Task::Handover.default_text().to_string(),
+            accounts: None,
+            turns: if is_busy { Turns::Skipped } else { Turns::Reading },
+            git: None,
+            selection: selection.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()),
+            picks: SharePicks::default(),
+            edited_shares: Vec::new(),
+            target_pick: None,
+        }
+    }
+
+    pub fn task(&self) -> Task {
+        self.task
+    }
+
+    pub fn choose_task(
+        &mut self,
+        task: Task,
+    ) {
+        self.task = task;
+    }
+
+    /// 일의 글 칸에 지금 적힌 글.
+    pub fn text(
+        &self,
+        task: Task,
+    ) -> &str {
+        match task {
+            Task::Opinion => &self.opinion_text,
+            Task::Handover => &self.handover_text,
+        }
+    }
+
+    /// 입력칸이 알려 온 글을 그 일의 글로 쥔다.
+    pub fn set_text(
+        &mut self,
+        task: Task,
+        text: String,
+    ) {
+        match task {
+            Task::Opinion => self.opinion_text = text,
+            Task::Handover => self.handover_text = text,
+        }
+    }
+
+    /// 계정 목록과 지난 기억을 받는다. 사용자가 이미 바꾼 체크는 지난 기억이 덮지 않는다.
+    pub fn on_accounts(
+        &mut self,
+        accounts: Vec<Account>,
+        picks: SharePicks,
+    ) {
+        let shown = std::mem::replace(&mut self.picks, picks);
+        for share in &self.edited_shares {
+            match share {
+                Share::Messages => self.picks.share_messages = shown.share_messages,
+                Share::GitDiff => self.picks.share_git_diff = shown.share_git_diff,
+            }
+        }
+        self.accounts = Some(accounts);
+    }
+
+    /// 일하는 중이라 읽지 않은 기록을 지금 읽어야 하는가(터미널이 쉬는 중으로 바뀐 뒤 한 번만 참이다).
+    pub fn needs_turns_read(
+        &self,
+        origin_is_busy: bool,
+    ) -> bool {
+        self.turns == Turns::Skipped && !origin_is_busy
+    }
+
+    /// 기록 읽기를 시작했다고 표시한다. 이때부터 읽은 기록을 받는다.
+    pub fn begin_turns_read(&mut self) {
+        if self.turns == Turns::Skipped {
+            self.turns = Turns::Reading;
+        }
+    }
+
+    /// 읽은 기록을 받는다. 터미널이 일하는 중이라 읽지 않았으면 받지 않는다.
+    pub fn on_turns(
+        &mut self,
+        read: TurnsRead,
+    ) {
+        if self.turns == Turns::Reading {
+            self.turns = Turns::Done(read);
+        }
+    }
+
+    /// 읽은 git 변경을 받는다. git 저장소가 아니면 None이다.
+    pub fn on_git(
+        &mut self,
+        diff: Option<GitDiff>,
+    ) {
+        self.git = Some(diff);
+    }
+
+    pub fn is_reading_accounts(&self) -> bool {
+        self.accounts.is_none()
+    }
+
+    pub fn is_reading_git(&self) -> bool {
+        self.git.is_none()
+    }
+
+    pub fn accounts(&self) -> &[Account] {
+        self.accounts.as_deref().unwrap_or_default()
+    }
+
+    /// 원래 터미널에서 도는 도구의 이름(`Claude`). 도구를 모르면 None이다.
+    pub fn origin_tool(&self) -> Option<String> {
+        self.origin.provider.as_deref().and_then(Providers::find).map(|provider| provider.title.to_string())
+    }
+
+    /// 의견을 물을 답: 끝난 답을 찾았으면 그 답, 못 찾았으면 터미널에서 고른 글. 둘 다 없으면 None이다.
+    fn answer(&self) -> Option<String> {
+        let found = match &self.turns {
+            Turns::Done(read) => read.opinion.as_ref().map(|opinion| opinion.answer.clone()),
+            _ => None,
+        };
+        found.filter(|answer| !answer.trim().is_empty()).or_else(|| self.selection.clone())
+    }
+
+    /// 끝난 답을 기록에서 찾았는가(찾았으면 그 앞 대화와 마지막 사람 글도 있다).
+    fn found(&self) -> Option<&Opinion> {
+        match &self.turns {
+            Turns::Done(read) => read.opinion.as_ref().filter(|opinion| !opinion.answer.trim().is_empty()),
+            _ => None,
+        }
+    }
+
+    /// 인용 묶음.
+    pub fn quote(&self) -> Quote {
+        let tool = self.origin_tool();
+        let from = self.origin.account_name.clone();
+        match (self.found(), &self.selection, &self.turns) {
+            (Some(opinion), _, _) => {
+                Quote::Shown { title: last_answer_title(tool.as_deref()), lines: preview_lines(&opinion.answer), from }
+            }
+            (None, _, Turns::Reading) => Quote::Reading,
+            (None, Some(selection), _) => {
+                Quote::Shown { title: selected_title(tool.as_deref()), lines: preview_lines(selection), from }
+            }
+            (None, None, _) => Quote::Empty,
+        }
+    }
+
+    /// 일 넘기기가 함께 넘길 대화: 기록의 최근 대화, 없으면 고른 글 하나.
+    fn conversation(&self) -> Vec<Message> {
+        let read = match &self.turns {
+            Turns::Done(read) if !read.conversation.is_empty() => Some(read.conversation.clone()),
+            _ => None,
+        };
+        read.unwrap_or_else(|| {
+            self.selection.iter().map(|text| Message { speaker: Speaker::Assistant, text: text.clone() }).collect()
+        })
+    }
+
+    /// 체크로 함께 넘길 수 있는 앞 대화의 건수. 기록에서 읽은 것만 센다(고른 글 한 건은 늘 간다).
+    fn n_shareable_messages(&self) -> usize {
+        match (&self.turns, self.task) {
+            (Turns::Done(read), Task::Opinion) => read
+                .opinion
+                .as_ref()
+                .filter(|opinion| !opinion.answer.trim().is_empty())
+                .map_or(0, |opinion| opinion.earlier.len()),
+            (Turns::Done(read), Task::Handover) => read.conversation.len(),
+            _ => 0,
+        }
+    }
+
+    /// 넘길 수 있는 것의 체크 항목. 읽지 못한 것(기록 없음, git 저장소가 아님)은 항목이 없다.
+    pub fn shares(&self) -> Vec<ShareView> {
+        let mut views = Vec::new();
+        let n_messages = self.n_shareable_messages();
+        if n_messages > 0 {
+            let noun = if n_messages == 1 { "message" } else { "messages" };
+            views.push(ShareView {
+                share: Share::Messages,
+                label: format!("Last {n_messages} {noun}"),
+                checked: self.picks.share_messages,
+            });
+        }
+        if let Some(diff) = self.git.as_ref().and_then(Option::as_ref).filter(|diff| diff.n_files > 0) {
+            let noun = if diff.n_files == 1 { "file" } else { "files" };
+            views.push(ShareView {
+                share: Share::GitDiff,
+                label: format!("git diff ({} {noun})", diff.n_files),
+                checked: self.picks.share_git_diff,
+            });
+        }
+        views
+    }
+
+    pub fn toggle_share(
+        &mut self,
+        share: Share,
+    ) {
+        let flag = match share {
+            Share::Messages => &mut self.picks.share_messages,
+            Share::GitDiff => &mut self.picks.share_git_diff,
+        };
+        *flag = !*flag;
+        if !self.edited_shares.contains(&share) {
+            self.edited_shares.push(share);
+        }
+    }
+
+    /// 지금 쓰는 계정의 키. 계정 목록의 첫 행이 터미널의 계정일 때만 있다.
+    fn current_key(&self) -> Option<String> {
+        let first = self.accounts().first()?;
+        let origin_scope = self.origin.scope.as_ref().filter(|scope| !scope.custom)?;
+        (first.listed.scope.provider == origin_scope.provider).then(|| first.key())
+    }
+
+    /// 같은 대화를 이어 열 수 있는 계정인가.
+    fn way_of(
+        &self,
+        account: &Account,
+    ) -> HandoverWay {
+        match (&self.origin.source, account.profile()) {
+            (Some(source), Some(profile)) => handover_way(source, profile, true),
+            _ => HandoverWay::Text,
+        }
+    }
+
+    /// 보낼 곳 행. `resting`은 그 계정의 쉬는 터미널 이름을 돌려준다(없으면 None).
+    ///
+    /// 의견은 다른 도구의 계정이 앞에 오고 지금 계정이 맨 뒤다. 일 넘기기는 지금 계정이 맨 앞이다.
+    pub fn rows(
+        &self,
+        resting: &dyn Fn(&Account) -> Option<String>,
+    ) -> Vec<RowView> {
+        let current = self.current_key();
+        let mut rows: Vec<RowView> = self
+            .accounts()
+            .iter()
+            .map(|account| {
+                let key = account.key();
+                let tool = Providers::find(&account.listed.scope.provider).map_or("", |provider| provider.title);
+                let is_current = current.as_deref() == Some(key.as_str());
+                let way = self.way_of(account);
+                let open_terminal = resting(account);
+                // 기본 CLI가 등록 계정과 같은 로그인이면 그 등록 계정이 `Current`로 보여도 이어 열 수 있다(계정 메뉴와 같다).
+                let is_continue = self.task == Task::Handover && way == HandoverWay::Continue;
+                // 이어 열기는 터미널을 새로 찾지 않는다. 글로 넘기는 길은 쉬는 터미널이 있거나 새 터미널을 열 수 있어야 한다.
+                let (can_pick, hint) = if is_continue {
+                    (true, format!("Another {tool} account. Keeps the whole conversation"))
+                } else if self.task == Task::Handover && is_current {
+                    (false, String::new())
+                } else if let Some(name) = open_terminal {
+                    (
+                        true,
+                        if self.task == Task::Opinion {
+                            format!("Uses the open terminal {name}")
+                        } else {
+                            handover_hint()
+                        },
+                    )
+                } else if account.profile().is_none() {
+                    (false, format!("Open a {tool} terminal in this folder first"))
+                } else if let Err(reason) = &account.open {
+                    (false, reason.clone())
+                } else {
+                    (
+                        true,
+                        if self.task == Task::Opinion { "Opens a new terminal".to_string() } else { handover_hint() },
+                    )
+                };
+                RowView {
+                    key,
+                    name: account.name.clone(),
+                    provider: account.listed.scope.provider.clone(),
+                    hint,
+                    is_current,
+                    is_chosen: false,
+                    can_pick,
+                    is_continue,
+                }
+            })
+            .collect();
+        if self.task == Task::Opinion {
+            rows.reverse();
+        }
+        let chosen = self.chosen_key(&rows);
+        for row in &mut rows {
+            row.is_chosen = chosen.as_deref() == Some(row.key.as_str());
+        }
+        rows
+    }
+
+    /// 고른 계정의 키: 이 창에서 직접 고른 행이 아직 고를 수 있으면 그것, 아니면 기본 대상.
+    fn chosen_key(
+        &self,
+        rows: &[RowView],
+    ) -> Option<String> {
+        let pickable = |key: &str| rows.iter().any(|row| row.can_pick && row.key == key);
+        let provider = self.origin.provider.as_deref().unwrap_or("");
+        let remembered = self.picks.target(provider).filter(|key| pickable(key)).map(str::to_string);
+        self.target_pick
+            .clone()
+            .filter(|key| pickable(key))
+            .or(remembered)
+            .or_else(|| rows.iter().find(|row| row.can_pick && row.provider != provider).map(|row| row.key.clone()))
+            .or_else(|| rows.iter().find(|row| row.can_pick && !row.is_current).map(|row| row.key.clone()))
+    }
+
+    /// 행을 눌러 보낼 곳을 고른다. 고를 수 없는 행이면 아무 일도 없다.
+    pub fn choose_target(
+        &mut self,
+        key: &str,
+        rows: &[RowView],
+    ) {
+        if rows.iter().any(|row| row.key == key && row.can_pick) {
+            self.target_pick = Some(key.to_string());
+        }
+    }
+
+    fn chosen<'a>(
+        &self,
+        rows: &'a [RowView],
+    ) -> Option<&'a RowView> {
+        rows.iter().find(|row| row.is_chosen)
+    }
+
+    /// 같은 대화를 이어 여는 보내기인가(글 칸과 `Also shared`가 필요 없다).
+    pub fn is_continue(
+        &self,
+        rows: &[RowView],
+    ) -> bool {
+        self.chosen(rows).is_some_and(|row| row.is_continue)
+    }
+
+    /// 보낼 곳 이름. 그 도구의 계정이 하나뿐이면 도구 이름만이다.
+    fn short_name(
+        &self,
+        row: &RowView,
+    ) -> String {
+        let n_same_tool =
+            self.accounts().iter().filter(|account| account.listed.scope.provider == row.provider).count();
+        let tool = Providers::find(&row.provider).map(|provider| provider.title.to_string());
+        match tool {
+            Some(tool) if n_same_tool == 1 => tool,
+            _ => row.name.clone(),
+        }
+    }
+
+    /// 시작 단추의 글: `Send to <이름>` 또는 `Continue with <이름>`. 고른 곳이 없으면 `Send`다.
+    pub fn start_label(
+        &self,
+        rows: &[RowView],
+    ) -> String {
+        match self.chosen(rows) {
+            Some(row) if row.is_continue => format!("Continue with {}", self.short_name(row)),
+            Some(row) => format!("Send to {}", self.short_name(row)),
+            None => "Send".to_string(),
+        }
+    }
+
+    /// 지금 보낼 수 있는지. 기다려도 풀리지 않는 이유는 읽는 중보다 뒤에 알린다.
+    ///
+    /// Examples
+    /// --------
+    /// | 상황                                         | 결과                       |
+    /// |----------------------------------------------|----------------------------|
+    /// | 계정을 읽는 중                               | `Reading accounts…`          |
+    /// | 기록을 읽는 중(이어 열기가 아님)             | `Reading the last answer…`   |
+    /// | 폴더를 읽는 중(이어 열기가 아님)             | `Reading the folder…`        |
+    /// | 원래 터미널이 일하는 중(이어 열기가 아님)    | `Claude is still working…`   |
+    /// | 의견인데 답도 고른 글도 없음                 | `No finished answer found…`  |
+    /// | 글 칸이 비어 있음(이어 열기가 아님)          | `Write a question`           |
+    /// | 고른 곳이 없음                               | `Choose where to send`       |
+    pub fn readiness(
+        &self,
+        rows: &[RowView],
+        origin_is_busy: bool,
+    ) -> Readiness {
+        let is_continue = self.is_continue(rows);
+        let tool = self.origin_tool().unwrap_or_else(|| "The AI".to_string());
+        // 일하는 중이라 건너뛴 기록은 쉬는 중이 된 뒤 읽기 전까지 읽는 중과 같다.
+        let is_reading_turns = self.turns == Turns::Reading || (self.turns == Turns::Skipped && !origin_is_busy);
+        let reason = if self.accounts.is_none() {
+            Some(label::READING_ACCOUNTS.to_string())
+        } else if !is_continue && self.origin.folder.is_empty() {
+            Some(label::NO_FOLDER.to_string())
+        } else if !is_continue && is_reading_turns {
+            Some(label::READING_ANSWER.to_string())
+        } else if !is_continue && self.git.is_none() {
+            Some(label::READING_FOLDER.to_string())
+        } else if !is_continue && origin_is_busy {
+            Some(format!("{tool} is still working. Wait for it to finish."))
+        } else if !is_continue && self.task == Task::Opinion && self.answer().is_none() {
+            Some(label::NO_ANSWER.to_string())
+        } else if !is_continue && self.text(self.task).trim().is_empty() {
+            Some(self.task.blank_reason().to_string())
+        } else if self.chosen(rows).is_none() {
+            Some(label::NO_TARGET.to_string())
+        } else {
+            None
+        };
+        reason.map_or(Readiness::Ready, Readiness::Blocked)
+    }
+
+    /// 다음에 되살릴 기억: 체크 둘과 원래 도구별 지난 대상.
+    pub fn picks_to_save(
+        &self,
+        rows: &[RowView],
+    ) -> SharePicks {
+        let mut picks = self.picks.clone();
+        // 같은 대화를 이어 연 계정은 다음 의견 묻기의 기본 대상으로 기억하지 않는다.
+        if let (Some(provider), Some(row)) = (self.origin.provider.as_deref(), self.chosen(rows))
+            && !row.is_continue
+        {
+            picks.remember_target(provider, &row.key);
+        }
+        picks
+    }
+
+    /// 시작 단추가 만드는 결과. 보낼 수 없는 상태면 None이다. `marker`는 의견을 묻는 글 끝에 붙는 표지다.
+    pub fn start(
+        &self,
+        rows: &[RowView],
+        origin_is_busy: bool,
+        marker: &str,
+    ) -> Option<Start> {
+        let row = self.chosen(rows).filter(|_| self.readiness(rows, origin_is_busy) == Readiness::Ready)?;
+        let account = self.accounts().iter().find(|account| account.key() == row.key)?;
+        let target = Target {
+            key: row.key.clone(),
+            provider: row.provider.clone(),
+            scope: account.listed.scope.clone(),
+            name: account.name.clone(),
+        };
+        let origin_tool = self.origin_tool().unwrap_or_default();
+        let git_diff = self
+            .git
+            .as_ref()
+            .and_then(Option::as_ref)
+            .filter(|diff| self.picks.share_git_diff && diff.n_files > 0)
+            .map(|diff| diff.text.clone())
+            .unwrap_or_default();
+        let text = self.text(self.task).trim().to_string();
+        let started = if row.is_continue {
+            Start::Continue { target }
+        } else if self.task == Task::Handover {
+            let messages = self.handover_messages();
+            Start::Handover { target, text: handover_prompt(&origin_tool, &text, &messages, &git_diff) }
+        } else {
+            let answer = self.answer()?;
+            let (earlier, user_message) = match self.found() {
+                Some(opinion) => (
+                    if self.picks.share_messages { opinion.earlier.clone() } else { Vec::new() },
+                    opinion.question.clone(),
+                ),
+                None => (Vec::new(), String::new()),
+            };
+            let prompt = opinion_prompt(&origin_tool, &text, &earlier, &user_message, &answer, &git_diff, marker);
+            let link = LinkSeed {
+                marker: marker.to_string(),
+                question: CheckKind::of_question(&text).question().map(str::to_string),
+                answer,
+                target_tool: Providers::find(&row.provider)
+                    .map(|provider| provider.title.to_string())
+                    .unwrap_or_default(),
+            };
+            Start::Opinion { target, text: prompt, link }
+        };
+        Some(started)
+    }
+
+    /// 일 넘기기에 실제로 넘길 대화: 체크를 껐으면 비어 있다(고른 글 한 건은 체크와 무관하게 간다).
+    fn handover_messages(&self) -> Vec<Message> {
+        let from_record = matches!(&self.turns, Turns::Done(read) if !read.conversation.is_empty());
+        if from_record && !self.picks.share_messages { Vec::new() } else { self.conversation() }
+    }
+}
+
+fn handover_hint() -> String {
+    "Gets the last messages and code changes".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use paddock_core::agent_account::Linked;
+    use paddock_core::another_ai::transcript::{Message, Speaker};
+
+    use super::*;
+
+    fn profile(
+        id: &str,
+        provider: &str,
+        label: &str,
+        distribution: Option<&str>,
+    ) -> AccountProfile {
+        AccountProfile {
+            id: id.to_string(),
+            provider: provider.to_string(),
+            label: label.to_string(),
+            runtime: if distribution.is_some() { Runtime::Wsl } else { Runtime::Native },
+            wsl_distribution: distribution.map(str::to_string),
+        }
+    }
+
+    fn origin(scope: Option<Scope>) -> Origin {
+        Origin {
+            name: "api".to_string(),
+            account_name: "Claude \u{b7} Main".to_string(),
+            folder: "/repo".to_string(),
+            runtime: Runtime::Native,
+            distribution: None,
+            provider: scope.as_ref().map(|scope| scope.provider.clone()),
+            scope,
+            source: None,
+        }
+    }
+
+    fn listed(scope: Scope) -> Listed {
+        Listed { scope, runtime: Runtime::Native, distribution: None }
+    }
+
+    fn registered(
+        id: &str,
+        provider: &str,
+        label: &str,
+    ) -> Account {
+        let scope = Scope::of_profile(&profile(id, provider, label, None));
+        let listed = listed(scope);
+        Account { name: account_names(std::slice::from_ref(&listed)).remove(0), listed, open: Ok(()) }
+    }
+
+    fn default_cli(provider: &str) -> Account {
+        let listed = listed(Scope::provider(provider));
+        Account {
+            name: account_names(std::slice::from_ref(&listed)).remove(0),
+            listed,
+            open: Err("Not opened".to_string()),
+        }
+    }
+
+    /// 지금 계정(Claude · Main)이 맨 앞이고, 같은 도구의 다른 계정, 다른 도구가 뒤따르는 목록.
+    fn three_accounts() -> Vec<Account> {
+        vec![registered("c1", "claude", "Main"), registered("c2", "claude", "Work"), registered("a1", "agy", "Main")]
+    }
+
+    fn message(
+        speaker: Speaker,
+        text: &str,
+    ) -> Message {
+        Message { speaker, text: text.to_string() }
+    }
+
+    fn turns_read() -> TurnsRead {
+        TurnsRead {
+            opinion: Some(Opinion {
+                question: "why".to_string(),
+                answer: "ANSWER-TEXT".to_string(),
+                earlier: vec![message(Speaker::User, "before"), message(Speaker::Assistant, "reply")],
+            }),
+            conversation: vec![
+                message(Speaker::User, "before"),
+                message(Speaker::Assistant, "reply"),
+                message(Speaker::User, "why"),
+                message(Speaker::Assistant, "ANSWER-TEXT"),
+            ],
+        }
+    }
+
+    fn diff() -> GitDiff {
+        GitDiff { text: "DIFF-TEXT".to_string(), n_files: 2 }
+    }
+
+    fn model_with(
+        accounts: Vec<Account>,
+        picks: SharePicks,
+    ) -> DialogModel {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let mut model = DialogModel::new(origin(Some(main)), None, false);
+        model.on_accounts(accounts, picks);
+        model.on_turns(turns_read());
+        model.on_git(Some(diff()));
+        model
+    }
+
+    fn ready_model() -> DialogModel {
+        model_with(three_accounts(), SharePicks::default())
+    }
+
+    fn no_resting(_account: &Account) -> Option<String> {
+        None
+    }
+
+    fn chosen(rows: &[RowView]) -> Option<&str> {
+        rows.iter().find(|row| row.is_chosen).map(|row| row.key.as_str())
+    }
+
+    fn git_flag(model: &DialogModel) -> Option<bool> {
+        model.shares().iter().find(|view| view.share == Share::GitDiff).map(|view| view.checked)
+    }
+
+    fn blocked(text: &str) -> Readiness {
+        Readiness::Blocked(text.to_string())
+    }
+
+    #[test]
+    fn test_list_puts_the_terminal_account_first_then_its_tool() {
+        let profiles = [
+            profile("c1", "claude", "Main", Some("Ubuntu")),
+            profile("x1", "codex", "Main", Some("Ubuntu")),
+            profile("x2", "codex", "Extra", None),
+        ];
+        let wsl_origin = Origin {
+            runtime: Runtime::Wsl,
+            distribution: Some("Ubuntu".to_string()),
+            ..origin(Some(Scope::of_profile(&profiles[2])))
+        };
+        let listed = list_accounts(&profiles, &wsl_origin, &|id| id == "agy");
+        let keys: Vec<String> = listed.iter().map(|item| scope_key(&item.scope)).collect();
+        assert_eq!(keys, ["codex:x2", "codex:x1", "claude:c1", "agy:default"]);
+        assert_eq!(listed[3].distribution.as_deref(), Some("Ubuntu"));
+    }
+
+    #[test]
+    fn test_default_cli_signed_in_as_a_registered_account_is_one_row() {
+        let default_scope = Scope {
+            linked: Some(Linked { id: "c1".to_string(), label: "Main".to_string() }),
+            ..Scope::provider("claude")
+        };
+        let wsl_origin = Origin {
+            runtime: Runtime::Wsl,
+            distribution: Some("Ubuntu".to_string()),
+            ..origin(Some(default_scope.clone()))
+        };
+        let keys = |profiles: &[AccountProfile]| -> Vec<String> {
+            list_accounts(profiles, &wsl_origin, &|_| false).iter().map(|item| scope_key(&item.scope)).collect()
+        };
+        assert_eq!(keys(&[profile("c1", "claude", "Main", Some("ubuntu"))]), ["claude:c1"]);
+        // 다른 환경의 계정이면 로그인이 같아도 두 행을 둔다.
+        assert_eq!(keys(&[profile("c1", "claude", "Main", None)]), ["claude:default", "claude:c1"]);
+    }
+
+    #[test]
+    fn test_an_unregistered_folder_is_not_listed() {
+        let listed = list_accounts(&[], &origin(Some(Scope::custom("claude"))), &|_| false);
+        assert_eq!(listed, []);
+    }
+
+    #[test]
+    fn test_names_never_repeat() {
+        let items: Vec<Listed> = [Some("Ubuntu"), None, None]
+            .iter()
+            .map(|distribution| Listed {
+                scope: Scope::of_profile(&profile("i", "claude", "Main", *distribution)),
+                runtime: if distribution.is_some() { Runtime::Wsl } else { Runtime::Native },
+                distribution: distribution.map(str::to_string),
+            })
+            .collect();
+        assert_eq!(
+            account_names(&items),
+            [
+                "Claude \u{b7} Main \u{b7} WSL \u{b7} Ubuntu",
+                "Claude \u{b7} Main \u{b7} This device",
+                "Claude \u{b7} Main \u{b7} This device 2"
+            ]
+        );
+        assert_eq!(account_names(&items[..1]), ["Claude \u{b7} Main"]);
+    }
+
+    /// T19: 기본으로 잡힌 계정이 없어도 보낼 곳 행이 비지 않고 막힌 이유가 보인다.
+    #[test]
+    fn test_target_rows_stay_when_no_account_can_be_chosen() {
+        let mut model = DialogModel::new(origin(Some(Scope::provider("claude"))), None, false);
+        model.on_accounts(vec![default_cli("claude"), default_cli("agy")], SharePicks::default());
+        model.on_turns(turns_read());
+        model.on_git(None);
+        let rows = model.rows(&no_resting);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| !row.can_pick && !row.is_chosen));
+        assert_eq!(model.readiness(&rows, false), blocked(label::NO_TARGET));
+        assert_eq!(model.start_label(&rows), "Send");
+    }
+
+    /// T20: 끈 git diff가 계정을 읽은 뒤에도 꺼진 채다(지난 기억이 늦게 와도).
+    #[test]
+    fn test_a_late_read_keeps_the_git_diff_the_user_turned_off() {
+        let saved_off = SharePicks { share_git_diff: false, ..SharePicks::default() };
+        let mut remembered = DialogModel::new(origin(None), None, false);
+        remembered.on_git(Some(diff()));
+        remembered.on_accounts(three_accounts(), saved_off);
+        assert_eq!(git_flag(&remembered), Some(false), "a saved off stays off");
+        let mut turned_off = DialogModel::new(origin(None), None, false);
+        turned_off.on_git(Some(diff()));
+        assert_eq!(git_flag(&turned_off), Some(true), "the first open has it on");
+        turned_off.toggle_share(Share::GitDiff);
+        turned_off.on_accounts(three_accounts(), SharePicks::default());
+        assert_eq!(git_flag(&turned_off), Some(false), "the saved on does not come back");
+        // 켠 것도 늦게 온 지난 기억(끔)이 되돌리지 않는다.
+        let mut turned_on = DialogModel::new(origin(None), None, false);
+        turned_on.on_git(Some(diff()));
+        turned_on.on_accounts(three_accounts(), SharePicks { share_git_diff: false, ..SharePicks::default() });
+        turned_on.toggle_share(Share::GitDiff);
+        turned_on.on_accounts(three_accounts(), SharePicks { share_git_diff: false, ..SharePicks::default() });
+        assert_eq!(git_flag(&turned_on), Some(true));
+    }
+
+    /// T21: 답 미리보기는 빈 줄을 건너뛴 두 줄이고, 더 있으면 마지막 줄 끝에 말줄임표가 붙는다.
+    #[test]
+    fn test_the_answer_preview_skips_blank_lines() {
+        assert_eq!(preview_lines("first\n\n  \nsecond\n\nthird"), ["first", "second\u{2026}"]);
+        assert_eq!(preview_lines("only"), ["only"]);
+        assert_eq!(preview_lines("a\n\nb\n"), ["a", "b"]);
+        let multi = TurnsRead {
+            opinion: Some(Opinion {
+                question: "q".to_string(),
+                answer: "x\n\n\ny\nz".to_string(),
+                earlier: Vec::new(),
+            }),
+            ..TurnsRead::default()
+        };
+        let mut again = DialogModel::new(origin(None), None, false);
+        again.on_turns(multi);
+        assert_eq!(
+            again.quote(),
+            Quote::Shown {
+                title: "Last answer".to_string(),
+                lines: vec!["x".to_string(), "y\u{2026}".to_string()],
+                from: "Claude \u{b7} Main".to_string()
+            }
+        );
+    }
+
+    /// T22: 일 넘기기에서는 지금 계정을 고를 수 없고, 의견에서는 고를 수 있다.
+    #[test]
+    fn test_the_current_account_can_only_be_asked_not_handed_over() {
+        let mut model = ready_model();
+        let opinion = model.rows(&no_resting);
+        let current = opinion.iter().find(|row| row.key == "claude:c1").unwrap();
+        assert!(current.is_current && current.can_pick, "{current:?}");
+        assert_eq!(opinion.last().map(|row| row.key.as_str()), Some("claude:c1"), "the current account comes last");
+        model.choose_task(Task::Handover);
+        let handover = model.rows(&no_resting);
+        assert_eq!(handover.first().map(|row| row.key.as_str()), Some("claude:c1"), "the current account comes first");
+        assert!(!handover[0].can_pick && handover[0].is_current && !handover[0].is_chosen);
+        // 직접 지금 계정을 골랐어도 일 넘기기로 바꾸면 고를 수 있는 기본 대상으로 돌아간다.
+        let mut picked = ready_model();
+        let rows = picked.rows(&no_resting);
+        picked.choose_target("claude:c1", &rows);
+        assert_eq!(chosen(&picked.rows(&no_resting)), Some("claude:c1"));
+        picked.choose_task(Task::Handover);
+        assert_eq!(chosen(&picked.rows(&no_resting)), Some("agy:a1"));
+    }
+
+    /// T23: 원래 터미널이 일하는 중이면 의견과 글로 넘기기는 막히고, 같은 대화를 이어 여는 것은 막히지 않는다.
+    #[test]
+    fn test_a_busy_terminal_blocks_everything_but_continuing_the_conversation() {
+        let main = profile("c1", "claude", "Main", None);
+        let source = SwitchSource {
+            provider: "claude".to_string(),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
+            account_id: Some("c1".to_string()),
+        };
+        let mut model =
+            DialogModel::new(Origin { source: Some(source), ..origin(Some(Scope::of_profile(&main))) }, None, false);
+        model.on_accounts(three_accounts(), SharePicks::default());
+        model.on_turns(turns_read());
+        model.on_git(Some(diff()));
+        let rows = model.rows(&no_resting);
+        let busy = blocked("Claude is still working. Wait for it to finish.");
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready);
+        assert_eq!(model.readiness(&rows, true), busy);
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        assert_eq!(chosen(&rows), Some("agy:a1"));
+        assert_eq!(model.readiness(&rows, true), busy, "a text handover waits too");
+        let mut model_continue = model.clone();
+        model_continue.choose_target("claude:c2", &rows);
+        let rows = model_continue.rows(&no_resting);
+        assert!(model_continue.is_continue(&rows));
+        assert_eq!(model_continue.readiness(&rows, true), Readiness::Ready);
+        assert_eq!(model_continue.start_label(&rows), "Continue with Claude \u{b7} Work");
+    }
+
+    /// T24: 끝난 답이 없으면 고른 글이 답이 된다. 둘 다 없으면 의견은 막히고 일 넘기기는 보낼 수 있다.
+    #[test]
+    fn test_a_selection_stands_in_for_the_answer_and_nothing_blocks_only_the_opinion() {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let build = |selection: Option<&str>| {
+            let mut model = DialogModel::new(origin(Some(main.clone())), selection.map(str::to_string), false);
+            model.on_accounts(three_accounts(), SharePicks::default());
+            model.on_turns(TurnsRead::default());
+            model.on_git(Some(diff()));
+            model
+        };
+        let model = build(Some("  picked words\nsecond  "));
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready);
+        assert_eq!(
+            model.quote(),
+            Quote::Shown {
+                title: "Selected text from Claude".to_string(),
+                lines: vec!["picked words".to_string(), "second".to_string()],
+                from: "Claude \u{b7} Main".to_string()
+            }
+        );
+        let Some(Start::Opinion { text, link, .. }) = model.start(&rows, false, "paddock-0000abcd") else {
+            panic!("expected an opinion start");
+        };
+        assert!(text.contains("picked words"), "{text}");
+        assert!(!text.contains("<user_message>") && text.contains("Answer in the language of the question."), "{text}");
+        assert_eq!(link.answer, "picked words\nsecond");
+        let none = build(None);
+        let rows = none.rows(&no_resting);
+        assert_eq!(none.readiness(&rows, false), blocked(label::NO_ANSWER));
+        assert_eq!(none.quote(), Quote::Empty);
+        let mut handover = build(None);
+        handover.choose_task(Task::Handover);
+        let rows = handover.rows(&no_resting);
+        assert_eq!(handover.readiness(&rows, false), Readiness::Ready);
+        let Some(Start::Handover { text, .. }) = handover.start(&rows, false, "paddock-0000abcd") else {
+            panic!("expected a handover start");
+        };
+        assert!(text.contains("<git_diff>") && !text.contains("<conversation>"), "{text}");
+    }
+
+    /// T25: 일을 바꿔도 각 일의 글 칸에 고친 글이 남는다.
+    #[test]
+    fn test_each_task_keeps_its_own_edited_text() {
+        let mut model = ready_model();
+        assert_eq!(model.text(Task::Opinion), CheckKind::DEFAULT_QUESTION);
+        assert_eq!(model.text(Task::Handover), "Continue this work from here.");
+        model.set_text(Task::Opinion, "Is there a simpler way?".to_string());
+        model.choose_task(Task::Handover);
+        model.set_text(Task::Handover, "  ".to_string());
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), blocked(label::NO_NEXT_STEP));
+        model.set_text(Task::Handover, "Fix the tests".to_string());
+        model.choose_task(Task::Opinion);
+        assert_eq!(model.text(Task::Opinion), "Is there a simpler way?");
+        assert_eq!(model.text(Task::Handover), "Fix the tests");
+        model.set_text(Task::Opinion, String::new());
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), blocked(label::NO_QUESTION));
+    }
+
+    /// T26: 시작 결과. 의견은 글과 돌려받을 열쇠를, 글로 넘기기는 글만, 이어 열기는 계정만 낸다.
+    #[test]
+    fn test_start_results_follow_the_task_and_the_target() {
+        let mut model = ready_model();
+        let rows = model.rows(&no_resting);
+        let Some(Start::Opinion { target, text, link }) = model.start(&rows, false, "paddock-1234abcd") else {
+            panic!("expected an opinion start");
+        };
+        assert_eq!((target.key.as_str(), target.profile_id(), target.provider.as_str()), ("agy:a1", Some("a1"), "agy"));
+        assert!(text.contains("Do not change any files") && text.contains("(Paddock ref paddock-1234abcd."), "{text}");
+        assert!(
+            text.contains("<earlier_messages>") && text.contains("<git_diff>") && text.contains("DIFF-TEXT"),
+            "{text}"
+        );
+        assert_eq!(
+            link,
+            LinkSeed {
+                marker: "paddock-1234abcd".to_string(),
+                question: None,
+                answer: "ANSWER-TEXT".to_string(),
+                target_tool: "Antigravity".to_string()
+            }
+        );
+        // 질문을 고쳐 쓰면 돌려보낼 때 그 질문이 따라간다. 끈 자료는 글에서 빠진다.
+        model.set_text(Task::Opinion, "  Is there a simpler way? ".to_string());
+        model.toggle_share(Share::GitDiff);
+        model.toggle_share(Share::Messages);
+        let Some(Start::Opinion { text, link, .. }) = model.start(&rows, false, "paddock-1234abcd") else {
+            panic!("expected an opinion start");
+        };
+        assert_eq!(link.question.as_deref(), Some("Is there a simpler way?"));
+        assert!(!text.contains("<git_diff>") && !text.contains("<earlier_messages>"), "{text}");
+        // 글로 넘기기: 표지가 없다.
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        let Some(Start::Handover { target, text }) = model.start(&rows, false, "paddock-1234abcd") else {
+            panic!("expected a handover start");
+        };
+        assert_eq!(target.key, "agy:a1");
+        assert!(text.contains("<next_step>") && !text.contains("Paddock ref"), "{text}");
+    }
+
+    #[test]
+    fn test_the_shared_items_are_counted_from_what_was_read() {
+        let mut model = ready_model();
+        let labels =
+            |model: &DialogModel| -> Vec<String> { model.shares().into_iter().map(|view| view.label).collect() };
+        assert_eq!(labels(&model), ["Last 2 messages", "git diff (2 files)"]);
+        model.choose_task(Task::Handover);
+        assert_eq!(labels(&model), ["Last 4 messages", "git diff (2 files)"]);
+        let mut one = DialogModel::new(origin(None), None, false);
+        one.on_turns(TurnsRead {
+            opinion: Some(Opinion {
+                question: "q".to_string(),
+                answer: "a".to_string(),
+                earlier: vec![message(Speaker::User, "x")],
+            }),
+            ..TurnsRead::default()
+        });
+        one.on_git(Some(GitDiff { text: "d".to_string(), n_files: 1 }));
+        assert_eq!(labels(&one), ["Last 1 message", "git diff (1 file)"]);
+        one.on_git(None);
+        assert_eq!(labels(&one), ["Last 1 message"]);
+    }
+
+    /// T27: 기본 CLI는 쉬는 터미널이 없으면 고를 수 없고, 있으면 그 터미널을 쓴다.
+    #[test]
+    fn test_a_default_cli_needs_a_resting_terminal() {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let mut model = DialogModel::new(origin(Some(main)), None, false);
+        model.on_accounts(vec![registered("c1", "claude", "Main"), default_cli("agy")], SharePicks::default());
+        model.on_turns(turns_read());
+        model.on_git(None);
+        let rows = model.rows(&no_resting);
+        let agy = rows.iter().find(|row| row.provider == "agy").unwrap();
+        assert!(!agy.can_pick);
+        assert_eq!(agy.hint, "Open a Antigravity terminal in this folder first");
+        let resting = |account: &Account| (account.listed.scope.provider == "agy").then(|| "agy".to_string());
+        let rows = model.rows(&resting);
+        let agy = rows.iter().find(|row| row.provider == "agy").unwrap();
+        assert!(agy.can_pick && agy.is_chosen, "{agy:?}");
+        assert_eq!(agy.hint, "Uses the open terminal agy");
+        let claude = rows.iter().find(|row| row.provider == "claude").unwrap();
+        assert_eq!(claude.hint, "Opens a new terminal");
+    }
+
+    #[test]
+    fn test_the_blocked_reason_names_the_first_thing_to_wait_for() {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let mut model = DialogModel::new(origin(Some(main)), None, false);
+        assert_eq!(model.readiness(&[], false), blocked(label::READING_ACCOUNTS));
+        model.on_accounts(three_accounts(), SharePicks::default());
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), blocked(label::READING_ANSWER));
+        model.on_turns(turns_read());
+        assert_eq!(model.readiness(&rows, false), blocked(label::READING_FOLDER));
+        model.on_git(None);
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready);
+        // 일하는 중이라 읽지 않은 기록은 늦게 와도 받지 않는다.
+        let mut skipped = DialogModel::new(origin(None), None, true);
+        skipped.on_turns(turns_read());
+        assert_eq!(skipped.quote(), Quote::Empty);
+    }
+
+    #[test]
+    fn test_the_remembered_target_is_chosen_first_and_saved_for_the_origin_tool() {
+        let mut picks = SharePicks::default();
+        picks.remember_target("claude", "claude:c2");
+        let mut model = model_with(three_accounts(), picks);
+        let rows = model.rows(&no_resting);
+        assert_eq!(chosen(&rows), Some("claude:c2"));
+        model.choose_target("agy:a1", &rows);
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.picks_to_save(&rows).target("claude"), Some("agy:a1"));
+        // 고를 수 없는 행은 눌러도 바뀌지 않는다.
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        model.choose_target("claude:c1", &rows);
+        assert_eq!(chosen(&model.rows(&no_resting)), Some("agy:a1"));
+    }
+
+    fn continue_source(account_id: Option<&str>) -> SwitchSource {
+        SwitchSource {
+            provider: "claude".to_string(),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
+            account_id: account_id.map(str::to_string),
+        }
+    }
+
+    /// 일하는 중에 연 창은 쉬는 중이 된 뒤 기록을 읽기 전까지 보낼 수 없고, 읽은 뒤에는 대화가 함께 간다.
+    #[test]
+    fn test_a_dialog_opened_while_busy_reads_the_record_once_the_terminal_rests() {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let mut model = DialogModel::new(origin(Some(main)), None, true);
+        model.on_accounts(three_accounts(), SharePicks::default());
+        model.on_git(Some(diff()));
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        assert!(!model.needs_turns_read(true), "still working: nothing to read yet");
+        assert_eq!(model.readiness(&rows, true), blocked("Claude is still working. Wait for it to finish."));
+        assert!(model.needs_turns_read(false));
+        assert_eq!(model.readiness(&rows, false), blocked(label::READING_ANSWER));
+        assert!(model.start(&rows, false, "paddock-0000abcd").is_none(), "sending waits for the read");
+        model.begin_turns_read();
+        assert!(!model.needs_turns_read(false), "the read starts only once");
+        model.on_turns(turns_read());
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready);
+        let Some(Start::Handover { text, .. }) = model.start(&rows, false, "paddock-0000abcd") else {
+            panic!("expected a handover start");
+        };
+        assert!(text.contains("<conversation>"), "{text}");
+    }
+
+    /// 기본 CLI와 로그인이 같은 등록 계정도 일 넘기기에서 이어 열 수 있다.
+    #[test]
+    fn test_a_registered_account_with_the_default_logins_identity_can_be_continued() {
+        let default_scope = Scope {
+            linked: Some(Linked { id: "c1".to_string(), label: "Main".to_string() }),
+            ..Scope::provider("claude")
+        };
+        let mut model = DialogModel::new(
+            Origin { source: Some(continue_source(None)), ..origin(Some(default_scope)) },
+            None,
+            false,
+        );
+        model.on_accounts(three_accounts(), SharePicks::default());
+        model.on_turns(turns_read());
+        model.on_git(Some(diff()));
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        let same_login = rows.iter().find(|row| row.key == "claude:c1").unwrap();
+        assert!(same_login.is_current && same_login.is_continue && same_login.can_pick, "{same_login:?}");
+        // 등록 계정에서 연 터미널의 같은 계정은 이어 열 수 없다.
+        let mut registered_origin = ready_model();
+        registered_origin.choose_task(Task::Handover);
+        let rows = registered_origin.rows(&no_resting);
+        let current = rows.iter().find(|row| row.key == "claude:c1").unwrap();
+        assert!(current.is_current && !current.is_continue && !current.can_pick, "{current:?}");
+    }
+
+    /// 이어 연 계정은 다음 의견 묻기의 기본 대상으로 기억하지 않는다.
+    #[test]
+    fn test_a_continued_account_is_not_remembered_as_the_opinion_target() {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let mut model =
+            DialogModel::new(Origin { source: Some(continue_source(Some("c1"))), ..origin(Some(main)) }, None, false);
+        model.on_accounts(three_accounts(), SharePicks::default());
+        model.on_turns(turns_read());
+        model.on_git(Some(diff()));
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        model.choose_target("claude:c2", &rows);
+        let rows = model.rows(&no_resting);
+        assert!(model.is_continue(&rows));
+        assert_eq!(model.picks_to_save(&rows).target("claude"), None);
+    }
+
+    /// 폴더를 모르는 터미널에서도 이어 열기는 되고, 의견과 글로 넘기기는 이유와 함께 막힌다.
+    #[test]
+    fn test_an_unknown_folder_blocks_everything_but_continuing() {
+        let main = Scope::of_profile(&profile("c1", "claude", "Main", None));
+        let mut model = DialogModel::new(
+            Origin { folder: String::new(), source: Some(continue_source(Some("c1"))), ..origin(Some(main)) },
+            None,
+            false,
+        );
+        model.on_accounts(three_accounts(), SharePicks::default());
+        model.on_turns(turns_read());
+        model.on_git(None);
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), blocked(label::NO_FOLDER));
+        model.choose_task(Task::Handover);
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), blocked(label::NO_FOLDER));
+        model.choose_target("claude:c2", &rows);
+        let rows = model.rows(&no_resting);
+        assert_eq!(model.readiness(&rows, false), Readiness::Ready);
+        assert!(matches!(model.start(&rows, false, "paddock-0000abcd"), Some(Start::Continue { .. })));
+    }
+}

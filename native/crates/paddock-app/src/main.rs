@@ -5,7 +5,7 @@ use gpui_kit::{
     App, AppContext, TitlebarOptions, WindowBounds, WindowOptions, application, init, open_window, px, size,
 };
 use paddock_app::window_view::WorkWindow;
-use paddock_app::{app_log, fatal_report, state_store};
+use paddock_app::{app_log, fatal_report, single_instance, state_store};
 use paddock_core::window_placement::{self, Rect, WindowPlacement};
 
 /// 처음 여는 창의 크기(논리 px).
@@ -37,6 +37,18 @@ fn main() {
     // 자동 점검의 화면 밖 실행은 사용자 화면에 오류 창을 띄우지 않는다.
     let quiet = cfg!(feature = "automation") && std::env::args().any(|arg| arg == "--offscreen");
     fatal_report::install(!quiet);
+    // 같은 사용자 폴더에서 이미 앱이 떠 있으면 그 창을 앞으로 가져오고 끝낸다. 자동 점검 실행은 사용자의 창을 건드리지 않도록 확인하지 않는다.
+    let automation_run =
+        cfg!(feature = "automation") && std::env::args().any(|arg| arg == "--offscreen" || arg == "--script");
+    // 기존 앱의 창을 앞으로 가져왔으면(Handed) 아무것도 열지 않고 끝낸다.
+    if let single_instance::Entry::Open(instance) = single_instance::enter(automation_run) {
+        run_app(instance);
+    }
+}
+
+/// 앱을 띄워 창이 모두 닫힐 때까지 돌린다. `instance`(중복 실행 잠금)는 앱이 끝날 때까지 쥔다.
+fn run_app(instance: single_instance::Guard) {
+    let records_main_window = instance.holds_lock();
     app_log::event("app started");
     application().with_assets(paddock_app::icons::AppAssets).run(move |cx| {
         init(cx);
@@ -50,10 +62,11 @@ fn main() {
             }
         })
         .detach();
-        open_main_window(cx);
+        open_main_window(cx, records_main_window);
     });
     // 앱이 끝날 때 돌고 있던 사용량 조회의 자식 프로세스를 남기지 않는다.
     paddock_app::usage::child::terminate_all();
+    drop(instance);
 }
 
 fn window_options(cx: &App) -> WindowOptions {
@@ -138,7 +151,11 @@ fn restored_bounds(
 }
 
 /// 앱 창을 연다. 창을 닫으면 앱이 끝나지만 데몬과 터미널은 남는다(종료 묻기에서 끝내기를 고르지 않는 한).
-fn open_main_window(cx: &mut App) {
+/// `records_main_window`이면(중복 실행 잠금을 쥔 앱) 주 창의 핸들을 적어 다음 실행이 이 창을 앞으로 가져오게 한다.
+fn open_main_window(
+    cx: &mut App,
+    records_main_window: bool,
+) {
     #[cfg(feature = "automation")]
     let args = AutomationArgs::from_command_line();
     #[cfg_attr(not(feature = "automation"), allow(unused_mut))]
@@ -171,6 +188,9 @@ fn open_main_window(cx: &mut App) {
         Some(hooks)
     });
     let (window_handle, view) = open_window(options, cx, move |window, cx| {
+        if records_main_window && let Some(hwnd) = paddock_app::platform_keys::window_hwnd(window) {
+            single_instance::record_main_window(hwnd);
+        }
         let view = cx.new(|cx| WorkWindow::new(window, cx));
         #[cfg(feature = "automation")]
         if let Some(hooks) = hooks {

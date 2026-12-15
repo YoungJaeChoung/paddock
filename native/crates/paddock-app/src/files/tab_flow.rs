@@ -400,7 +400,15 @@ impl WorkWindow {
             let open: Vec<(String, FileKind)> = self
                 .workspace
                 .file_tabs()
-                .filter(|tab| !matches!(tab.kind, FileKind::Diff { .. } | FileKind::Commit | FileKind::Media | FileKind::Binary))
+                .filter(|tab| {
+                    !matches!(
+                        tab.kind,
+                        FileKind::Diff { .. }
+                            | FileKind::Commit
+                            | FileKind::Media
+                            | FileKind::Binary
+                    )
+                })
                 // 저장 중인 파일(자기 쓰기를 변경으로 오인하지 않게)과 이미 띠로 알린 파일은 다시 확인하지 않는다.
                 .filter(|tab| !self.saving.contains(&tab.path) && !self.disk_changed.contains(&tab.path))
                 .filter(|tab| matches!(self.file_views.get(&tab.key()), Some(content) if !matches!(content, FileContent::Loading)))

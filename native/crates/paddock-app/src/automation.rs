@@ -35,6 +35,9 @@
 //! `act activatewindow ID`(Work 행 `other window`을 누른 것)·`act windowclose ID`(분리 창 닫기)·`act detachedclose ID`(분리 창 탭의 ×)·`act resizewin ID W H`(분리 창 크기)·
 //! `act detachsize W H`(이후 분리 창을 그 크기로, 화면 안에서 연다. `0 0`이면 기본), `act startwin ID 계정`(번호로 고른 터미널에서 계정으로 시작 — 선택한 탭이 아니어도 된다), `act detachedmenu ID`(분리 창 탭 우클릭 메뉴 열기)·`act detachedmenuitem ID 이름`(그 메뉴의 항목).
 //!
+//! 다른 터미널로 보낼 글: 탭마다 `held=<종류>:<글자 수>|-`가 붙는다(본문은 보이지 않는다)가 붙고, 의견을 물은 대상 터미널에는 `link=ready:<차례 수>|unreadable|-`도 붙는다. 동작은 `act anotherhold 종류 도구 [new] 글`(선택한 터미널에 붙일 글을 들고 있는다,
+//! 종류는 question·handover·answer, 도구는 claude·codex·agy, `new`는 새로 연 터미널)·`act anotherpaste`(탭 줄의 `Paste …` 단추)·`act anotherdiscard`(`×` 단추)·`act anotherai`(`Use another AI` 단추)·`act anothertask opinion|handover`(일 카드)·`act anothertarget 키`(보낼 곳 행, 키는 `claude:<계정 번호>`꼴)·`act anotherstart`(시작 단추)·`act anotherback`(선택한 터미널의 `Send answer to …`·`Send selection to …` 단추)·`act anotherlink 원래터미널번호 도구 표지`(선택한 터미널을 대상으로 답 돌려받기 연결을 만든다).
+//!
 //! 탭 끌기(합성 좌표 — 실제 마우스는 쓰지 않는다): 창 상태 글에 `dock-preview=<left|right|top|bottom|after|before>:<기준 탭>|none`(놓을 자리 미리보기)과
 //! `drag=<끌고 있는 터미널 번호>|none`이 붙는다. `act dragtab ID pane REF left|right|top|bottom|center`(REF가 든 칸의 가장자리·가운데에 놓기)·
 //! `act dragtab ID strip COL`(COL열 맨 위 칸의 탭 줄 빈 자리에 놓기 = 그 칸 끝)·`act dragtab ID tab REF before|after`(REF 탭 앞·뒤에 끼우기)·
@@ -613,6 +616,10 @@ pub struct ProbeTab {
     pub group: Option<u32>,
     /// 이 터미널이 있는 창: 본 창이면 `main`, 분리 창이면 `detached`.
     pub place: &'static str,
+    /// 이 터미널에 붙이려고 들고 있는 글의 종류와 글자 수(`question:12`). 본문은 담지 않는다. 없으면 None.
+    pub held: Option<String>,
+    /// 이 터미널에 걸린 답 돌려받기 연결의 상태(`ready:<돌려보낼 답이 있는 차례 수>`, 대화 기록을 읽을 수 없는 도구면 `unreadable`). 본문은 담지 않는다. 없으면 None.
+    pub link: Option<String>,
 }
 
 /// 대본이 보는 분리 창 하나.
@@ -854,7 +861,7 @@ fn state_text(probe: &Probe) -> String {
             signal.kind.as_ref().map_or(state.clone(), |kind| format!("{state}:{kind}"))
         });
         text.push_str(&format!(
-            "tab {} id={} name={} pid={} program={program} activity={activity} signal={signal} unseen={} folder={} group={} cwd={} account={} place={}\n",
+            "tab {} id={} name={} pid={} program={program} activity={activity} signal={signal} unseen={} folder={} group={} cwd={} account={} place={} held={} link={}\n",
             index + 1,
             tab.id,
             tab.name,
@@ -864,7 +871,9 @@ fn state_text(probe: &Probe) -> String {
             tab.group.map_or("-".to_string(), |root| root.to_string()),
             tab.state.as_ref().and_then(|state| state.cwd.as_deref()).unwrap_or("-"),
             Some(crate::agent_view::account_label(tab.state.as_ref())).filter(|label| !label.is_empty()).unwrap_or("-".to_string()),
-            tab.place
+            tab.place,
+            tab.held.as_deref().unwrap_or("-"),
+            tab.link.as_deref().unwrap_or("-")
         ));
     }
     let detached_ids: Vec<String> = probe.windows.iter().map(|window| window.id.to_string()).collect();
@@ -1290,6 +1299,8 @@ mod tests {
                 folder: Some("/repo".to_string()),
                 group: None,
                 place: "main",
+                held: None,
+                link: None,
             }],
             selected: Some(4),
             overlay: "none",
@@ -1316,7 +1327,7 @@ mod tests {
         assert_eq!(
             state_text(&probe),
             "selected: 4\noverlay: none\nmenu: none\nview: 4\n\
-             tab 1 id=4 name=terminal 1 pid=77 program=- activity=- signal=- unseen=no folder=/repo group=- cwd=- account=- place=main\n\
+             tab 1 id=4 name=terminal 1 pid=77 program=- activity=- signal=- unseen=no folder=/repo group=- cwd=- account=- place=main held=- link=-\n\
              windows main=inactive main-activations=0 detached=-\n\
              sidebar: collapsed\nbody: 1000x500\nlayout: {\"type\":\"pane\"}\n\
              look: theme=Mermaid Dark\ndaemon=same\nnotice=none\n\
@@ -1354,6 +1365,8 @@ mod tests {
                 folder: None,
                 group: Some(4),
                 place: "main",
+                held: None,
+                link: None,
             }],
             selected: None,
             overlay: "none",
@@ -1390,7 +1403,7 @@ mod tests {
         assert!(text.contains("dwin 4 title=terminal 1 size=900x600 active=yes activations=2 unseen=yes\n"), "{text}");
         assert!(
             text.contains(
-                "program=claude activity=working signal=blocked:permission unseen=yes folder=- group=4 cwd=- account=- place=main\n"
+                "program=claude activity=working signal=blocked:permission unseen=yes folder=- group=4 cwd=- account=- place=main held=- link=-\n"
             ),
             "{text}"
         );

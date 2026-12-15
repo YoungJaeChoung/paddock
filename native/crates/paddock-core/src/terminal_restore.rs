@@ -31,7 +31,7 @@ impl RestoreRules {
 pub enum RestoreTarget {
     /// 일반 터미널: 기록의 셸 이름·배포판으로, 시작 폴더는 `cwd`로 연다.
     Shell { shell: String, wsl_distribution: Option<String>, cwd: Option<String> },
-    /// 계정 터미널: 계정 터미널을 다시 만든다. `resume`이 있으면 그 대화를 이어 연다(Claude는 대화 식별자, agy는 폴더의 가장 최근 대화).
+    /// 계정 터미널: 계정 터미널을 다시 만든다. `resume`이 있으면 그 대화를 이어 연다(Claude는 대화 식별자, agy는 대화 식별자이고 모르면 폴더의 가장 최근 대화).
     /// 계정을 더 쓸 수 없으면 `launch`(기록된 실행 명세)로 대신 연다.
     /// `folder`는 다시 열 폴더다. WSL 계정은 `launch.cwd`가 없고 폴더가 `--cd` 인자에만 있어 따로 꺼내 둔다. None이면 홈에서 연다.
     Account { launch: Box<Launch>, resume: Option<Resume>, folder: Option<String> },
@@ -68,6 +68,7 @@ fn start_folder(launch: &Launch) -> Option<String> {
 }
 
 /// 이어하기 명령. 모르는 도구면 None이다. 대화 식별자는 UUID로 검증한 값만 들어온다.
+/// agy는 `--conversation`으로 대화를 짚는다(`--continue`는 폴더의 가장 최근 대화라 대화를 모를 때만 쓴다).
 fn resume_command(
     provider: &str,
     session_id: &str,
@@ -75,11 +76,12 @@ fn resume_command(
     match provider {
         "claude" => Some(format!("claude --resume {session_id}")),
         "codex" => Some(format!("codex resume {session_id}")),
+        "agy" => Some(format!("agy --conversation {session_id}")),
         _ => None,
     }
 }
 
-/// agy를 이어 여는 명령. agy는 대화 식별자를 남기지 않아 작업 폴더의 가장 최근 대화를 연다.
+/// 대화를 모르는 agy를 이어 여는 명령. 작업 폴더의 가장 최근 대화를 연다.
 const AGY_RESUME_COMMAND: &str = "agy --continue";
 
 /// 도구 이름의 표시 글자.
@@ -90,7 +92,8 @@ fn display_name(provider: &str) -> &'static str {
 /// 저장 기록으로 새 터미널의 실행 방식과 이어하기를 정한다.
 ///
 /// - 계정 터미널(`launch`에 계정이 있는 것)이고 Claude 대화가 있으면 그 대화를 이어 열도록 계획한다. 시작 폴더는 처음 폴더를 유지한다.
-///   agy 계정 터미널은 앞쪽이 agy였을 때 `--continue`로 연다(폴더의 가장 최근 대화). 폴더 단위라 agy가 마지막으로 돌던 폴더
+///   agy 계정 터미널은 기록에 그 계정 폴더의 agy 대화가 있으면 `--conversation <ID>`로 연다. 대화를 모르면(옛 데몬·대화 없음)
+///   앞쪽이 agy였을 때 `--continue`로 연다(폴더의 가장 최근 대화). 두 경우 모두 agy가 마지막으로 돌던 폴더
 ///   (기록의 현재 폴더, 없으면 처음 폴더)에서 열고, 둘 다 모르면 이어 열지 않고 안내만 한다.
 ///   WSL 계정은 처음 폴더가 실행 인자의 `--cd`에만 있어 거기서 꺼내 쓴다.
 /// - 일반 터미널은 기록의 셸·배포판으로 열고 시작 폴더를 기록의 현재 폴더로 바꾼다(기록이 없으면 처음 폴더).
@@ -105,6 +108,8 @@ fn display_name(provider: &str) -> &'static str {
 /// | claude, 대화 있음               | 일반        | `command: claude --resume <id>`                    |
 /// | claude, 대화 있음               | 계정        | 대화를 이어 여는 계정 터미널, `command: None`      |
 /// | codex, 대화 있음                | 일반        | `command: codex resume <id>`                       |
+/// | agy, 대화 있음                  | 일반        | `command: agy --conversation <id>`(기본 폴더가 아니면 `--gemini_dir=<폴더>` 앞붙임) |
+/// | agy, 대화 있음(그 계정 폴더)    | agy 계정    | `--conversation`으로 여는 계정 터미널, `command: None` |
 /// | 앞쪽 프로그램이 agy             | 일반        | `command: agy --continue`                          |
 /// | 앞쪽 프로그램이 agy             | agy 계정    | `--continue`로 여는 계정 터미널, `command: None`   |
 /// | codex, 대화 있음                | 계정        | 이어하지 않음, 안내에 `codex resume`               |
@@ -116,26 +121,39 @@ pub fn plan_restore(record: &HistoryRecord) -> RestorePlan {
     let mut command = None;
     let mut resumed_tool: Option<&str> = None;
     let is_agy_in_front = record.foreground.as_deref() == Some("agy");
+    // agy의 이어 열기가 폴더의 가장 최근 대화(`--continue`)인지, 대화를 짚은 것인지. 안내 문장이 갈린다.
+    let mut is_latest = false;
     let target = match account_launch {
         Some(launch) => {
             let claude = agent.filter(|agent| agent.provider == "claude");
             let is_agy_account = launch.account.as_ref().is_some_and(|account| account.provider == "agy");
+            // 계정 터미널은 자기 계정 폴더로 다시 열리므로, 다른 폴더(기본 폴더나 다른 계정)에서 돌던 agy 대화는 그 폴더에서만 찾을 수 있어 쓰지 않는다.
+            let agy_conversation = agent.filter(|agent| {
+                agent.provider == "agy"
+                    && launch.account.as_ref().is_some_and(|account| {
+                        account.provider == "agy"
+                            && agent.config_dir.as_deref().is_some_and(|dir| dir.contains(account.id.as_str()))
+                    })
+            });
             let start = start_folder(launch);
-            // `--continue`는 폴더 단위라 agy가 마지막으로 돌던 폴더에서 열어야 같은 대화를 찾는다. 그 폴더도 처음 폴더도 모르면 이어 열지 않는다.
+            // agy는 폴더 단위로 대화를 찾는 `--continue`뿐 아니라 대화를 짚을 때도 마지막으로 돌던 폴더에서 연다. 그 폴더도 처음 폴더도 모르면 이어 열지 않는다.
             let agy_folder = Some(record.cwd_now.clone()).filter(|cwd| !cwd.is_empty()).or_else(|| start.clone());
-            let resume = match claude {
-                Some(agent) => Some(Resume::SessionId(agent.session_id.clone())),
-                None if is_agy_account && is_agy_in_front && agy_folder.is_some() => Some(Resume::Latest),
-                None => None,
+            let resume = match (claude, agy_conversation) {
+                (Some(agent), _) => Some(Resume::SessionId(agent.session_id.clone())),
+                (None, Some(agent)) if agy_folder.is_some() => Some(Resume::SessionId(agent.session_id.clone())),
+                (None, _) if is_agy_account && is_agy_in_front && agy_folder.is_some() => Some(Resume::Latest),
+                (None, _) => None,
             };
+            is_latest = matches!(resume, Some(Resume::Latest));
             let folder = match (&resume, is_agy_account) {
-                (Some(Resume::Latest), true) => agy_folder,
+                (Some(Resume::Latest | Resume::SessionId(_)), true) => agy_folder,
                 _ => start,
             };
             // `~`는 홈이라 폴더를 따로 정하지 않는 것과 같다.
             let folder = folder.filter(|folder| folder != "~");
             resumed_tool = match (claude, &resume) {
                 (Some(agent), _) => Some(agent.provider.as_str()),
+                (None, Some(Resume::SessionId(_))) => Some("agy"),
                 (None, Some(_)) => Some("agy"),
                 (None, None) => None,
             };
@@ -150,16 +168,26 @@ pub fn plan_restore(record: &HistoryRecord) -> RestorePlan {
             };
             if let Some(agent) = agent {
                 command = resume_command(&agent.provider, &agent.session_id);
-                // 대화를 찾은 계정 폴더로 이어 열어야 같은 대화를 찾는다. 환경 변수 앞붙임을 쓸 수 있는 셸에서만 붙인다.
-                if let (Some(config_dir), "claude", true) =
-                    (agent.config_dir.as_deref(), agent.provider.as_str(), is_posix_shell(&record.shell))
-                {
-                    command = command.map(|text| format!("CLAUDE_CONFIG_DIR={} {text}", quote_posix(config_dir)));
+                // 대화를 찾은 계정 폴더로 이어 열어야 같은 대화를 찾는다. 환경 변수 앞붙임·인자 따옴표를 쓸 수 있는 셸에서만 붙인다.
+                // Claude는 환경 변수로, agy는 `--gemini_dir` 인자로 알린다(기본 폴더면 config_dir가 없어 붙이지 않는다).
+                match (agent.config_dir.as_deref(), agent.provider.as_str(), is_posix_shell(&record.shell)) {
+                    (Some(config_dir), "claude", true) => {
+                        command = command.map(|text| format!("CLAUDE_CONFIG_DIR={} {text}", quote_posix(config_dir)));
+                    }
+                    (Some(config_dir), "agy", true) => {
+                        command = Some(format!(
+                            "agy --gemini_dir={} --conversation {}",
+                            quote_posix(config_dir),
+                            agent.session_id
+                        ));
+                    }
+                    _ => {}
                 }
                 resumed_tool = Some(agent.provider.as_str());
             } else if is_agy_in_front {
                 command = Some(AGY_RESUME_COMMAND.to_string());
                 resumed_tool = Some("agy");
+                is_latest = true;
             }
             RestoreTarget::Shell { shell: record.shell.clone(), wsl_distribution, cwd }
         }
@@ -171,7 +199,7 @@ pub fn plan_restore(record: &HistoryRecord) -> RestorePlan {
         "agy" => Some(AGY_RESUME_COMMAND),
         _ => None,
     });
-    if resumed_tool == Some("agy") {
+    if resumed_tool == Some("agy") && is_latest {
         notice.push_str(" Continuing the most recent Antigravity conversation in this folder.");
     } else if let Some(provider) = resumed_tool {
         notice.push_str(&format!(" Continuing the {} conversation.", display_name(provider)));
@@ -453,6 +481,73 @@ mod tests {
             }
         );
         assert!(other.notice.contains("run `agy --continue`"), "{}", other.notice);
+    }
+
+    #[test]
+    fn test_c_agy_3_a_known_agy_conversation_is_resumed_by_its_identifier_in_a_plain_or_an_account_terminal() {
+        let agy = |config_dir: Option<&str>| AgentConversation {
+            config_dir: config_dir.map(str::to_string),
+            ..conversation("agy")
+        };
+        // 일반 터미널: 기본 폴더의 대화는 `agy --conversation <ID>`, 안내는 가장 최근 대화가 아니라 그 대화를 이어 간다고 말한다.
+        let plain = plan_restore(&HistoryRecord { foreground: Some("agy".into()), agent: Some(agy(None)), ..record() });
+        assert_eq!(plain.command.as_deref(), Some(format!("agy --conversation {SESSION}").as_str()));
+        assert!(plain.notice.ends_with("Continuing the Antigravity conversation."), "{}", plain.notice);
+        // 기본 폴더가 아니면 폴더를 알린다(작은따옴표가 있어도 셸이 한 단어로 읽는다). 따옴표 문법이 다른 셸은 붙이지 않는다.
+        let custom = plan_restore(&HistoryRecord {
+            foreground: Some("agy".into()),
+            agent: Some(agy(Some("/acc/it's"))),
+            ..record()
+        });
+        assert_eq!(
+            custom.command.as_deref(),
+            Some(format!("agy --gemini_dir={} --conversation {SESSION}", quote_posix("/acc/it's")).as_str())
+        );
+        let powershell = plan_restore(&HistoryRecord {
+            shell: "powershell".into(),
+            foreground: Some("agy".into()),
+            agent: Some(agy(Some("/acc/it's"))),
+            ..record()
+        });
+        assert_eq!(powershell.command.as_deref(), Some(format!("agy --conversation {SESSION}").as_str()));
+        // 대화를 모르면 지금처럼 가장 최근 대화다.
+        let unknown = plan_restore(&HistoryRecord { foreground: Some("agy".into()), ..record() });
+        assert_eq!(unknown.command.as_deref(), Some("agy --continue"));
+        // agy 계정 터미널: 그 계정 폴더의 대화면 식별자로 열고, 기본 폴더나 다른 계정 폴더의 대화면 가장 최근 대화로 돌아간다.
+        let account_of = |dir: Option<&str>| {
+            plan_restore(&HistoryRecord {
+                launch: Some(account_launch("agy")),
+                foreground: Some("agy".into()),
+                agent: Some(agy(dir)),
+                ..record()
+            })
+        };
+        let own = account_of(Some("/home/me/.paddock/agent-profiles/a1/agy"));
+        assert_eq!(own.command, None);
+        assert_eq!(
+            own.target,
+            RestoreTarget::Account {
+                launch: Box::new(account_launch("agy")),
+                resume: Some(Resume::SessionId(SESSION.into())),
+                folder: Some("/work/app/sub".into())
+            }
+        );
+        assert!(own.notice.ends_with("Continuing the Antigravity conversation."), "{}", own.notice);
+        for foreign in [None, Some("/home/me/.paddock/agent-profiles/b2/agy")] {
+            let plan = account_of(foreign);
+            assert!(
+                matches!(&plan.target, RestoreTarget::Account { resume: Some(Resume::Latest), .. }),
+                "{foreign:?}: {plan:?}"
+            );
+        }
+        // Claude 계정에 남은 agy 대화는 그 계정 터미널로 이어 열지 않는다.
+        let claude_account = plan_restore(&HistoryRecord {
+            launch: Some(account_launch("claude")),
+            foreground: Some("agy".into()),
+            agent: Some(agy(Some("/home/me/.paddock/agent-profiles/a1/agy"))),
+            ..record()
+        });
+        assert!(matches!(&claude_account.target, RestoreTarget::Account { resume: None, .. }));
     }
 
     #[test]

@@ -6,6 +6,8 @@
 //!
 //! 형식(버전 3): `{version, daemon, work: {folders, terminals, repos}, groups, selected_terminal, layouts, sidebar_collapsed, work_collapsed, files_collapsed, usage_selection}`.
 //! `usage_selection`(상태 줄에 도구별로 마지막에 고른 사용량 범위)은 터미널 번호와 무관해 데몬이 바뀌어도 남고, 없는 옛 파일은 빈 선택으로 읽는다.
+//! `stopped_by_user`는 사용자가 "Stop all"로 모든 터미널을 끝내고 앱을 닫았다는 표시다. 참일 때만 `true`로 적고, 없는 옛 파일은 거짓으로 읽는다
+//! (형식 번호는 그대로 3). 다음 시작에서 저장한 데몬이 지금 데몬과 다르고 이 표시가 참이면 그 터미널들을 되살리지 않는다.
 //! `layouts`는 칸 배치(분할) 목록이다. 배치는 묶음 이름이 아니라 든 터미널 번호로 묶음을 찾으므로, 묶음의 시작 터미널이
 //! 바뀌어도 배치가 이어진다. 버전 1(평평한 `terminals` 목록)은 폴더·묶음이 없는 파일이라 빈 목록으로 읽는다.
 //!
@@ -53,6 +55,9 @@ pub struct SessionState {
     pub files_collapsed: bool,
     /// 상태 줄에 도구별로 마지막에 고른 사용량 범위. 터미널 번호와 무관해 데몬이 바뀌어도 남는다.
     pub usage_selection: UsageSelection,
+    /// 사용자가 이 상태의 터미널을 모두 끝냈다("Stop all"로 닫음). 다음 시작에 저장한 데몬이 지금 데몬과 다르면 그 터미널을 되살리지 않는다.
+    /// 평소 저장은 항상 거짓이다.
+    pub stopped_by_user: bool,
 }
 
 fn as_id(value: Option<&Value>) -> Option<u32> {
@@ -122,6 +127,9 @@ impl SessionState {
             "files_collapsed": self.files_collapsed,
         });
         let mut document = document;
+        if self.stopped_by_user {
+            document["stopped_by_user"] = json!(true);
+        }
         if !self.usage_selection.is_empty() {
             document["usage_selection"] =
                 serde_json::to_value(&self.usage_selection).expect("a selection is plain data");
@@ -132,6 +140,7 @@ impl SessionState {
     /// 저장 문자열에서 상태를 되살린다. `live_ids`(지금 데몬에 있는 터미널)에 있는 터미널만 남기고 저장 순서를 유지한다.
     ///
     /// 저장한 데몬이 `daemon`(지금 데몬)과 다르면 터미널 소속·선택·배치는 없고 작업 폴더 목록과 사이드바 접힘만 남는다.
+    /// `stopped_by_user`는 데몬과 무관하게 저장된 값을 읽고, 이 표시로 되살릴지는 읽는 쪽이 정한다(같은 데몬이면 무시한다).
     /// 형식이 깨진 파일은 빈 상태이고, 모양이 틀린 항목·중복 id·없는 터미널은
     /// 그 항목만 버린다. 터미널이 모두 없어진 작업 폴더는 남고, 터미널이 모두 없어진 묶음은 사라진다.
     /// 선택한 터미널이 버려졌으면 선택은 None이다. 배치는 살아 있는 터미널만 남기고, 한 터미널이 여러 배치에 있으면 앞 배치가 쥔다.
@@ -171,6 +180,7 @@ impl SessionState {
             state.work_collapsed = parsed.get("work_collapsed").and_then(Value::as_bool).unwrap_or(false);
             state.files_collapsed = parsed.get("files_collapsed").and_then(Value::as_bool).unwrap_or(false);
             state.usage_selection = restore_usage_selection(&parsed);
+            state.stopped_by_user = parsed.get("stopped_by_user").and_then(Value::as_bool).unwrap_or(false);
         }
         state
     }
@@ -254,6 +264,8 @@ impl SessionState {
             work_collapsed: self.work_collapsed,
             files_collapsed: self.files_collapsed,
             usage_selection: self.usage_selection.clone(),
+            // 새 데몬의 터미널로 다시 이은 상태이므로 끝낸 터미널의 표시는 이어받지 않는다.
+            stopped_by_user: false,
         }
     }
 }
@@ -296,17 +308,29 @@ fn serialize_pane(pane: &FilePane) -> Value {
 /// 걸러낸 탭이 선택된 탭이었으면 선택은 그 뒤에 남은 첫 탭으로 옮기고, 뒤에 없으면 마지막 탭이다.
 fn restore_pane(saved: Option<&Value>) -> Option<FilePane> {
     saved.and_then(|saved| {
-        let paths: Vec<&str> = saved
+        // 옛 판이 남긴 토의방 탭(`kind`가 `discussion`이거나 경로가 `discussion-room/`로 시작)은 탭으로 만들 수 없어 `.pen` 탭처럼 걸러낸다.
+        // 옛 판이 `kind` 칸 없이 저장한 탭도 경로로 알아본다.
+        let paths: Vec<(&str, bool)> = saved
             .get("tabs")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|tab| tab.get("path").and_then(Value::as_str))
-            .filter(|path| !path.is_empty())
+            .filter_map(|tab| {
+                tab.get("path").and_then(Value::as_str).map(|path| {
+                    let is_room = tab.get("kind").and_then(Value::as_str) == Some("discussion")
+                        || path.starts_with("discussion-room/");
+                    (path, is_room)
+                })
+            })
+            .filter(|(path, _)| !path.is_empty())
             .collect();
         let wanted = saved.get("selected").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok());
-        let kept: Vec<(usize, &str)> =
-            paths.iter().copied().enumerate().filter(|(_, path)| !is_pen_file(path)).collect();
+        let kept: Vec<(usize, &str)> = paths
+            .iter()
+            .enumerate()
+            .filter(|(_, (path, is_room))| !is_pen_file(path) && !is_room)
+            .map(|(index, (path, _))| (index, *path))
+            .collect();
         let selected = wanted.map_or(0, |wanted| {
             kept.iter().position(|(index, _)| *index >= wanted).unwrap_or(kept.len().saturating_sub(1))
         });
@@ -489,6 +513,32 @@ mod tests {
         );
         assert!(pane.tabs.iter().all(|tab| !matches!(tab.kind, FileKind::Diff { .. })));
         assert_eq!(pane.selected, 1, "the selected diff tab is replaced by the next kept tab");
+    }
+
+    /// 옛 판이 남긴 토의방 탭(`kind`가 `discussion`)이 저장된 세션도 복원이 실패하지 않고, 그 탭만 빠진다.
+    #[test]
+    fn test_a_saved_old_room_tab_is_dropped_and_the_rest_of_the_session_is_restored() {
+        let pane_of = |tabs: &str, selected: u32| {
+            let text = format!(
+                "{{\"version\":3,\"daemon\":\"7@t0\",\"work\":{{\"folders\":[{{\"key\":\"/a\",\"expanded\":true,\"files\":{{\"tabs\":{tabs},\"selected\":{selected},\"ratio\":0.5}}}}],\"terminals\":[]}},\"groups\":[],\"layouts\":[]}}"
+            );
+            let restored = SessionState::restore(&text, &live(&[]), "7@t0");
+            restored
+                .files
+                .get(&GroupKey::Folder("/a".into()))
+                .map(|pane| (pane.tabs.iter().map(|tab| tab.path.clone()).collect::<Vec<_>>(), pane.selected))
+        };
+        let kept = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let mixed =
+            r#"[{"path":"/a/x.rs"},{"path":"discussion-room/Lost line","kind":"discussion"},{"path":"/a/y.rs"}]"#;
+        assert_eq!(pane_of(mixed, 0), Some((kept(&["/a/x.rs", "/a/y.rs"]), 0)));
+        // 선택했던 방 탭이 빠지면 선택은 그 뒤에 남은 탭으로 옮긴다.
+        assert_eq!(pane_of(mixed, 1), Some((kept(&["/a/x.rs", "/a/y.rs"]), 1)));
+        // `kind` 칸이 없어도 경로가 `discussion-room/`이면 방 탭이다.
+        let no_kind = r#"[{"path":"/a/x.rs"},{"path":"discussion-room/Lost line"}]"#;
+        assert_eq!(pane_of(no_kind, 0), Some((kept(&["/a/x.rs"]), 0)));
+        // 방 탭만 있던 칸은 칸째 되살리지 않는다.
+        assert_eq!(pane_of(r#"[{"path":"discussion-room/Lost line","kind":"discussion"}]"#, 0), None);
     }
 
     #[test]
@@ -781,6 +831,30 @@ mod tests {
         // 데몬 표시가 없던 옛 파일(버전 1)은 읽지 않는다.
         let legacy = r#"{"terminals":[{"id":1,"name":"a"}],"selected":1}"#;
         assert_eq!(SessionState::restore(legacy, &live(&[1]), "7@t0"), SessionState::default());
+    }
+
+    #[test]
+    fn test_stopped_by_user_is_written_only_when_set_and_old_files_read_as_not_stopped() {
+        let mut state = sample();
+        assert!(!state.serialize().contains("stopped_by_user"), "a normal save never writes the mark");
+        state.stopped_by_user = true;
+        let text = state.serialize();
+        assert!(text.contains("\"version\": 3"), "the format number does not change");
+        assert!(SessionState::restore(&text, &live(&[1, 2, 3, 5]), "7@t0").stopped_by_user);
+        assert!(
+            SessionState::restore_saved(&text).stopped_by_user,
+            "the saved state keeps the mark whatever the daemon"
+        );
+        assert!(
+            SessionState::restore(&text, &live(&[]), "8@t1").stopped_by_user,
+            "another daemon still reads the mark"
+        );
+        // 필드가 없는 옛 파일과 모양이 틀린 값은 거짓이다.
+        let old = r#"{"version":3,"daemon":"7@t0","work":{"folders":[],"terminals":[]},"groups":[],"layouts":[]}"#;
+        assert!(!SessionState::restore(old, &live(&[]), "7@t0").stopped_by_user);
+        let odd =
+            r#"{"version":3,"daemon":"7@t0","stopped_by_user":"yes","work":{"folders":[],"terminals":[]},"groups":[]}"#;
+        assert!(!SessionState::restore(odd, &live(&[]), "7@t0").stopped_by_user);
     }
 
     #[test]

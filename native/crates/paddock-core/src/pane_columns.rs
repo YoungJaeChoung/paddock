@@ -175,6 +175,29 @@ pub fn column_spans<K>(
         .collect()
 }
 
+/// 위쪽 탭 줄에서 탭이 쓸 수 있는 가로 폭을 구한다: 줄 전체 폭에서 왼쪽 단추 자리와 오른쪽 단추 묶음의 폭을 뺀 값.
+///
+/// 오른쪽 단추 묶음(계정 고르기·가지·칸 나누기)은 이름 길이에 따라 폭이 달라, 최대 폭(`right_reserved`)만큼 빼면 짧은 이름일 때
+/// 빈 자리가 남아 오른쪽 칸의 탭이 필요 이상으로 좁아진다. 그래서 그리는 동안 잰 실제 폭(`right_measured`)이 있으면 그것을 빼고,
+/// 아직 그리지 못해 잰 값이 없으면(None) 최대 폭을 뺀다. 결과는 `floor` 아래로 내려가지 않는다.
+///
+/// Examples
+/// --------
+/// | 줄 폭 | strip_left | right_measured | right_reserved | floor | 결과 |
+/// |-------|------------|----------------|----------------|-------|------|
+/// | 1000  | 30         | 300            | 500            | 100   | 670  |
+/// | 1000  | 30         | (없음)         | 500            | 100   | 470  |
+/// | 400   | 30         | 300            | 500            | 100   | 100  |
+pub fn strip_available_width(
+    bar_width: f32,
+    strip_left: f32,
+    right_measured: Option<f32>,
+    right_reserved: f32,
+    floor: f32,
+) -> f32 {
+    (bar_width - strip_left - right_measured.unwrap_or(right_reserved)).max(floor)
+}
+
 /// 탭을 본문 칸에 실제로 놓인 차례로 늘어놓는다. 앞 칸의 탭이 먼저, 같은 칸 안에서는 칸의 탭 순서를 따른다.
 ///
 /// 위쪽 탭 줄은 칸 안 순서를 그대로 보여야 한다. `place`는 `(칸 차례, 칸 안 번호)`이고, 칸이 없는 탭(다른 창에 분리된 탭)은
@@ -394,6 +417,22 @@ mod tests {
             column_spans(&columns, 30.0, 150.0, 200.0),
             vec![Span { left: 0.0, width: 0.0 }, Span { left: 0.0, width: 150.0 }]
         );
+    }
+
+    #[test]
+    fn test_pc10_the_strip_width_subtracts_the_measured_right_buttons_when_painted() {
+        assert_eq!(strip_available_width(1000.0, 30.0, Some(300.0), 500.0, 100.0), 670.0);
+    }
+
+    #[test]
+    fn test_pc10_the_strip_width_subtracts_the_reserved_maximum_before_anything_is_painted() {
+        assert_eq!(strip_available_width(1000.0, 30.0, None, 500.0, 100.0), 470.0);
+    }
+
+    #[test]
+    fn test_pc10_the_strip_width_never_goes_below_the_floor() {
+        assert_eq!(strip_available_width(400.0, 30.0, Some(300.0), 500.0, 100.0), 100.0);
+        assert_eq!(strip_available_width(400.0, 30.0, None, 500.0, 100.0), 100.0);
     }
 
     #[test]

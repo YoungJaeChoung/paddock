@@ -10,6 +10,7 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use paddock_core::agent_account::Runtime;
+use paddock_core::agy_conversation::single_presence_lock;
 use paddock_core::wsl_probe::{STOP_SCRIPT, WslTerminal, memory_script, parse, parse_memory, script};
 
 use super::{ProbeTarget, Reading};
@@ -58,6 +59,7 @@ fn reading_of(terminal: &WslTerminal) -> Reading {
         started_at: None,
         start_mark: terminal.start_ticks.trim().parse().ok(),
         session_record: Some(terminal.session_record.clone()).filter(|record| !record.is_empty()),
+        presence_lock: single_presence_lock(&terminal.presence_locks),
     }
 }
 
@@ -113,11 +115,13 @@ fn run_script(
 }
 
 /// 배포판 안의 에이전트 프로세스에 SIGTERM을 보낸다. 표지가 다르거나 신호를 보내지 못하면 이유 문장이다.
+/// `tool`은 도구 이름(`claude`·`agy`)이고, 그 프로세스의 명령줄이 그 도구가 아니면 보내지 않는다.
 pub(crate) fn stop_process(
     distribution: Option<&str>,
     pid: u32,
     marker: &str,
     start_mark: Option<u64>,
+    tool: &str,
 ) -> Result<(), String> {
     let mut command = Command::new("wsl.exe");
     if let Some(distribution) = distribution {
@@ -126,6 +130,7 @@ pub(crate) fn stop_process(
     let status = command
         .args(["-e", "sh", "-c", STOP_SCRIPT, "paddock-stop", &pid.to_string(), marker])
         .arg(start_mark.map(|mark| mark.to_string()).unwrap_or_default())
+        .arg(tool)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

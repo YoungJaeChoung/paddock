@@ -22,7 +22,7 @@ impl SessionIdentity {
     pub const MISSING_FILE: &'static str = "The saved conversation file is missing. Restore it before switching accounts; this terminal has not been changed.";
     pub const OTHER_FOLDER: &'static str = "This Claude runs with a different configuration folder than the selected account. Open it from its saved account to switch accounts.";
     pub const CODEX_UNAVAILABLE: &'static str = "Codex account switching in the same conversation is not available yet. Open the other account in a new terminal.";
-    pub const OTHER_TOOL_UNAVAILABLE: &'static str = "Account switching in the same conversation is only available for Claude. Open the other account in a new terminal.";
+    pub const OTHER_TOOL_UNAVAILABLE: &'static str = "Account switching in the same conversation is only available for Claude and Antigravity. Open the other account in a new terminal.";
     pub const SAME_ACCOUNT: &'static str = "This terminal already uses that account.";
     pub const OTHER_ENVIRONMENT: &'static str = "Continue with an account for the same CLI and environment.";
     pub const BUSY: &'static str = "Finish the other command in this terminal before switching accounts.";
@@ -36,6 +36,32 @@ impl SessionIdentity {
 }
 
 impl SessionIdentity {
+    /// 같은 대화를 다른 계정으로 이어 열 수 있고(`Continue with …`) 데몬이 멈출 수 있는(`STOP_AGENT`) 도구. 화면 표기는 `account_profile::provider_name`이다.
+    pub const AGENTS: [&'static str; 2] = ["claude", "agy"];
+
+    /// `UNCONFIRMED`를 도구 이름으로 쓴 문장. Claude의 문장은 `UNCONFIRMED`와 같다.
+    ///
+    /// Examples
+    /// --------
+    /// | tool          | 결과                                                                                                                              |
+    /// |---------------|-----------------------------------------------------------------------------------------------------------------------------------|
+    /// | `Claude`      | `UNCONFIRMED` 그대로                                                                                                             |
+    /// | `Antigravity` | `The account shell opened, but Antigravity has not confirmed the resumed conversation. Keep Antigravity open until it loads before switching again.` |
+    pub fn unconfirmed(tool: &str) -> String {
+        Self::UNCONFIRMED.replace("Claude", tool)
+    }
+
+    /// 새 터미널을 열지 못했을 때 agy 대화를 직접 이어 열 명령 안내.
+    ///
+    /// Examples
+    /// --------
+    /// | 대화 ID | 결과                                    |
+    /// |---------|-----------------------------------------|
+    /// | `abc`   | `Run agy --conversation abc to continue.` |
+    pub fn agy_resume_hint(session_id: &str) -> String {
+        format!("Run agy --conversation {session_id} to continue.")
+    }
+
     /// 새 터미널을 열지 못했을 때 사용자가 직접 같은 대화를 이어 열 명령 안내. 경로에 공백이 있으면 따옴표로 감싼다.
     ///
     /// Examples
@@ -55,7 +81,8 @@ impl SessionIdentity {
 }
 
 /// 이어 열 대화. Claude는 `--resume`에 같은 계정 폴더면 식별자만, 다른 계정이면 대화 파일의 경로를 넘긴다.
-/// `Latest`는 대화를 짚지 않고 agy의 `--continue`가 작업 폴더의 가장 최근 대화를 열게 한다 — agy는 프로세스별 대화 기록을 남기지 않는다.
+/// agy는 `--conversation`에 식별자를 넘긴다(대화가 계정 폴더 안에 있어야 하므로 호출자가 먼저 넘겨 둔다).
+/// `Latest`는 대화를 짚지 않고 agy의 `--continue`가 작업 폴더의 가장 최근 대화를 열게 한다 — 대화를 모를 때(옛 데몬·대화 없음)의 대비다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resume {
     SessionId(String),
@@ -170,6 +197,7 @@ pub fn switch_targets<'a>(
 /// | claude · native · A | claude · native · B  | Ok                                                     |
 /// | claude · native · A | claude · native · A  | `This terminal already uses that account.`             |
 /// | claude · native     | claude · WSL         | `Continue with an account for the same CLI and …`      |
+/// | agy · native · A    | agy · native · B     | Ok                                                     |
 /// | codex               | codex                | `Codex account switching in the same conversation …`   |
 pub fn check_continue(
     source: &SwitchSource,
@@ -177,7 +205,7 @@ pub fn check_continue(
 ) -> Result<(), &'static str> {
     if source.provider == "codex" {
         Err(SessionIdentity::CODEX_UNAVAILABLE)
-    } else if source.provider != "claude" {
+    } else if !SessionIdentity::AGENTS.contains(&source.provider.as_str()) {
         Err(SessionIdentity::OTHER_TOOL_UNAVAILABLE)
     } else if source.account_id.as_deref() == Some(target.id.as_str()) {
         Err(SessionIdentity::SAME_ACCOUNT)
@@ -191,7 +219,7 @@ pub fn check_continue(
 /// 계정 고르기 메뉴가 하는 일.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchMode {
-    /// 앞쪽이 Claude이고 대화를 알 때: 같은 대화를 다른 계정으로 이어 연다.
+    /// 앞쪽이 Claude나 agy이고 대화를 알 때: 같은 대화를 다른 계정으로 이어 연다.
     Continue,
     /// 앞쪽이 빈 셸일 때: 이 탭에서 계정을 시작한다.
     Start,
@@ -207,6 +235,8 @@ pub enum SwitchMode {
 /// |---------------|-----------|------------|
 /// | `claude`      | 예        | `Continue` |
 /// | `claude`      | 아니오    | `New`      |
+/// | `agy`         | 예        | `Continue` |
+/// | `agy`         | 아니오    | `New`      |
 /// | `bash`        | -         | `Start`    |
 /// | `codex`       | 예        | `New`      |
 /// | (모름)        | -         | `New`      |
@@ -214,7 +244,7 @@ pub fn switch_mode(
     program: Option<&str>,
     has_conversation: bool,
 ) -> SwitchMode {
-    if program == Some("claude") && has_conversation {
+    if program.is_some_and(|name| SessionIdentity::AGENTS.contains(&name)) && has_conversation {
         SwitchMode::Continue
     } else if is_shell(program) {
         SwitchMode::Start
@@ -370,6 +400,31 @@ mod tests {
             check_continue(&source("bash", Runtime::Native, None, None), &profiles[2]),
             Err(SessionIdentity::OTHER_TOOL_UNAVAILABLE)
         );
+    }
+
+    #[test]
+    fn test_c_agy_4_agy_continues_a_conversation_in_the_same_environment_and_its_sentences_name_antigravity() {
+        let profiles = vec![
+            account("a", "agy", Runtime::Native, None),
+            account("b", "agy", Runtime::Native, None),
+            account("c", "claude", Runtime::Native, None),
+            account("w", "agy", Runtime::Wsl, Some("Ubuntu")),
+        ];
+        let from_a = source("agy", Runtime::Native, None, Some("a"));
+        let ids = switch_targets(&profiles, &from_a).iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids, ["a", "b"], "only agy accounts of the same environment");
+        assert_eq!(check_continue(&from_a, &profiles[1]), Ok(()));
+        assert_eq!(check_continue(&from_a, &profiles[0]), Err(SessionIdentity::SAME_ACCOUNT));
+        assert_eq!(check_continue(&from_a, &profiles[3]), Err(SessionIdentity::OTHER_ENVIRONMENT));
+        assert_eq!(switch_mode(Some("agy"), true), SwitchMode::Continue);
+        assert_eq!(switch_mode(Some("agy"), false), SwitchMode::New);
+        assert!(SessionIdentity::OTHER_TOOL_UNAVAILABLE.contains("Claude and Antigravity"));
+        assert_eq!(SessionIdentity::unconfirmed("Claude"), SessionIdentity::UNCONFIRMED);
+        assert_eq!(
+            SessionIdentity::unconfirmed("Antigravity"),
+            "The account shell opened, but Antigravity has not confirmed the resumed conversation. Keep Antigravity open until it loads before switching again."
+        );
+        assert_eq!(SessionIdentity::agy_resume_hint(SESSION), format!("Run agy --conversation {SESSION} to continue."));
     }
 
     #[test]

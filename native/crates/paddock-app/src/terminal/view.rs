@@ -22,7 +22,7 @@ use gpui_kit::{
 use paddock_core::app_shortcut::{makes_text, terminal_key_bytes};
 use paddock_core::incoming::{Incoming, incoming_of};
 use paddock_core::key_encoding::{
-    ClipboardKey, KeyInput, ShortcutScheme, clipboard_key, copy_on_selection_text, paste_bytes,
+    ClipboardKey, KeyInput, ShortcutScheme, clipboard_key, copied_notice_text, copy_on_selection_text, paste_bytes,
 };
 use paddock_core::mouse_report::{
     MouseModes, MouseReport, ReportAction, ReportButton, alternate_scroll_bytes, forces_selection, mouse_report_bytes,
@@ -35,7 +35,7 @@ use paddock_core::theme::menu as menu_size;
 use paddock_core::theme::terminal as terminal_size;
 
 use crate::chrome::zpx;
-use crate::files::clipboard::{parts_of, text_of};
+use crate::files::clipboard::{parts_of, read_clipboard, text_of};
 use crate::terminal::grid::Grid;
 use crate::terminal::ime::{ImeState, SentComposition, cells_before};
 use crate::terminal::paint::{GlyphCache, PaintInfo, PaintInputs, hsla, paint_grid};
@@ -121,10 +121,18 @@ pub struct PasteImage {
 /// 제어 문자가 든 경로라 붙이지 않았다. 창이 상태 줄에 알린다.
 pub struct PasteRefused;
 
+/// 사용자가 고른 글자를 이 보기가 클립보드에 썼다(끌기 뒤 복사·전체 선택·복사 키·메뉴). 창이 상태 줄에 알린다.
+/// 프로그램이 요청한 클립보드 쓰기에는 보내지 않는다.
+pub struct Copied {
+    /// 상태 줄에 보일 안내 문장(`Copied 3 characters` 꼴).
+    pub notice: String,
+}
+
 impl EventEmitter<OpenLink> for TerminalView {}
 impl EventEmitter<Typed> for TerminalView {}
 impl EventEmitter<PasteImage> for TerminalView {}
 impl EventEmitter<PasteRefused> for TerminalView {}
+impl EventEmitter<Copied> for TerminalView {}
 
 impl TerminalView {
     /// `cache`는 글리프 모양과 그리기 버퍼로, 같은 창의 터미널 보기들이 함께 쓴다(글꼴이 같으므로).
@@ -503,7 +511,7 @@ impl TerminalView {
             cx.stop_propagation();
         } else if clipboard == Some(ClipboardKey::Copy) {
             if let Some(text) = selected {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.copy_selection(text, cx);
             }
         } else if clipboard == Some(ClipboardKey::Paste) {
             self.paste_clipboard(cx);
@@ -554,7 +562,7 @@ impl TerminalView {
         match action {
             TerminalAction::Copy => {
                 if let Some(text) = self.copy_source() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    self.copy_selection(text, cx);
                 }
             }
             TerminalAction::Paste => self.paste_clipboard(cx),
@@ -655,7 +663,7 @@ impl TerminalView {
         self.dragging = None;
         let selected = self.grid.select_all();
         if let Some(text) = copy_on_selection_text(crate::look::copy_on_selection(), true, selected) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.copy_selection(text, cx);
         }
     }
 
@@ -663,6 +671,23 @@ impl TerminalView {
     fn clear(&mut self) {
         self.dragging = None;
         self.grid.clear();
+    }
+
+    /// 프로그램이 붙여넣기 감싸기를 켰는지에 맞춰 만든 글을 붙여 넣는다. 만든 글이 비면 붙이지 않고 false다.
+    ///
+    /// 감싸기가 꺼져 있으면 글의 줄바꿈이 Enter로 간다. 글을 다듬는 때와 보내는 때 사이에 프로그램이 감싸기를 바꿔도
+    /// 어긋나지 않도록 한 번 읽은 값을 둘 다에 쓴다.
+    pub fn paste_prepared(
+        &mut self,
+        prepare: impl FnOnce(bool) -> String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let bracketed = self.grid.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let text = prepare(bracketed);
+        if !text.is_empty() {
+            self.send(paste_bytes(&text, bracketed), cx);
+        }
+        !text.is_empty()
     }
 
     /// 글자를 터미널에 붙여 넣는다(프로그램이 붙여넣기 감싸기를 켰으면 감싼다). 입력이 있었으니 선택은 풀리고 화면은 맨 아래로 돌아온다.
@@ -680,7 +705,7 @@ impl TerminalView {
         &mut self,
         cx: &mut Context<Self>,
     ) {
-        let item = cx.read_from_clipboard();
+        let item = read_clipboard(cx);
         match item.as_ref().and_then(text_of) {
             Some(text) => self.paste_text(&text, cx),
             None => match incoming_of(&item.as_ref().map(parts_of).unwrap_or_default()) {
@@ -726,8 +751,19 @@ impl TerminalView {
         // 끈 범위의 지금 글자를 고른 글자로 쥔다. 이후 다시 그리기로 강조가 사라져도 macOS Cmd+C가 이 글자를 복사한다.
         let selected = dragged.and_then(|selection| self.grid.pick(selection));
         if let Some(text) = copy_on_selection_text(crate::look::copy_on_selection(), was_selecting, selected) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.copy_selection(text, cx);
         }
+    }
+
+    /// 사용자가 고른 글자를 클립보드에 쓰고, 복사했다는 사실을 창에 알린다(`Copied`).
+    fn copy_selection(
+        &mut self,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let notice = copied_notice_text(&text);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.emit(Copied { notice });
     }
 
     /// PTY로 바이트를 보낸다. 입력이 있으면 스크롤백을 보던 화면이 맨 아래로 돌아온다.

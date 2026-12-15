@@ -58,6 +58,7 @@ pub fn is_wsl_shell(shell_path: &str) -> bool {
 /// | 6  | 앞쪽 프로세스 pid로 된 Claude sessions 기록 본문(없으면 빈 칸). 그 프로세스가 Claude인지는 명령줄로 가린다 |
 /// | 7  | 앞쪽 프로세스 pid |
 /// | 8  | 앞쪽 프로세스의 시작 tick(`/proc/<pid>/stat` 22번째 칸, 부팅 뒤 clock tick). 같은 pid의 다른 프로세스와 구분하는 표지로만 쓴다 |
+/// | 9  | 앞쪽 프로세스가 `agy`일 때만, 그 프로세스가 열어 둔 agy 대화 잠금 파일(`…/antigravity-cli/presence/<대화 ID>.lock`)의 경로를 `\x1f`로 이은 것. 그 밖은 빈 칸 |
 ///
 /// 셸에서 실행한 프로그램도 표지를 물려받으므로, 부모에게 같은 표지가 없고 터미널이 붙은 프로세스를 셸로 본다.
 /// 다른 사용자의 프로세스처럼 읽을 수 없는 항목은 조용히 건너뛴다.
@@ -86,23 +87,27 @@ pub fn script() -> String {
         "  hm=$(printf %s \"$env\" | tr '\\037' '\\n' | sed -n 's/^HOME=//p')".to_string(),
         // 기록 본문(탭·줄바꿈을 지운 한 줄)을 그대로 내보낸다. 대화형·pid 일치 판정은 읽는 쪽이 Linux 셸과 같은 규칙으로 한다.
         "  sess=$(head -c 4096 \"${cfg:-$hm/.claude}/sessions/$fg.json\" 2>/dev/null | tr -d '\\t\\r\\n')".to_string(),
-        "  printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$id\" \"$cwd\" \"$argv\" \"$env\" \"$distro\" \"$sess\" \"$fg\" \"$ticks\""
+        // agy는 열고 있는 대화마다 잠금 파일을 쥔다. 어느 파일이 대화의 것인지는 읽는 쪽이 같은 규칙으로 가린다(여기서는 경로만 모은다).
+        "  locks=''; [ \"$(cat /proc/$fg/comm 2>/dev/null)\" = agy ] && locks=$(ls -l /proc/$fg/fd 2>/dev/null | sed -n 's|.* -> \\(.*/antigravity-cli/presence/[^/]*\\.lock\\)$|\\1|p' | tr '\\n' '\\037')".to_string(),
+        "  printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$id\" \"$cwd\" \"$argv\" \"$env\" \"$distro\" \"$sess\" \"$fg\" \"$ticks\" \"$locks\""
             .to_string(),
         "done".to_string(),
     ]
     .join("\n")
 }
 
-/// WSL 안에서 에이전트 CLI에 SIGTERM을 보내는 고정 스크립트. 인자는 프로세스 번호, 터미널 표지, 시작 tick(없으면 빈 글자)이다.
-/// 그 프로세스의 환경에 이 터미널의 표지가 있고, 명령줄이 claude이고, 시작 tick이 요청과 같을 때만 신호를 보낸다(다르면 종료 코드 3).
-/// 프로세스 번호가 재사용되어 같은 번호의 다른 프로세스가 된 경우를 시작 tick이 걸러낸다.
+/// WSL 안에서 에이전트 CLI에 SIGTERM을 보내는 고정 스크립트. 인자는 프로세스 번호, 터미널 표지, 시작 tick(없으면 빈 글자), 도구 이름(`claude`·`agy`, 없으면 `claude`)이다.
+/// 그 프로세스의 환경에 이 터미널의 표지가 있고, 명령줄이 그 도구이고, 시작 tick이 요청과 같을 때만 신호를 보낸다(다르면 종료 코드 3).
+/// 프로세스 번호가 재사용되어 같은 번호의 다른 프로세스가 된 경우를 시작 tick이 걸러낸다. 모르는 도구 이름도 종료 코드 3이다.
 pub const STOP_SCRIPT: &str = r#"set -eu
 pid=$1
 marker=$2
 expected=${3:-}
+tool=${4:-claude}
+case $tool in claude|agy) ;; *) exit 3;; esac
 env_text=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null) || exit 0
 printf '%s\n' "$env_text" | grep -qxF "PADDOCK_TERMINAL=$marker" || exit 3
-tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE '(^|/)claude$' || exit 3
+tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE "(^|/)$tool\$" || exit 3
 stat=$(cat "/proc/$pid/stat" 2>/dev/null) || exit 0
 set -- ${stat##*) }
 shift 19
@@ -216,10 +221,12 @@ pub struct WslTerminal {
     pub pid: String,
     /// 앞쪽 프로세스의 시작 tick(글자). 읽지 못했으면 빈 글자.
     pub start_ticks: String,
+    /// 앞쪽 agy가 열어 둔 대화 잠금 파일 경로들. agy가 아니거나 읽지 못했으면 비어 있다.
+    pub presence_locks: Vec<String>,
 }
 
 /// 스크립트 출력을 터미널 표지별 `WslTerminal`로 바꾼다.
-/// 넷째~여덟째 칸이 없는 줄도 받고(없는 칸은 빈 값), 형식이 맞지 않는 줄은 버린다.
+/// 넷째~아홉째 칸이 없는 줄도 받고(없는 칸은 빈 값), 형식이 맞지 않는 줄은 버린다.
 ///
 /// Examples
 /// --------
@@ -244,6 +251,11 @@ pub fn parse(output: &str) -> BTreeMap<String, WslTerminal> {
                     session_record: column(5).to_string(),
                     pid: column(6).to_string(),
                     start_ticks: column(7).to_string(),
+                    presence_locks: column(8)
+                        .split('\x1f')
+                        .filter(|path| !path.is_empty())
+                        .map(str::to_string)
+                        .collect(),
                 },
             );
         }
@@ -281,6 +293,7 @@ mod tests {
             session_record: String::new(),
             pid: String::new(),
             start_ticks: String::new(),
+            presence_locks: Vec::new(),
         }
     }
 
@@ -390,6 +403,93 @@ mod tests {
         assert!(other.try_wait().unwrap().is_none());
         let _ = other.kill();
         let _ = other.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_c_agy_wsl_1_the_ninth_column_lists_the_agy_presence_locks_and_an_eight_column_line_has_none() {
+        let first = "/home/me/.gemini/antigravity-cli/presence/0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10.lock";
+        let second = "/home/me/.gemini/antigravity-cli/presence/0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a11.lock";
+        let line = format!("t1\t\tagy\x1f\tHOME=/home/me\x1f\tUbuntu\t\t55\t123\t{first}\x1f{second}\x1f\r\n");
+        assert_eq!(parse(&line)["t1"].presence_locks, [first, second]);
+        // 여덟 칸뿐인 옛 출력과 빈 아홉째 칸은 잠금이 없다.
+        assert!(parse("t1\t\tagy\x1f\tHOME=/home/me\x1f\tUbuntu\t\t55\t123\r\n")["t1"].presence_locks.is_empty());
+        assert!(parse("t1\t\tagy\x1f\tHOME=/home/me\x1f\tUbuntu\t\t55\t123\t\r\n")["t1"].presence_locks.is_empty());
+        #[cfg(target_os = "linux")]
+        read_presence_locks_with_a_real_shell();
+    }
+
+    /// 스크립트에서 잠금을 읽는 줄만 떼어 실제 sh로 돌린다: 이름이 agy인 프로세스가 열어 둔 대화 잠금 파일만 모으고,
+    /// 다른 프로그램이 같은 파일을 열어 두거나 잠금이 아닌 파일을 열어 둔 것은 모으지 않는다. 폴더 이름에 공백이 있어도 읽는다.
+    #[cfg(target_os = "linux")]
+    fn read_presence_locks_with_a_real_shell() {
+        let script = script();
+        let line = script.lines().find(|line| line.trim_start().starts_with("locks=")).expect("the locks line");
+        let dir = std::env::temp_dir().join(format!("paddock-wsl-locks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let presence = dir.join("my gemini").join("antigravity-cli").join("presence");
+        std::fs::create_dir_all(&presence).unwrap();
+        let lock = presence.join("0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10.lock");
+        let other = presence.join("notes.txt");
+        std::fs::write(&lock, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        let agy = dir.join("agy");
+        std::os::unix::fs::symlink("/bin/sleep", &agy).unwrap();
+        let plain = dir.join("plain");
+        std::os::unix::fs::symlink("/bin/sleep", &plain).unwrap();
+        // 파일을 연 채 프로그램으로 바뀌는 sh: 이름(comm)이 그 프로그램이 되고 파일 번호 9·8을 쥔다.
+        let hold = |program: &std::path::Path| {
+            std::process::Command::new("sh")
+                .args(["-c", "exec 9<\"$1\" 8<\"$2\"; exec \"$3\" 20", "sh"])
+                .arg(&lock)
+                .arg(&other)
+                .arg(program)
+                .spawn()
+                .unwrap()
+        };
+        let read = |pid: u32| {
+            let program = format!("fg={pid}; {line}\nprintf %s \"$locks\"");
+            let output = std::process::Command::new("sh").args(["-c", &program]).output().expect("run sh");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let (mut holding_agy, mut holding_plain) = (hold(&agy), hold(&plain));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(read(holding_agy.id()), format!("{}\x1f", lock.display()));
+        assert_eq!(read(holding_plain.id()), "");
+        assert_eq!(read(4_194_999), "");
+        let _ = holding_agy.kill();
+        let _ = holding_plain.kill();
+        let _ = holding_agy.wait();
+        let _ = holding_plain.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 종료 스크립트의 도구 이름 인자: agy는 이름이 agy인 프로세스에만, 인자가 없으면 claude에만 신호를 보내고 모르는 이름은 거부한다.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_c_agy_wsl_2_the_stop_script_takes_the_tool_name_and_signals_only_a_matching_process() {
+        let dir = std::env::temp_dir().join(format!("paddock-stop-agy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("agy");
+        std::os::unix::fs::symlink("/bin/sleep", &fake).unwrap();
+        let mut child = std::process::Command::new(&fake).arg("30").env(MARKER, "mk1").spawn().unwrap();
+        let pid = child.id().to_string();
+        let run = |extra: &[&str]| {
+            std::process::Command::new("sh")
+                .args(["-c", STOP_SCRIPT, "paddock-stop", &pid, "mk1", ""])
+                .args(extra)
+                .status()
+                .unwrap()
+                .code()
+        };
+        // 이름이 다른 도구(인자 없음 = claude, 모르는 이름)로는 신호를 보내지 않는다.
+        assert_eq!(run(&[]), Some(3));
+        assert_eq!(run(&["claude"]), Some(3));
+        assert_eq!(run(&["codex"]), Some(3));
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(run(&["agy"]), Some(0));
+        assert!(!child.wait().unwrap().success());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

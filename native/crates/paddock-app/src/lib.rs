@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod agent_view;
+pub mod another_ai;
 pub mod app_log;
 #[cfg(all(feature = "gui", target_os = "macos"))]
 pub mod app_menu;
@@ -48,6 +49,7 @@ pub mod settings;
 pub mod shell_choice;
 #[cfg(feature = "gui")]
 pub mod sidebar_resize;
+pub mod single_instance;
 pub mod startup;
 pub mod state_store;
 #[cfg(feature = "gui")]

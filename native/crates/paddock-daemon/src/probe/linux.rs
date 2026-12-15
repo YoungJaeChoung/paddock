@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use paddock_core::agent_account::{Runtime, parse_environ};
+use paddock_core::agy_conversation::single_presence_lock;
 
 use super::{ProbeTarget, Reading};
 
@@ -35,6 +36,27 @@ fn started_at_of(pid: u32) -> Option<u64> {
     Some(boot_seconds * 1000 + ticks * 1000 / ticks_per_second)
 }
 
+/// 앞쪽 프로세스가 agy일 때 그 프로세스가 열어 둔 대화 잠금 파일의 경로. agy가 아니거나 잠금이 정확히 하나가 아니면 None이다.
+///
+/// 이름(`comm`)이 `agy`인 프로세스만 읽는다: 다른 프로그램의 열린 파일 목록은 읽지 않는다. 대화를 바꿀 때마다 잠금이 바뀌므로 저장하지 않고 매번 읽는다.
+fn presence_lock_of(pid: u32) -> Option<String> {
+    let is_agy = std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim() == "agy");
+    let links: Vec<String> = if is_agy {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+                    .map(|target| target.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    single_presence_lock(&links)
+}
+
 fn read_one(shell_pid: u32) -> Option<Reading> {
     let foreground = foreground_pid(shell_pid)?;
     let cmdline = std::fs::read(format!("/proc/{foreground}/cmdline")).ok()?;
@@ -51,6 +73,7 @@ fn read_one(shell_pid: u32) -> Option<Reading> {
         .ok()
         .map(|path: PathBuf| path.to_string_lossy().into_owned());
     let started_at = started_at_of(foreground);
+    let presence_lock = presence_lock_of(foreground);
     (!argv.is_empty()).then_some(Reading {
         cwd,
         argv,
@@ -61,6 +84,7 @@ fn read_one(shell_pid: u32) -> Option<Reading> {
         started_at,
         start_mark: started_at,
         session_record: None,
+        presence_lock,
     })
 }
 
@@ -93,6 +117,68 @@ mod tests {
         let reading = read(&[target]).remove(&1).expect("own process");
         assert_eq!(reading.pid, Some(std::process::id()));
         assert!(reading.started_at.is_some());
+    }
+
+    /// 이름이 agy인 프로세스가 `locks`를 연 채 `sleep`하게 한다(파일 번호 9부터 거꾸로 — dash는 한 자리 번호만 받는다).
+    fn spawn_agy_holding(
+        dir: &std::path::Path,
+        locks: &[&std::path::Path],
+    ) -> std::process::Child {
+        let agy = dir.join("agy");
+        if !agy.exists() {
+            std::os::unix::fs::symlink("/bin/sleep", &agy).unwrap();
+        }
+        let redirects: String =
+            locks.iter().enumerate().map(|(index, _)| format!("{}<\"${}\" ", 9 - index, index + 2)).collect();
+        let script = format!("exec {redirects}; exec \"$1\" 20");
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &script, "sh"]).arg(&agy);
+        command.args(locks);
+        let child = command.spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        child
+    }
+
+    #[test]
+    fn test_c_agy_2_the_presence_lock_of_a_front_agy_is_read_and_only_exactly_one_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let presence = dir.path().join("gemini").join("antigravity-cli").join("presence");
+        std::fs::create_dir_all(&presence).unwrap();
+        let first = presence.join("0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10.lock");
+        let second = presence.join("0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a11.lock");
+        std::fs::write(&first, "").unwrap();
+        std::fs::write(&second, "").unwrap();
+        let read_of = |child: &std::process::Child| {
+            let target = ProbeTarget { id: 1, shell_pid: child.id(), wsl: None };
+            read(&[target]).remove(&1).expect("a reading")
+        };
+        // 잠금 하나를 쥐면 그 경로다. 쥐지 않은 파일이 디스크에 남아 있는 것(낡은 잠금)은 세지 않는다.
+        let mut one = spawn_agy_holding(dir.path(), &[&first]);
+        assert_eq!(read_of(&one).presence_lock.as_deref(), first.to_str());
+        let _ = one.kill();
+        let _ = one.wait();
+        let mut none = spawn_agy_holding(dir.path(), &[]);
+        assert_eq!(read_of(&none).presence_lock, None, "stale lock files alone are not a conversation");
+        let _ = none.kill();
+        let _ = none.wait();
+        // 서로 다른 잠금을 둘 쥐면 어느 쪽이 지금의 대화인지 모르므로 None이다.
+        let mut both = spawn_agy_holding(dir.path(), &[&first, &second]);
+        assert_eq!(read_of(&both).presence_lock, None);
+        let _ = both.kill();
+        let _ = both.wait();
+        // agy가 아닌 프로그램이 같은 잠금을 쥐어도 읽지 않는다.
+        let plain = dir.path().join("plain");
+        std::os::unix::fs::symlink("/bin/sleep", &plain).unwrap();
+        let mut other = std::process::Command::new("sh")
+            .args(["-c", "exec 9<\"$2\"; exec \"$1\" 20", "sh"])
+            .arg(&plain)
+            .arg(&first)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(read_of(&other).presence_lock, None);
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     #[test]

@@ -1,0 +1,14 @@
+# 답 돌려받기 연결: 선택한 터미널(의견을 받은 쪽으로 위장한 claude)에 연결을 걸면 상태 글의 탭 줄에 link=가 붙고,
+# 대화 기록을 찾을 수 없는 위장 터미널이라 `Send selection to …` 단추가 보인다. 연결은 `act anotherlink 원래터미널번호 도구 표지`로 건다.
+# `act anotherback`은 터미널에서 고른 글이 있을 때만 원래 터미널로 글을 들고(held=answer:글자 수), 연결을 끝낸다. 상태 글에는 본문이 없고 글자 수만 있다.
+waittabs 1 @30000
+send unset HISTFILE; mkdir -p /tmp/paddock-fake && ln -sf /bin/bash /tmp/paddock-fake/claude && export PATH=/tmp/paddock-fake:$PATH\r
+send echo READY-1\r
+waitline READY-1 @20000
+send claude -c 'printf "\\033[?2004h"; read -r line; sleep 120'\r
+waitstate program=claude @20000
+act anotherlink 1 claude paddock-0000abcd
+waitstate link=ready:0 @10000
+state link-built
+shot link-built
+quit

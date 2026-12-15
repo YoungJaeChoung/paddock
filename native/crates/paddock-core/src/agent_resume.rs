@@ -27,6 +27,7 @@ impl AgentResume {
 /// 이어 열 수 있는 에이전트 대화 하나.
 ///
 /// `config_dir`는 에이전트를 계정 폴더 환경 변수로 지정해 실행했을 때만 있다. 같은 폴더로 이어 열어야 같은 대화를 찾는다.
+/// agy는 환경 변수가 아니라 `--gemini_dir` 인자로 계정 폴더를 정하므로, 그 폴더가 기본 폴더(`<홈>/.gemini`)가 아닐 때만 채운다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConversation {
     pub provider: String,

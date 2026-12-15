@@ -1,6 +1,6 @@
 ﻿# 사용: restore-run.ps1 -Exe <paddock-app.exe> -Out <결과 폴더> -HomeDir <임시 사용자 폴더> -Mode stop|kill|reboot|never [-Offscreen]
 # 되살리기 시나리오(야간이 아니라 화면 밖 실행): 앱을 한 번 띄워 터미널을 만들고, 데몬이 사라지게 만든 뒤 앱을 다시 띄워 되살아나는지 본다.
-#   stop   앱의 종료 묻기에서 Stop all and quit (데몬 종료 요청)
+#   stop   앱의 종료 묻기에서 Stop all and quit (데몬 종료 요청). 사용자가 끝낸 터미널이므로 되살아나지 않고 옛 기록 폴더(terminal-history)가 지워진다
 #   kill   데몬만 강제 종료한 뒤 앱을 끝낸다
 #   reboot 앱을 먼저, 이어서 데몬을 강제 종료한다(컴퓨터가 다시 켜진 것과 같다)
 #   never  restoreOnRestart=never 설정으로 같은 일을 했을 때 아무것도 되살아나지 않는다
@@ -66,12 +66,19 @@ Set-Content (Join-Path $stale '1.json') '{}'
 (Get-Item $stale).LastWriteTime = (Get-Date).AddDays(-15)
 
 # 2단계: 앱을 다시 띄워 되살아나는지 본다(화면 캡처는 automation-run.ps1이 한다).
-$after = if ($Mode -eq 'never') { 'restore-after-never.script' } else { 'restore-after.script' }
+$after = switch ($Mode) { 'never' { 'restore-after-never.script' } 'stop' { 'restore-after-stop.script' } default { 'restore-after.script' } }
 & (Join-Path $here 'automation-run.ps1') -Exe $Exe -Script (Join-Path $here "cases\$after") -Out "$Out\phase2" -HomeDir $HomeDir -TimeoutSec 150 -Offscreen:$Offscreen
 Log "stale folder exists after phase2: $(Test-Path $stale)"
 # 되살린 화면 판정: 이전 화면(BACKMARK)·안내 줄·이어하기 명령이 새 터미널의 화면 또는 스크롤백에 있는지(Windows는 셸이 시작하며 화면을 지워 이전 화면이 스크롤백으로 밀린다).
+# stop 모드는 반대로 이전 화면이 없어야 하고(dump-stop.txt), 옛 데몬의 기록 폴더가 지워져 있어야 한다.
+$dumpStop = Join-Path $Out 'phase2\dump-stop.txt'
+if ($Mode -eq 'stop' -and (Test-Path $dumpStop)) {
+    $text = Get-Content $dumpStop -Raw
+    foreach ($needle in 'BACKMARK','Previous shell ended. Screen restored') { Log "dump has [$needle]: $($text.Contains($needle)) (expected False)" }
+    Log "old history folders left: $((Get-ChildItem (Join-Path $native 'terminal-history') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'stale-daemon' }).Count) (expected: only the new daemon's, none of phase 1's)"
+}
 $dump = Join-Path $Out 'phase2\dump-restored.txt'
-if (Test-Path $dump) {
+if ($Mode -ne 'stop' -and (Test-Path $dump)) {
     $text = Get-Content $dump -Raw
     foreach ($needle in 'BACKMARK','Previous shell ended. Screen restored','claude --resume 0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10') { Log "dump has [$needle]: $($text.Contains($needle))" }
 }

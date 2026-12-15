@@ -449,16 +449,19 @@ pub fn account_terminal_spec(input: &AccountLaunchInput) -> Result<Launch, Launc
     }
     let mut cli_arguments: Vec<String> = input.permissions.flags(provider).iter().map(ToString::to_string).collect();
     if let Some(resume) = input.resume {
-        // 대화를 짚는 이어 열기는 Claude만, 폴더의 가장 최근 대화 이어 열기는 agy만 받는다.
+        // 대화 파일 경로로 짚는 이어 열기는 Claude만, 대화 식별자로 짚는 이어 열기는 Claude와 agy만,
+        // 폴더의 가장 최근 대화 이어 열기는 agy만 받는다.
         let is_supported = match resume {
-            Resume::SessionId(_) | Resume::TranscriptPath(_) => provider == "claude",
+            Resume::TranscriptPath(_) => provider == "claude",
+            Resume::SessionId(_) => provider == "claude" || provider == "agy",
             Resume::Latest => provider == "agy",
         };
         ensure(is_supported, LaunchError::ResumeTool)?;
         resume.check()?;
-        match resume.argument() {
-            Some(value) => cli_arguments.extend(["--resume".to_string(), value.to_string()]),
-            None => cli_arguments.push("--continue".to_string()),
+        match (resume.argument(), provider) {
+            (Some(value), "agy") => cli_arguments.extend(["--conversation".to_string(), value.to_string()]),
+            (Some(value), _) => cli_arguments.extend(["--resume".to_string(), value.to_string()]),
+            (None, _) => cli_arguments.push("--continue".to_string()),
         }
     }
     let mut env_remove: Vec<String> = AUTH_ENV.iter().map(ToString::to_string).collect();
@@ -750,8 +753,9 @@ mod tests {
         let script = rcfile_script(&account_terminal_spec(&request).unwrap());
         assert!(script.contains("'--continue'"), "{script}");
         assert!(!script.contains("--resume"), "{script}");
-        let session = Resume::SessionId(SESSION.to_string());
-        request.resume = Some(&session);
+        // 대화 파일 경로로 짚는 이어 열기는 agy에 없다(식별자로 짚는 이어 열기는 다음 시험).
+        let path = Resume::TranscriptPath("/tmp/x.jsonl".to_string());
+        request.resume = Some(&path);
         assert_eq!(account_terminal_spec(&request).unwrap_err(), LaunchError::ResumeTool);
         for other in ["claude", "codex"] {
             let profile = profile(other, Runtime::Native);
@@ -759,6 +763,25 @@ mod tests {
             request.resume = Some(&latest);
             assert_eq!(account_terminal_spec(&request).unwrap_err(), LaunchError::ResumeTool, "{other}");
         }
+    }
+
+    #[test]
+    fn test_c_agy_3_agy_resumes_a_conversation_by_its_identifier_with_conversation_and_never_with_resume() {
+        let agy = profile("agy", Runtime::Native);
+        let mut request = input(&agy, "/tmp/account", "/tmp/work", false);
+        let session = Resume::SessionId(SESSION.to_string());
+        request.resume = Some(&session);
+        let script = rcfile_script(&account_terminal_spec(&request).unwrap());
+        assert!(script.contains(&format!("'--conversation' '{SESSION}'")), "{script}");
+        assert!(!script.contains("--resume") && !script.contains("--continue"), "{script}");
+        let bad = Resume::SessionId("../x".to_string());
+        request.resume = Some(&bad);
+        assert_eq!(account_terminal_spec(&request).unwrap_err(), LaunchError::InvalidSessionId);
+        // codex는 식별자로 이어 열 수 없고, claude는 지금처럼 --resume이다.
+        let codex = profile("codex", Runtime::Native);
+        let mut other = input(&codex, "/tmp/account", "/tmp/work", false);
+        other.resume = Some(&session);
+        assert_eq!(account_terminal_spec(&other).unwrap_err(), LaunchError::ResumeTool);
     }
 
     #[test]

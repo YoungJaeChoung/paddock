@@ -3,6 +3,7 @@
 //! 규칙(검사·실행 명세)은 core의 `account_profile`·`account_launch`가 쥐고, 이 모듈은 파일과 화면을 다룬다.
 //! 항목·문구를 정하는 순수 부분은 항상 빌드되고, 그리기는 `gui` 기능일 때만 빌드된다.
 
+pub mod conversation_copy;
 #[cfg(feature = "gui")]
 pub mod dialog;
 pub mod launch;

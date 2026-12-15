@@ -87,7 +87,7 @@ use crate::work::repo_read::RepoReader;
 use crate::work::terminal_row::RowTarget;
 use crate::workspace::{TabRef, Workspace};
 
-gpui_kit::actions!(paddock_window, [StepPreviousTab, StepNextTab, SearchInFolderFromEditor]);
+gpui_kit::actions!(paddock_window, [StepPreviousTab, StepNextTab, SearchInFolderFromEditor, StartAnotherAi]);
 
 /// 텍스트 보기 편집기가 쥔 `Ctrl+←/→`(단어 이동)를 앱의 탭 이동으로 되돌리는 키 연결을 등록한다. 앱 시작 때 한 번 부른다.
 ///
@@ -102,6 +102,8 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         gpui_kit::KeyBinding::new("tab", gpui_kit::NoAction, Some("Terminal")),
         gpui_kit::KeyBinding::new("shift-tab", gpui_kit::NoAction, Some("Terminal")),
+        // Use another AI 창의 글 칸에서 Ctrl+Enter(macOS는 Cmd+Enter)는 줄바꿈 대신 보내기다. 그냥 Enter는 글 칸의 줄바꿈이다.
+        gpui_kit::KeyBinding::new("secondary-enter", StartAnotherAi, Some("AnotherAiDialog > Input")),
     ]);
     match ShortcutScheme::NATIVE {
         ShortcutScheme::Ctrl => cx.bind_keys([
@@ -124,6 +126,9 @@ const AGENT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// 키보드로 탭을 옮긴 뒤 선택한 탭을 보이게 하는 스크롤을 다시 적용하는 시간.
 const REVEAL_SETTLE: Duration = Duration::from_millis(400);
+
+/// 복사 안내(`Copied N characters`)를 상태 줄에 보이는 시간.
+const COPY_NOTICE_DURATION: Duration = Duration::from_secs(2);
 
 /// 종료 때 `KILL` 요청이 데몬 쪽으로 쓰이기를 기다리는 최대 시간.
 const KILL_FLUSH_WAIT: Duration = Duration::from_secs(2);
@@ -304,6 +309,8 @@ pub struct WorkWindow {
     pub(crate) note_input: Option<Entity<InputState>>,
     /// 열려 있는 파일 빠른 열기(닫으면 색인과 함께 버린다).
     pub(crate) quick_open: Option<crate::quick_open::QuickOpenState>,
+    /// Use another AI 창. 창이 열려 있는 동안만 있다.
+    pub(crate) another_ai: Option<crate::another_ai::dialog::UseAnotherAiState>,
     /// 바꾸기를 보낸 뒤 결과를 기다리는 동안, 저장하지 않아 건너뛴 파일의 이름(결과 문장에 덧붙인다).
     pub(crate) replace_skipped: Vec<String>,
     /// 이름 바꾸기 명령을 보내고 결과를 기다리는 항목의 옛 경로(그 안의 파일은 이 동안 저장하지 않는다 — 옛 경로에 파일이 다시 생기지 않게).
@@ -372,12 +379,23 @@ pub struct WorkWindow {
     pub(crate) daemon_outdated: bool,
     /// 사용자가 종료를 정했다. 창 닫기 요청이 다시 묻지 않고 닫는다.
     quit_confirmed: bool,
+    /// 사용자가 Stop all로 모든 터미널을 끝내기로 했다. 이후 어떤 저장도 이 표시를 지우지 않도록 창이 쥐고, 저장할 때마다 state.json에 함께 적는다.
+    stopped_by_user: bool,
     /// 마지막으로 실패한 동작을 알리는 문장.
     pub(crate) status: Option<String>,
+    /// 터미널에서 글자를 복사했다는 안내와 그 안내의 세대 번호. `status`(오류·경고)와 따로 두어 서로 덮어쓰지 않는다.
+    /// 새 복사가 오면 세대 번호가 올라, 앞 복사의 타이머가 새 안내를 지우지 못한다.
+    copy_notice: Option<(u64, String)>,
+    /// 마지막으로 낸 복사 안내의 세대 번호.
+    copy_notice_generation: u64,
     /// 에이전트 완료 알림의 미확인 표시와 소리 쿨다운.
     pub(crate) done: DoneNotice,
     /// 탭마다 마지막으로 반영한 상태 번호. 번호가 달라진 탭이 있을 때만 다시 그린다.
     seen_state_versions: BTreeMap<u32, u32>,
+    /// 다른 터미널에서 온 글: 터미널 번호마다 붙일 때를 기다리며 들고 있는 글(메모리에만 둔다).
+    pub(crate) held: crate::another_ai::held::HeldTexts,
+    /// 의견을 물은 대상 터미널마다 답을 돌려받을 연결.
+    pub(crate) links: crate::another_ai::link::Links,
     /// 완료 알림의 시각 기준(밀리초).
     started: Instant,
     /// 탭 묶음(칸 열)마다의 가로 스크롤 상태. 번호는 묶음 번호이고, 칸 위 탭 줄은 1000 이상이다.
@@ -393,6 +411,10 @@ pub struct WorkWindow {
     pub(crate) body_size: Rc<Cell<(f32, f32)>>,
     /// 탭 줄이 마지막으로 쓴 본문 크기. 잰 크기와 달라지면 다시 그린다.
     body_size_used: Cell<(f32, f32)>,
+    /// 그리는 동안 잰 탭 줄 오른쪽 단추 묶음(계정·가지·칸 나누기 등)의 폭(화면 크기 단위). 아직 못 쟀으면 None.
+    pub(crate) right_buttons_width: Rc<Cell<Option<f32>>>,
+    /// 탭 줄이 마지막으로 쓴 오른쪽 단추 묶음 폭. 잰 폭과 달라지면 다시 그린다.
+    right_buttons_width_used: Cell<Option<f32>>,
     /// 마지막으로 그렸을 때의 창 크기. `body_size`는 그 그리기에서 잰 값이라, 창 크기가 달라졌으면 낡았다.
     rendered_viewport: Cell<(f32, f32)>,
     /// 끌고 있는 칸 경계.
@@ -491,6 +513,7 @@ impl WorkWindow {
             notes: Vec::new(),
             note_input: None,
             quick_open: None,
+            another_ai: None,
             replace_skipped: Vec::new(),
             renaming: Vec::new(),
             closed_while_saving: HashSet::new(),
@@ -536,9 +559,14 @@ impl WorkWindow {
             breakaway_denied: false,
             daemon_outdated: false,
             quit_confirmed: false,
+            stopped_by_user: false,
             status: None,
+            copy_notice: None,
+            copy_notice_generation: 0,
             done: DoneNotice::default(),
             seen_state_versions: BTreeMap::new(),
+            held: crate::another_ai::held::HeldTexts::default(),
+            links: crate::another_ai::link::Links::default(),
             started: Instant::now(),
             tab_scrolls: RefCell::new(BTreeMap::new()),
             reveal_selected: Cell::new(false),
@@ -546,6 +574,8 @@ impl WorkWindow {
             last_overflow: RefCell::new(Vec::new()),
             body_size: Rc::new(Cell::new((0.0, 0.0))),
             body_size_used: Cell::new((0.0, 0.0)),
+            right_buttons_width: Rc::new(Cell::new(None)),
+            right_buttons_width_used: Cell::new(None),
             rendered_viewport: Cell::new((0.0, 0.0)),
             divider_drag: None,
             // 자동 점검의 화면 밖 창은 사용자가 저장한 폭을 쓰지 않는다(점검 결과가 사용자의 설정에 흔들리지 않게).
@@ -762,6 +792,11 @@ impl WorkWindow {
                 changed = true;
             }
         }
+        if self.pump_held(&watching, cx) {
+            changed = true;
+        }
+        self.pump_links(cx);
+        self.pump_another_ai(cx);
         if self.layout_measures_changed() {
             changed = true;
         }
@@ -925,7 +960,7 @@ impl WorkWindow {
         self.usage.items
     }
 
-    /// 본문 크기나 탭 줄 넘침 모양이 마지막으로 그린 것과 달라졌는지. 둘 다 그린 뒤에야 알 수 있어, 달라졌으면 한 번 더 그린다.
+    /// 본문 크기·탭 줄 오른쪽 단추 묶음 폭·탭 줄 넘침 모양이 마지막으로 그린 것과 달라졌는지. 모두 그린 뒤에야 알 수 있어, 달라졌으면 한 번 더 그린다.
     ///
     /// 스크롤 위치는 건드리지 않는다 — 사용자가 옮긴 탭 줄이 주기 갱신 때 되돌아가지 않는다.
     fn layout_measures_changed(&self) -> bool {
@@ -940,7 +975,9 @@ impl WorkWindow {
             .collect();
         let overflow_changed = *self.last_overflow.borrow() != overflow;
         *self.last_overflow.borrow_mut() = overflow;
-        overflow_changed || self.body_size.get() != self.body_size_used.get()
+        overflow_changed
+            || self.body_size.get() != self.body_size_used.get()
+            || self.right_buttons_width.get() != self.right_buttons_width_used.get()
     }
 
     /// 키보드로 탭을 옮긴 직후라 이번 그리기에서 선택한 탭을 보이게 스크롤해야 하는지.
@@ -1120,6 +1157,26 @@ impl WorkWindow {
             cx.notify();
         })
         .detach();
+        // 복사 안내는 상태 줄에 `COPY_NOTICE_DURATION` 동안만 보인다. 그 사이 새 복사가 오면 새 안내가 제 시간을 다시 채운다.
+        cx.subscribe_in(&view, window, |this, _view, event: &crate::terminal::view::Copied, window, cx| {
+            this.copy_notice_generation += 1;
+            let generation = this.copy_notice_generation;
+            this.copy_notice = Some((generation, event.notice.clone()));
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(COPY_NOTICE_DURATION).await;
+                this.update(cx, |this, cx| {
+                    let is_current = matches!(&this.copy_notice, Some((shown, _)) if *shown == generation);
+                    if is_current {
+                        this.copy_notice = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        })
+        .detach();
         // 터미널로 글자가 나가면(입력 방식 경로 포함) 탭 줄 초점은 풀린다.
         cx.subscribe_in(&view, window, |this, _view, _event: &crate::terminal::view::Typed, _window, cx| {
             this.files.focus_event(paddock_core::file_tree::ListFocusEvent::TextTyped);
@@ -1175,6 +1232,8 @@ impl WorkWindow {
         }
         self.done.forget(id);
         self.seen_state_versions.remove(&id);
+        self.forget_held(id);
+        self.links.forget_terminal(id);
     }
 
     /// 새 터미널을 `place`에 소속시켜 탭으로 더하고 선택한다.
@@ -1250,6 +1309,7 @@ impl WorkWindow {
         state.work_collapsed = !self.work_expanded;
         state.files_collapsed = !self.files.files_expanded;
         state.usage_selection = self.usage.selection_to_store();
+        state.stopped_by_user = self.stopped_by_user;
         state
     }
 
@@ -1416,6 +1476,22 @@ impl WorkWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_terminal_then(want, place, split, |_, _, _, _| {}, window, cx);
+    }
+
+    /// `open_terminal_arranged`와 같되 터미널이 열려 탭이 된 뒤 `on_done`이 새 터미널 번호로 한 번 불린다. 열기에 실패하면 번호 없이(None) 불린다.
+    /// 다른 터미널로 보낼 글을 새 터미널에 맡기는 쪽이 쓴다. 데몬이 아직 준비되지 않아 열기를 시작하지 못하면 상태 줄에 알리고
+    /// `on_done`은 부르지 않으며 false를 돌려준다.
+    pub(crate) fn open_terminal_then(
+        &mut self,
+        want: Want,
+        place: NewPlace,
+        split: Option<Orientation>,
+        on_done: impl FnOnce(&mut Self, Option<u32>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_started = self.daemon_exe_if_ready().is_some();
         if let (Some(daemon_exe), Phase::Ready) = (self.daemon_exe.clone(), &self.phase) {
             self.status = None;
             // 계정 터미널은 `Claude · Main`처럼 자기 이름을 갖고, 일반 터미널은 `terminal N`이 붙는다.
@@ -1425,20 +1501,29 @@ impl WorkWindow {
                 let _ = this.update_in(cx, |this, window, cx| {
                     match result {
                         Ok(session) => {
+                            let id = session.id;
                             this.add_new_tab(&place, split, session, window, cx);
                             if let (Some(title), Some(id)) = (title, this.workspace.selected()) {
                                 this.workspace.rename(id, &title);
                             }
                             this.focus_selected(window, cx);
                             this.persist();
+                            on_done(this, Some(id), window, cx);
                         }
-                        Err(error) => this.status = Some(format!("Could not open a terminal: {error}")),
+                        Err(error) => {
+                            this.status = Some(format!("Could not open a terminal: {error}"));
+                            on_done(this, None, window, cx);
+                        }
                     }
                     cx.notify();
                 });
             })
             .detach();
+        } else {
+            self.status = Some("Paddock is still starting. Try again in a moment.".to_string());
+            cx.notify();
         }
+        is_started
     }
 
     /// Work 머리의 ＋·▾: 새 Unassigned 묶음을 `environment`(없으면 기본 환경)로 홈에서 연다.
@@ -2251,6 +2336,8 @@ impl WorkWindow {
             self.close_detached_window(id, cx);
             self.done.forget(id);
             self.seen_state_versions.remove(&id);
+            self.forget_held(id);
+            self.links.forget_terminal(id);
             // 같은 묶음에 머물면(닫은 것이 선택한 터미널이든 시작 터미널이든) 파일 탭이 활성인 채로 둔다.
             self.settle_active(before, false);
             self.prune_file_views();
@@ -2288,9 +2375,12 @@ impl WorkWindow {
 
     /// 모든 터미널을 끝내도록 데몬에 종료를 요청한다. 앱이 곧 끝나므로 요청이 데몬에 쓰이기를 기다린다.
     ///
-    /// 터미널을 하나씩 닫는 요청(`KILL`)이 아니라 데몬 종료를 쓴다: 사용자가 닫은 터미널은 기록이 지워지지만 종료로 끝난 터미널은
-    /// 기록이 남아, 다음에 앱을 열면 같은 폴더·같은 대화로 되살아난다. 되살릴 때 쓰도록 탭 상태를 먼저 저장하고, 이후 탭을 비워 저장하지 않는다.
+    /// 터미널을 하나씩 닫는 요청(`KILL`)이 아니라 데몬 종료를 쓴다: 터미널마다 닫는 요청을 보내는 것보다 한 번에 끝나고,
+    /// 앱이 곧 끝나도 요청 하나만 데몬에 쓰이면 된다. 데몬 종료는 터미널 기록(화면·실행 정보)을 남기므로, 사용자가 끝낸 터미널이
+    /// 다음 시작에 되살아나지 않도록 state.json에 `stopped_by_user` 표시를 먼저 저장한다. 다음 시작이 이 표시를 보고 기록 폴더를 지운다.
+    /// 표시는 창이 쥐어, 종료 중 다른 저장이 일어나도 지워지지 않는다. 종료 요청이 실패해 같은 데몬이 살아 있으면 표시와 무관하게 그 터미널에 다시 붙는다.
     fn stop_all(&mut self) {
+        self.stopped_by_user = true;
         self.persist();
         if let Some(tab) = self.workspace.tabs().first() {
             request_shutdown(&tab.content.session.outbox, KILL_FLUSH_WAIT);
@@ -2425,6 +2515,12 @@ impl WorkWindow {
                 } else {
                     self.cancel_overlay(window, cx);
                 }
+                cx.stop_propagation();
+            }
+        } else if self.overlay == Overlay::UseAnotherAi {
+            // Use another AI 창: 보낼 곳 목록이 열려 있으면 ↑·↓·Home·End·Enter·Esc는 목록이 받고, 닫혀 있으면 Esc만 창을 닫는다.
+            // 나머지 키와 Enter(줄바꿈)는 글 칸이 받는다.
+            if self.another_ai_key(key, modifiers.secondary(), window, cx) {
                 cx.stop_propagation();
             }
         } else if self.overlay == Overlay::QuickOpen {
@@ -2619,6 +2715,7 @@ impl WorkWindow {
             strip_body_size(measured, self.rendered_viewport.replace(viewport_now), viewport_now, estimate);
         let geometry = StripGeometry { width, height, file_width };
         self.body_size_used.set(self.body_size.get());
+        self.right_buttons_width_used.set(self.right_buttons_width.get());
         let layout = self.workspace.view_layout();
         let terminal_area = match &layout {
             Some(layout) => pane_area(self, layout, geometry, self.body_size.clone(), cx),
@@ -2660,13 +2757,19 @@ impl WorkWindow {
             Repo::Unavailable(message) => Some(message.clone()),
             _ => None,
         };
-        let problem = if self.breakaway_denied {
+        let status_problem = if self.breakaway_denied {
             Some("Terminals will stop when Paddock closes".to_string())
         } else {
-            self.status.clone().or(git_problem)
+            self.status.clone()
         };
-        let is_problem = problem.is_some();
-        let status_text = problem.or_else(|| {
+        // 왼쪽 메시지의 우선순위는 오류·경고(`status`) → 복사 안내 → git 문제다. 복사 안내는 문제가 아니라 경고 색을 쓰지 않는다.
+        let (message, is_problem) = match (status_problem, self.copy_notice.as_ref(), git_problem) {
+            (Some(problem), _, _) => (Some(problem), true),
+            (None, Some((_, notice)), _) => (Some(notice.clone()), false),
+            (None, None, Some(problem)) => (Some(problem), true),
+            (None, None, None) => (None, false),
+        };
+        let status_text = message.or_else(|| {
             let tab = self.workspace.selected().and_then(|id| self.workspace.tab(id))?;
             let state = tab.content.session.grid.shared.state.lock().ok().and_then(|state| state.clone());
             Some(crate::agent_view::status_scope_text(state.as_ref()))
@@ -2714,11 +2817,11 @@ impl WorkWindow {
                         div()
                             .id("status-remote")
                             .h_full()
-                            .px(zpx(6.0))
+                            .px(zpx(paddock_core::theme::status_bar::REMOTE_PADDING_X))
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(zpx(5.0))
+                            .gap(zpx(paddock_core::theme::status_bar::REMOTE_GAP))
                             .cursor_pointer()
                             .hover(|style| style.bg(gpui_kit::rgba(colors().status_hover_bg)))
                             .tooltip(crate::usage::bar::tooltip("Open Remote access".to_string()))
@@ -2729,7 +2832,13 @@ impl WorkWindow {
                                     this.open_remote(window, cx);
                                 }),
                             )
-                            .child(div().w(zpx(6.0)).h(zpx(6.0)).rounded(zpx(3.0)).bg(hsla(dot_color)))
+                            .child(
+                                div()
+                                    .w(zpx(paddock_core::theme::status_bar::REMOTE_DOT_SIZE))
+                                    .h(zpx(paddock_core::theme::status_bar::REMOTE_DOT_SIZE))
+                                    .rounded(zpx(paddock_core::theme::status_bar::REMOTE_DOT_RADIUS))
+                                    .bg(hsla(dot_color)),
+                            )
                             .child(label)
                     }))
                     .children(crate::usage::bar::usage_elements(self, &usage_groups, usage_mode, cx))

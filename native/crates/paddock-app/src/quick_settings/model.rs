@@ -23,10 +23,10 @@ pub const INTERFACE_FONT_CANDIDATES: [&str; 8] = [
 
 /// 쓰는 데몬이 앱의 것과 실행 파일만 다를 때(`outdated`) 패널 맨 아래에 보이는 안내. 아니면 None이다.
 ///
-/// 데몬 쪽 수정은 터미널이 모두 닫히고 새 데몬이 뜬 뒤에야 반영되므로, 바로 바꾸는 길인 `Quit and Stop All Terminals`를 가리킨다.
+/// 데몬 쪽 수정은 터미널이 모두 닫히고 새 데몬이 뜬 뒤에야 반영되므로, 바로 바꾸는 길인 `Quit and Stop All Terminals`를 가리키되, 그렇게 끝낸 터미널은 되살리지 않는다는 점도 함께 알린다.
 pub fn outdated_daemon_hint(outdated: bool) -> Option<&'static str> {
     outdated
-        .then_some("Using the previous terminal daemon until all terminals close (quit with Stop All to switch now)")
+        .then_some("Using the previous terminal daemon until all terminals close. Quit and Stop All switches now, but won't restore those terminals.")
 }
 
 /// 패널의 줄 하나.
@@ -133,7 +133,7 @@ impl Row {
             Self::MemoryNoticeMinimumMb => "Tells agents below this much free memory",
             Self::AgentStatus => "Claude started after the change, WSL terminals",
             Self::WslClaudeLauncher => "Regular WSL terminals, ~/.bashrc line",
-            Self::QuitAndStopAll => "Ends every terminal, then quits",
+            Self::QuitAndStopAll => "Ends every terminal for good, then quits",
         }
     }
 }
@@ -316,6 +316,7 @@ mod tests {
         let hint = outdated_daemon_hint(true).expect("hint for an outdated daemon");
         assert!(hint.starts_with("Using the previous terminal daemon"), "{hint}");
         assert!(hint.contains("Stop All"), "{hint}");
+        assert!(hint.contains("won't restore"), "{hint}");
     }
 
     #[test]

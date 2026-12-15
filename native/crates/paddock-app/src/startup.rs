@@ -359,6 +359,22 @@ mod tests {
     }
 
     #[test]
+    fn test_the_stop_all_mark_is_ignored_when_the_same_daemon_is_still_alive() {
+        // 종료 요청이 실패해 데몬이 남았다면, 표시가 있어도 살아 있는 터미널에 다시 붙는다.
+        let _home = TempHome::new();
+        let _cleanup = DaemonCleanup;
+        let exe = daemon_exe();
+        let first = open_shell(&exe);
+        let mut state = folder_state(daemon_id(), &[(&first, "/tmp", "build")]);
+        state.stopped_by_user = true;
+        state_store::save(&state).unwrap();
+        let restored = open(&exe);
+        assert_eq!(restored.terminals.len(), 1);
+        assert_eq!(restored.terminals[0].session.shell_pid, first.shell_pid, "attached to the live terminal");
+        assert_eq!(restored.work.name_of(first.id), Some("build"));
+    }
+
+    #[test]
     fn test_live_terminals_missing_from_state_are_adopted_into_one_group_and_unknown_saved_ids_dropped() {
         let _home = TempHome::new();
         let _cleanup = DaemonCleanup;

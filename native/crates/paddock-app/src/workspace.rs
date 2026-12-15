@@ -970,6 +970,8 @@ impl<T> Workspace<T> {
             work_collapsed: false,
             files_collapsed: false,
             usage_selection: Default::default(),
+            // 사용자가 끝낸 표시는 창이 쥐고 저장할 때 채운다(평소 저장은 거짓).
+            stopped_by_user: false,
         }
     }
 }

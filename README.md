@@ -38,9 +38,11 @@ Pick an account from the account button at the top right and **New conversation�
 
 ![Top: Claude · Personal is at 91% of its 5-hour usage and New conversation… lists the accounts to open a new terminal with. Bottom: a new Claude · Work tab with a fresh conversation next to the Personal tab](docs/accounts-new.png)
 
-#### 4-2. Continue the same conversation (Claude)
+#### 4-2. Continue the same conversation (Claude, Antigravity)
 
-**Pick another Claude account instead and the same tab continues the same conversation under it.** A request Claude was still answering must be sent again. Codex isn't supported yet: in our tests its sub-agents didn't carry over to another account, so for Codex use 4-1 and `codex resume` reopens the old conversation.
+**Pick another Claude account instead and the same tab continues the same conversation under it.** A request Claude was still answering must be sent again.
+
+**Antigravity works the same way, with one extra step: Paddock copies the conversation to the other account.** Antigravity keeps conversations inside each account's own folder, so after the old Antigravity has stopped Paddock copies that conversation (its history and the files it made) into the chosen account's folder, then reopens it there with `agy --conversation`. Your original is never changed, and nothing is copied while the chosen account has this conversation open or a newer copy of it; the chosen account must already be signed in. If the chosen account already has an older copy, it is replaced and the old copy is kept in that account's `paddock-transfer` folder (one generation). Sign-in tokens are never copied. This works on Linux and in WSL accounts, not for Windows-native Antigravity. Codex isn't supported yet: in our tests its sub-agents didn't carry over to another account, so for Codex use 4-1 and `codex resume` reopens the old conversation.
 
 ![Top: Claude · Personal is at 91% of its 5-hour usage and the Accounts menu offers Claude · Work to continue this conversation. Bottom: the same tab now runs under Work with the same conversation and 12% used](docs/accounts-continue.png)
 

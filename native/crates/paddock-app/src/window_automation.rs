@@ -136,6 +136,17 @@ impl WorkWindow {
                         folder: self.workspace.work().folder_of(tab.id).map(str::to_string),
                         group: self.workspace.work().group_of(tab.id),
                         place: if self.workspace.is_detached(tab.id) { "detached" } else { "main" },
+                        held: self
+                            .held
+                            .get(tab.id)
+                            .map(|held| format!("{}:{}", held.kind.noun(), held.text.chars().count())),
+                        link: self.links.get(tab.id).map(|link| {
+                            if link.is_unreadable {
+                                "unreadable".to_string()
+                            } else {
+                                format!("ready:{}", link.n_turns_ready)
+                            }
+                        }),
                     })
                     .collect(),
                 selected: self.workspace.selected(),
@@ -789,6 +800,76 @@ impl WorkWindow {
                 self.open_new_terminal_menu(place, position, false, window, cx);
             }
             ["pickermenu"] => self.open_account_picker(position, window, cx),
+            ["anotherhold", kind, provider, rest @ ..] => {
+                let is_new = rest.first() == Some(&"new");
+                let text = rest.iter().skip(usize::from(is_new)).copied().collect::<Vec<_>>().join(" ");
+                let kind = match *kind {
+                    "handover" => crate::another_ai::held::HeldKind::Handover,
+                    "answer" => crate::another_ai::held::HeldKind::Answer,
+                    _ => crate::another_ai::held::HeldKind::Question,
+                };
+                if let Some(id) = self.workspace.selected() {
+                    let held = crate::another_ai::held::Held::new(
+                        text,
+                        kind,
+                        "origin".to_string(),
+                        (*provider).to_string(),
+                        is_new,
+                    );
+                    self.held.hold(id, held);
+                    cx.notify();
+                }
+            }
+            ["anotherpaste"] => {
+                if let Some(id) = self.workspace.selected() {
+                    self.paste_held(id, cx);
+                }
+            }
+            ["anotherdiscard"] => {
+                if let Some(id) = self.workspace.selected() {
+                    self.discard_held(id, cx);
+                }
+            }
+            ["anotherai"] => self.begin_use_another_ai(window, cx),
+            ["anothertask", task] => {
+                let task = if *task == "handover" {
+                    crate::another_ai::dialog_model::Task::Handover
+                } else {
+                    crate::another_ai::dialog_model::Task::Opinion
+                };
+                self.another_ai_choose_task(task, window, cx);
+            }
+            ["anothertarget", key] => self.another_ai_choose_target(key, window, cx),
+            ["anotherstart"] => self.commit_another_ai(window, cx),
+            ["anotherback"] => {
+                if let Some(id) = self.workspace.selected() {
+                    match self.back_button_of(id) {
+                        Some(crate::another_ai::link_actions::BackButton::Answer) => {
+                            self.send_answer_back(id, window, cx)
+                        }
+                        Some(_) => self.send_selection_back(id, window, cx),
+                        None => {}
+                    }
+                }
+            }
+            ["anotherlink", origin, provider, marker] => {
+                if let (Some(target), Ok(origin)) = (self.workspace.selected(), origin.parse::<u32>()) {
+                    let seed = crate::another_ai::dialog_model::LinkSeed {
+                        marker: (*marker).to_string(),
+                        question: None,
+                        answer: "original answer".to_string(),
+                        target_tool: "Antigravity".to_string(),
+                    };
+                    let origin_provider = crate::work::list_view::terminal_state(self, origin)
+                        .and_then(|state| state.program)
+                        .unwrap_or_else(|| "claude".to_string());
+                    self.links.link(
+                        target,
+                        crate::another_ai::link::Link::new(origin, origin_provider, (*provider).to_string(), seed),
+                    );
+                    cx.notify();
+                }
+            }
             ["continuewith", name @ ..] | ["starthere", name @ ..] => {
                 let name = name.join(" ");
                 let id = self

@@ -1,5 +1,6 @@
 # Message shape of protocol version 3. The tests in src/message.rs compare it with the current shape.
 # How to change it (raise the version or record a compatible change): see the comment on PROTOCOL_VERSION.
+# compatible-changes: 2026-12-12 - StopAgent gained the optional field session_id (serde default, None when absent) so a daemon can refuse to stop an agy whose conversation changed; Conversation.provider may now be agy. An older daemon ignores the unknown field, an older app never sends it.
 version: 3
 
 [handshake kinds]
@@ -161,7 +162,8 @@ TerminalState {
 StopAgent {
   "id": 3,
   "pid": 4,
-  "start_mark": 9
+  "start_mark": 9,
+  "session_id": "session"
 }
 StopAgentReply {
   "id": 3,

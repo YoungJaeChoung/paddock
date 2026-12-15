@@ -1,0 +1,22 @@
+# 들고 있는 글 붙이기: 알린 상태가 없으면(추정만) 스스로 붙지 않고 들고 있다가, `Paste question` 단추(act anotherpaste)를 누르면 입력 줄에 놓인다.
+# 위장 에이전트는 붙여넣기 감싸기만 켜고 상태를 알리지 않는다. `act anotherdiscard`(× 단추)는 글을 붙이지 않고 버린다.
+waittabs 1 @30000
+send unset HISTFILE; mkdir -p /tmp/paddock-fake && ln -sf /bin/bash /tmp/paddock-fake/claude && export PATH=/tmp/paddock-fake:$PATH\r
+send echo READY-1\r
+waitline READY-1 @20000
+send claude -c 'printf "\033[?2004h"; read -r line; printf "GOT:%s\n" "$line"; sleep 120'\r
+waitstate program=claude @20000
+act anotherhold question claude FAKE-QUESTION-TWO
+waitstate held=question: @10000
+state held-waiting
+shot held-waiting
+act anotherdiscard
+waitstate held=- @10000
+act anotherhold question claude FAKE-QUESTION-TWO
+waitstate held=question: @10000
+act anotherpaste
+waitline FAKE-QUESTION-TWO @10000
+waitstate held=- @10000
+state held-button-pasted
+shot held-button-pasted
+quit

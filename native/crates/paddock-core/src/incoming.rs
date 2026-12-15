@@ -2,10 +2,47 @@
 //! 같은 이름이 있을 때 어떤 이름으로 복사할지. 클립보드 타입은 이 모듈이 모르고 앱이 어댑터(`ClipboardPart`)로 바꿔 넘긴다.
 //! 화면과 파일 시스템을 모르는 순수 계산이다(이름이 이미 있는지는 호출자가 `exists`로 알려 준다).
 use std::collections::HashSet;
+use std::time::Duration;
 
 use crate::entry_name::copy_entry_name;
 use crate::paste_paths::ImageKind;
 use crate::paths::{child_path, file_name_of, is_inside, parent_of};
+
+/// 클립보드 읽기 재시도 규칙.
+pub struct ClipboardRetry;
+
+impl ClipboardRetry {
+    /// 읽기 시도 횟수의 상한(첫 시도 포함).
+    pub const N_ATTEMPTS: usize = 5;
+    /// 시도 사이에 쉬는 시간.
+    pub const PAUSE: Duration = Duration::from_millis(10);
+}
+
+/// 값이 나올 때까지 `read`를 `ClipboardRetry::N_ATTEMPTS`번까지 되풀이해 읽는다. 다른 프로그램이 클립보드를 잡고 있는 순간의 읽기 실패를 넘기려는 것이다.
+/// 시도 사이에는 `pause`로 쉬고, 마지막 시도 뒤에는 쉬지 않는다. 값이 있으면 즉시 돌려주고, 끝까지 None이면 None이다.
+///
+/// Examples
+/// --------
+/// | 읽기 결과          | 읽은 횟수 | 쉰 횟수 | 결과     |
+/// |--------------------|-----------|---------|----------|
+/// | 첫 시도 값         | 1         | 0       | 그 값    |
+/// | None, None, 값     | 3         | 2       | 그 값    |
+/// | 계속 None          | 5         | 4       | None     |
+pub fn read_with_retry<T>(
+    mut read: impl FnMut() -> Option<T>,
+    mut pause: impl FnMut(),
+) -> Option<T> {
+    let mut found: Option<T> = None;
+    let mut attempt = 0;
+    while found.is_none() && attempt < ClipboardRetry::N_ATTEMPTS {
+        if attempt > 0 {
+            pause();
+        }
+        found = read();
+        attempt += 1;
+    }
+    found
+}
 
 /// 클립보드의 한 부분. 앱이 gpui의 클립보드 항목을 이 모양으로 옮겨 넘긴다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,5 +274,47 @@ mod tests {
             copied_message(1, 0, 0, Some("Could not copy \u{201c}a\u{201d}: denied"), "src"),
             "Could not copy \u{201c}a\u{201d}: denied"
         );
+    }
+
+    #[test]
+    fn test_c_incoming_5_a_first_read_with_a_value_does_not_pause() {
+        let mut n_reads = 0;
+        let mut n_pauses = 0;
+        let got = read_with_retry(
+            || {
+                n_reads += 1;
+                Some("a")
+            },
+            || n_pauses += 1,
+        );
+        assert_eq!((got, n_reads, n_pauses), (Some("a"), 1, 0));
+    }
+
+    #[test]
+    fn test_c_incoming_6_two_empty_reads_then_a_value_pauses_twice() {
+        let mut n_reads = 0;
+        let mut n_pauses = 0;
+        let got = read_with_retry(
+            || {
+                n_reads += 1;
+                (n_reads == 3).then_some("a")
+            },
+            || n_pauses += 1,
+        );
+        assert_eq!((got, n_reads, n_pauses), (Some("a"), 3, 2));
+    }
+
+    #[test]
+    fn test_c_incoming_7_reads_that_stay_empty_stop_after_five_reads_and_four_pauses() {
+        let mut n_reads = 0;
+        let mut n_pauses = 0;
+        let got: Option<&str> = read_with_retry(
+            || {
+                n_reads += 1;
+                None
+            },
+            || n_pauses += 1,
+        );
+        assert_eq!((got, n_reads, n_pauses), (None, 5, 4));
     }
 }

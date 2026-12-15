@@ -7,16 +7,18 @@
 //! 넘치면 묶음이 가로로 스크롤되고, 가장자리 흐림·넘김 단추·가려진 쪽에 읽지 않은 완료가 있을 때의 점이 붙는다.
 //! 묶음에 열린 파일이 있으면 파일 칸이 터미널 열들 오른쪽의 마지막 열이 되어 그 열에 파일 탭이 놓인다.
 use gpui_kit::{
-    AppContext, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled, div, linear_color_stop,
-    linear_gradient, point, px,
+    AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled, canvas, div,
+    linear_color_stop, linear_gradient, point, px,
 };
 use paddock_core::file_kind::FileKind;
 use paddock_core::file_pane::tab_labels;
 use paddock_core::image_view::Zoom as ImageZoom;
 use paddock_core::layout_model::{Layout, Orientation};
 use paddock_core::markdown_view::View;
-use paddock_core::pane_columns::{Column, column_spans, columns_with_file, scroll_step_offset, tab_columns};
+use paddock_core::pane_columns::{
+    Column, column_spans, columns_with_file, scroll_step_offset, strip_available_width, tab_columns,
+};
 use paddock_core::theme::{
     account_picker, branch_button, external_editor_button, image_view, markdown_view_actions, pdf_view, sidebar_toggle,
     split_buttons, tab, tab_detached, tab_overflow, text,
@@ -878,7 +880,8 @@ pub fn tab_bar(
     let file_pane = window_view.workspace.file_pane();
     let file_active = window_view.file_active();
     let strip_left = scaled(tab::BAR_PADDING_LEFT + sidebar_toggle::WIDTH + 2.0 * sidebar_toggle::MARGIN_X);
-    // 계정 고르기는 이름 길이에 따라 폭이 달라 최대 폭만큼 비워 두고, 그 안에서 줄어든다.
+    // 계정 고르기는 이름 길이에 따라 폭이 달라, 오른쪽 단추 묶음이 그리는 동안 잰 실제 폭만큼만 비운다.
+    // 최대 폭은 아직 재지 못한 첫 그리기에서만 쓰고, 그 안에서 이름이 줄어든다.
     let selected_kind = if file_active { window_view.selected_file_kind() } else { None };
     // 바깥 텍스트 편집기 단추는 글자로 읽는 종류(텍스트·Markdown·변경 비교)에서만 보인다.
     let editor_active = selected_kind.is_some_and(FileKind::opens_in_text_editor);
@@ -891,7 +894,7 @@ pub fn tab_bar(
     };
     let branch = window_view.git.branch_label();
     let branch_width = if branch.is_some() { branch_button::MAX_WIDTH + branch_button::MARGIN_RIGHT } else { 0.0 };
-    let right_width = scaled(
+    let right_reserved_width = scaled(
         account_picker::MAX_WIDTH
             + split_buttons::GAP
             + 2.0 * split_buttons::WIDTH
@@ -903,7 +906,14 @@ pub fn tab_bar(
     );
     // 창이 좁아도 탭 하나(최소 폭)와 ＋ 단추는 놓일 폭을 남긴다. 0으로 줄면 탭 이름이 통째로 사라진다.
     let strip_floor = scaled(tab::MIN_WIDTH + tab::GAP + tab::ADD_WIDTH);
-    let strip_width = (geometry.width + geometry.file_width - strip_left - right_width).max(strip_floor);
+    let strip_width = strip_available_width(
+        geometry.width + geometry.file_width,
+        strip_left,
+        window_view.right_buttons_width.get(),
+        right_reserved_width,
+        strip_floor,
+    );
+    let right_buttons_width = window_view.right_buttons_width.clone();
     // 다른 창에 있는 탭: 칸이 하나뿐인 줄의 끝에 흐린 탭으로 남는다(칸을 나눈 줄에서는 빠진다).
     let faded: Vec<(TabRef, TabLook)> = window_view
         .workspace
@@ -1020,11 +1030,31 @@ pub fn tab_bar(
         .child(
             div()
                 .flex_none()
+                .relative()
                 .flex()
                 .flex_row()
                 .items_end()
                 .gap(zpx(split_buttons::GAP))
                 .pr(zpx(split_buttons::PADDING_RIGHT))
+                // 단추 묶음이 실제로 차지한 폭을 재어 다음 그리기의 탭 줄 폭 계산에 쓴다. 폭이 달라졌을 때만 다음 프레임에 한 번 더 그리게 한다.
+                .child(
+                    canvas(
+                        |bounds, _window, _cx| bounds,
+                        move |_bounds, bounds: Bounds<Pixels>, window, _cx| {
+                            let width = f32::from(bounds.size.width);
+                            let is_changed =
+                                right_buttons_width.get().is_none_or(|stored| (stored - width).abs() > 0.5);
+                            if is_changed {
+                                right_buttons_width.set(Some(width));
+                                window.request_animation_frame();
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
                 .children(
                     window_view
                         .selected_pdf_is_fit(cx)
@@ -1038,6 +1068,9 @@ pub fn tab_bar(
                         .map(|zoom| image_zoom_actions_row(zoom, cx)),
                 )
                 .children(editor_active.then(|| external_editor_action(cx)))
+                .children(crate::another_ai::tab_button::back_button(window_view, cx))
+                .children(crate::another_ai::tab_button::held_buttons(window_view, cx))
+                .children(crate::another_ai::tab_button::use_another_ai_button(window_view, cx))
                 .child(account_picker_button(window_view, cx))
                 // 계정 → Markdown 보기 → 가지 → 아래 → 옆 순서(Electron과 같다).
                 .children(

@@ -468,27 +468,35 @@ impl Terminal {
         })
     }
 
-    /// 이 터미널 앞쪽 에이전트(claude)를 `request`가 가리키는 프로세스와 대조해 멈춘다. 셸·다른 프로그램은 건드리지 않는다.
+    /// 이 터미널 앞쪽 에이전트(claude·agy)를 `request`가 가리키는 프로세스와 대조해 멈춘다. 셸·다른 프로그램은 건드리지 않는다.
     ///
-    /// 앞쪽 프로세스를 지금 다시 읽어 확인하고(저장해 둔 값을 믿지 않는다), Linux는 SIGTERM, Windows의 WSL은 WSL 안의 고정 스크립트로 보낸다.
-    /// Windows 네이티브는 거부한다.
+    /// 앞쪽 프로세스(agy는 지금 쥔 대화까지)를 지금 다시 읽어 확인하고(저장해 둔 값을 믿지 않는다), Linux는 SIGTERM, Windows의 WSL은 WSL 안의 고정 스크립트로 보낸다.
+    /// Windows 네이티브는 거부한다. 문장에 쓸 도구 이름은 데몬이 이 프로세스에서 찾아 둔 에이전트의 것이고, 모르면 Claude다(옛 요청과 같다).
     pub fn stop_agent(
         &self,
         request: &StopAgent,
     ) -> StopAgentReply {
         let target = self.probe_target();
+        let provider = lock(&self.live)
+            .tracker
+            .agent()
+            .filter(|seen| seen.pid == request.pid)
+            .map(|seen| seen.conversation.provider.clone())
+            .filter(|provider| SessionIdentity::AGENTS.contains(&provider.as_str()))
+            .unwrap_or_else(|| "claude".to_string());
+        let tool = paddock_core::account_profile::provider_name(&provider).unwrap_or("Claude");
         let reply = |message: &str| StopAgentReply { id: self.id, stopped: false, message: message.to_string() };
         match target {
             None => reply(crate::stop::CHANGED),
             #[cfg(windows)]
-            Some(ProbeTarget { wsl: None, .. }) => reply(crate::stop::WINDOWS_NATIVE),
+            Some(ProbeTarget { wsl: None, .. }) => reply(&crate::stop::named(crate::stop::WINDOWS_NATIVE, tool)),
             Some(target) => {
                 let read = || read_front(&target);
                 let signal = |pid: u32| {
                     #[cfg(unix)]
                     let result = {
                         let _ = &target;
-                        crate::stop::terminate(pid)
+                        crate::stop::terminate(pid).map_err(|message| crate::stop::named(&message, tool))
                     };
                     #[cfg(windows)]
                     let result = match &target.wsl {
@@ -497,12 +505,21 @@ impl Terminal {
                             pid,
                             &wsl.marker,
                             request.start_mark,
-                        ),
-                        None => Err(crate::stop::WINDOWS_NATIVE.to_string()),
+                            &provider,
+                        )
+                        .map_err(|message| crate::stop::named(&message, tool)),
+                        None => Err(crate::stop::named(crate::stop::WINDOWS_NATIVE, tool)),
                     };
                     result
                 };
-                crate::stop::stop_agent(request, &read, &signal, crate::stop::STOP_TIMEOUT, crate::stop::STOP_POLL)
+                crate::stop::stop_agent(
+                    request,
+                    &read,
+                    &signal,
+                    crate::stop::STOP_TIMEOUT,
+                    crate::stop::STOP_POLL,
+                    tool,
+                )
             }
         }
     }

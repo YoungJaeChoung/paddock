@@ -251,6 +251,24 @@ pub fn copy_on_selection_text(
     selected.filter(|text| enabled && was_selecting && !text.is_empty())
 }
 
+/// 클립보드에 글자를 복사했다고 상태 줄에 잠깐 보일 안내 문장. 복사는 화면에 아무 변화가 없어, 안내가 없으면 사용자가 복사됐는지 알 수 없다.
+/// 개수는 바이트가 아니라 글자(유니코드 스칼라 값) 수이고, 1글자일 때만 단수형이다.
+///
+/// Examples
+/// --------
+/// | 복사한 글자 | 결과                    |
+/// |-------------|-------------------------|
+/// | `a`         | `Copied 1 character`    |
+/// | `abc`       | `Copied 3 characters`   |
+/// | `한글`      | `Copied 2 characters`   |
+pub fn copied_notice_text(copied: &str) -> String {
+    let n_characters = copied.chars().count();
+    match n_characters {
+        1 => "Copied 1 character".to_string(),
+        _ => format!("Copied {n_characters} characters"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +450,19 @@ mod tests {
         // 그냥 클릭은 고른 글자가 없다.
         assert_eq!(copy_on_selection_text(true, true, None), None);
         assert_eq!(copy_on_selection_text(true, true, Some(String::new())), None);
+    }
+
+    #[test]
+    fn test_copied_notice_is_singular_for_one_character_and_plural_otherwise() {
+        assert_eq!(copied_notice_text("a"), "Copied 1 character");
+        assert_eq!(copied_notice_text("abc"), "Copied 3 characters");
+    }
+
+    #[test]
+    fn test_copied_notice_counts_characters_not_bytes() {
+        // "한글"은 6바이트지만 2글자다. 1글자짜리 다바이트 글자도 단수형이다.
+        assert_eq!(copied_notice_text("한글"), "Copied 2 characters");
+        assert_eq!(copied_notice_text("한"), "Copied 1 character");
     }
 
     #[test]

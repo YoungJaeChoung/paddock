@@ -3,6 +3,10 @@
 //! 기록을 쓰는 쪽은 데몬이다(`~/.paddock/native/terminal-history/<데몬 식별>/<터미널 번호>.json`). 이 모듈은 state.json이 가리키는
 //! 옛 데몬의 폴더를 읽어 터미널마다 새 터미널을 열고, 이전 화면과 안내 줄을 첫 화면으로 넣고, 프롬프트가 뜨면 이어하기 명령을 입력한다.
 //! 열지 못한 터미널은 건너뛰고 나머지를 계속 연다. 되살린 뒤에는 옛 데몬의 기록 폴더를 지운다.
+//!
+//! 사용자가 Stop all(종료 묻기·`onQuit=stop`·빠른 설정의 Quit and Stop All Terminals)로 끝낸 터미널은 되살리지 않는다. 사용자가 끝내겠다고 한 작업의
+//! 화면 내용이 디스크에 남아 다시 나타나면 안 되기 때문이다. 그 경우 앱이 state.json의 `stopped_by_user` 표시로 알아보고 옛 기록 폴더를 지운다.
+//! 재부팅·앱이나 데몬의 비정상 종료·업데이트로 데몬이 교체된 경우는 이 표시가 없어 지금처럼 되살린다.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,14 +55,20 @@ pub struct Revived {
 }
 
 /// state.json이 가리키는 데몬이 지금 데몬(`daemon_id`)과 다르면 그 데몬이 남긴 기록을 읽는다. 같은 데몬이거나 기록 폴더가 없으면 None이다.
+///
+/// 다른 데몬이 저장했더라도 사용자가 Stop all로 끝낸 상태(`stopped_by_user`)면 되살릴 것이 없으므로 None이고, 화면 내용이 남지 않게
+/// 그 데몬의 기록 폴더를 지운다. 같은 데몬이면 표시와 무관하게 None이다(종료 요청이 실패해 데몬이 살아 있는 경우 — 살아 있는 터미널에 다시 붙는다).
 pub fn collect(daemon_id: &str) -> Option<Revival> {
     let saved = state_store::load_saved();
     let folder = history_dir(&saved.daemon);
-    (!saved.daemon.is_empty() && saved.daemon != daemon_id && folder.is_dir()).then(|| Revival {
-        records: read_records(&folder),
-        saved,
-        folder,
-    })
+    let other_daemon = !saved.daemon.is_empty() && saved.daemon != daemon_id;
+    let mut revival = None;
+    if other_daemon && saved.stopped_by_user {
+        let _ = std::fs::remove_dir_all(&folder);
+    } else if other_daemon && folder.is_dir() {
+        revival = Some(Revival { records: read_records(&folder), saved, folder });
+    }
+    revival
 }
 
 /// 폴더의 `<번호>.json` 기록들. 읽을 수 없거나 모르는 형식의 파일은 건너뛴다.
@@ -236,8 +246,14 @@ mod tests {
     use paddock_core::account_session::Resume;
     use paddock_core::agent_account::AccountProfile;
 
+    use paddock_core::work_model::WorkState;
+
     use super::*;
     use crate::test_support::TempHome;
+
+    /// 옛 데몬과 지금 데몬의 식별 글자.
+    const OLD: &str = "10@t0";
+    const NEW: &str = "11@t1";
 
     #[test]
     fn test_c_d40_a_shell_in_a_vanished_folder_opens_without_a_start_folder() {
@@ -301,6 +317,61 @@ mod tests {
             assert!(resumed.args.last().unwrap().contains(session));
             assert!(!same.args.last().unwrap().contains("--resume"), "nothing to resume");
         }
+    }
+
+    /// 옛 데몬(`OLD`)의 기록 폴더에 터미널 1번 기록 파일을 만들고, 그 데몬이 저장한 state.json을 쓴다.
+    fn save_old_state(stopped_by_user: bool) -> PathBuf {
+        let folder = history_dir(OLD);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("1.json"), "{}").unwrap();
+        let mut work = WorkState::default();
+        work.ensure_folder("/home/me/app");
+        work.assign_terminal(1, "/home/me/app", "build");
+        let state = SessionState {
+            daemon: OLD.into(),
+            work,
+            selected: Some(1),
+            sidebar_collapsed: true,
+            stopped_by_user,
+            ..SessionState::default()
+        };
+        state_store::save(&state).unwrap();
+        folder
+    }
+
+    #[test]
+    fn test_stopped_by_user_with_another_daemon_revives_nothing_and_deletes_the_history_but_keeps_the_folders() {
+        let _home = TempHome::new();
+        let folder = save_old_state(true);
+        assert!(collect(NEW).is_none(), "nothing to revive");
+        assert!(!folder.exists(), "the screen contents do not stay on disk");
+        // 터미널이 아닌 상태는 그대로 읽힌다: 폴더 목록·사이드바 접힘은 남고, 끝난 터미널의 번호·이름은 버려진다.
+        let state = state_store::load(&std::collections::HashSet::from([1]), NEW);
+        assert_eq!(state.work.folders.len(), 1);
+        assert!(state.sidebar_collapsed);
+        assert!(state.work.terminals.is_empty() && state.selected.is_none());
+        assert_eq!(
+            state.work.name_of(1),
+            None,
+            "the old name does not attach to a new terminal that gets the same number"
+        );
+    }
+
+    #[test]
+    fn test_without_the_mark_another_daemon_is_revived() {
+        let _home = TempHome::new();
+        let folder = save_old_state(false);
+        let revival = collect(NEW).expect("revives");
+        assert!(folder.is_dir());
+        assert_eq!(revival.saved.terminal_ids(), vec![1]);
+    }
+
+    #[test]
+    fn test_the_mark_is_ignored_for_the_same_daemon_and_keeps_its_history() {
+        let _home = TempHome::new();
+        let folder = save_old_state(true);
+        assert!(collect(OLD).is_none(), "the daemon is the same: attach to the live terminals, nothing to revive");
+        assert!(folder.is_dir(), "the history of the live daemon is not touched");
     }
 
     #[test]

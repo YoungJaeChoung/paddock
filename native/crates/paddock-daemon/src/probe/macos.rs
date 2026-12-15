@@ -55,6 +55,7 @@ fn reading_of(
         started_at,
         start_mark: started_at,
         session_record: None,
+        presence_lock: None,
     }
 }
 

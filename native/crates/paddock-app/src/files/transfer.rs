@@ -9,7 +9,7 @@ use paddock_core::file_tree::{ListFocusEvent, ListKey, list_key};
 use paddock_core::incoming::{ClipboardPart, Incoming, copied_message, incoming_of, paste_destination};
 use paddock_core::paths::{file_name_of, rebased};
 
-use super::clipboard::parts_of;
+use super::clipboard::{parts_of, read_clipboard};
 use super::open::{FileStamp, file_stamp};
 use super::pane::FileContent;
 use super::write_service::{WriteCommand, WriteResult};
@@ -69,7 +69,7 @@ impl WorkWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let parts: Vec<ClipboardPart> = cx.read_from_clipboard().map(|item| parts_of(&item)).unwrap_or_default();
+        let parts: Vec<ClipboardPart> = read_clipboard(cx).map(|item| parts_of(&item)).unwrap_or_default();
         self.receive_from(incoming_of(&parts), row, window, cx);
     }
 

@@ -1,19 +1,24 @@
 //! 계정 바꾸기의 작업 스레드 몫: 대화 파일 찾기, 대상 계정의 터미널 요청, 옛 CLI 멈추기, 새 터미널 열기. 창을 모르는 순서만 둔다.
 //!
-//! 이어 열기는 `locate_transcript` → `account_want(--resume <경로>)` → `STOP_AGENT` → `open_new_terminal`이다. 앞 단계가 실패하면 뒤 단계는 하지 않으므로
+//! Claude 이어 열기는 `locate_transcript` → `account_want(--resume <경로>)` → `STOP_AGENT` → `open_new_terminal`이다. 앞 단계가 실패하면 뒤 단계는 하지 않으므로
 //! 대화 파일이 없거나 계정이 거부하면 터미널은 그대로다(옛 CLI는 멈추지 않는다).
+//!
+//! agy 이어 열기는 같은 순서에 대화 넘기기가 끼어든다: 넘길 수 있는지 점검 → `account_want(--conversation <ID>)` → 다시 점검 → `STOP_AGENT` → 대화 복사 → `open_new_terminal`.
+//! agy는 대화를 계정 폴더 안에 두므로, 옛 agy가 끝난 뒤에야 복사하고 복사가 실패하면 새 터미널을 열지 않는다(원본은 어떤 경우에도 바뀌지 않는다).
 use std::path::PathBuf;
 use std::time::Duration;
 
 use paddock_core::account_launch::Permissions;
 use paddock_core::account_session::{Resume, SessionIdentity, SwitchSource};
 use paddock_core::agent_account::{AccountProfile, Runtime};
+use paddock_core::agy_conversation::{TransferInput, TransferMode};
 use paddock_protocol::frame::Frame;
 use paddock_protocol::message::{
     CheckIdle, CheckIdleReply, Conversation, Kill, StopAgent, StopAgentReply, TerminalState, kind,
 };
 use paddock_protocol::shared_config::native_profile_directory;
 
+use super::conversation_copy::{check_transfer, copy_transfer};
 use super::launch::account_want;
 use super::transcript::{ConfigFolder, Found, locate_transcript, still_there};
 use crate::daemon_client::Outbox;
@@ -28,14 +33,34 @@ const STOP_REPLY_WAIT: Duration = Duration::from_secs(13);
 /// 데몬이 `CHECK_IDLE`에 답하기를 기다리는 최대 시간(WSL 조사는 4초까지 걸린다).
 const CHECK_REPLY_WAIT: Duration = Duration::from_secs(6);
 
+/// agy 대화를 두 계정 폴더 사이에서 넘길 때 필요한 값(모두 그 환경의 경로다).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handover {
+    /// 원본 계정 폴더. None이면 스크립트가 홈의 `.gemini`를 쓴다.
+    pub source_folder: Option<String>,
+    pub target_folder: String,
+    /// 스크립트를 실행할 WSL 배포판. None이면 이 컴퓨터에서 실행한다.
+    pub wsl_distribution: Option<String>,
+}
+
+/// 이어 열기가 같은 대화를 새 계정에 건네는 방법: Claude는 대화 파일을 찾아 그 경로를 건네고, agy는 대화를 계정 폴더로 복사한다.
+#[derive(Clone, Debug)]
+pub enum Carry {
+    /// 대화 파일을 찾을 두 설정 폴더(출처 계정 폴더, CLI가 지금 쓰는 폴더).
+    Transcript {
+        origin: ConfigFolder,
+        current: ConfigFolder,
+    },
+    Conversation(Handover),
+}
+
 /// 터미널 하나의 이어 열기에 필요한 값. 창이 모아 작업 스레드로 넘긴다.
 pub struct ContinueJob {
     pub daemon_exe: PathBuf,
     pub terminal: u32,
     pub conversation: Conversation,
     pub target: AccountProfile,
-    pub origin: ConfigFolder,
-    pub current: ConfigFolder,
+    pub carry: Carry,
     /// 새 계정 터미널의 시작 폴더(WSL이면 대화의 Linux 폴더).
     pub folder: Option<String>,
     pub home: String,
@@ -98,7 +123,40 @@ pub fn config_folders(
     }
 }
 
+/// agy 대화를 넘길 두 계정 폴더. 원본은 agy가 알린 폴더(기본 폴더면 None), 대상은 대상 계정의 폴더다.
+///
+/// 이 컴퓨터 계정은 앱의 계정 폴더, WSL 계정은 그 배포판 사용자의 홈 아래 계정 폴더다. WSL 홈을 알 수 없으면 그 문장이 오류다.
+pub fn handover_of(
+    conversation: &Conversation,
+    target: &AccountProfile,
+) -> Result<Handover, String> {
+    let source_folder = conversation
+        .config_dir
+        .clone()
+        .filter(|dir| !dir.is_empty() && (target.runtime == Runtime::Native || dir.starts_with('/')));
+    let handover = match target.runtime {
+        Runtime::Native => {
+            Handover { source_folder, target_folder: native_profile_directory(target), wsl_distribution: None }
+        }
+        Runtime::Wsl => {
+            let (distribution, mapping) = wsl::mapping_of(target.wsl_distribution.as_deref())
+                .ok_or_else(|| "Open this WSL terminal on its Windows device.".to_string())?;
+            Handover {
+                source_folder,
+                target_folder: format!(
+                    "{}/.paddock/agent-profiles/{}/{}",
+                    mapping.linux_home, target.id, target.provider
+                ),
+                wsl_distribution: Some(distribution),
+            }
+        }
+    };
+    Ok(handover)
+}
+
 /// 옛 CLI를 멈추게 하고(`STOP_AGENT`) 답을 기다린다. 멈추지 못하면 그 문장이 오류다.
+///
+/// agy는 한 프로세스가 대화를 바꿀 수 있어 대화 ID도 함께 보낸다(그 사이 다른 대화로 옮겼으면 데몬이 멈추지 않는다).
 fn stop_old_cli(
     daemon_exe: &std::path::Path,
     terminal: u32,
@@ -106,20 +164,68 @@ fn stop_old_cli(
 ) -> Result<(), String> {
     let connection =
         connect_daemon(daemon_exe).map_err(|error| format!("The terminal daemon is unavailable: {error}"))?;
-    let request = StopAgent { id: terminal, pid: conversation.pid, start_mark: conversation.start_mark };
+    let is_agy = conversation.provider == "agy";
+    let request = StopAgent {
+        id: terminal,
+        pid: conversation.pid,
+        start_mark: conversation.start_mark,
+        session_id: is_agy.then(|| conversation.session_id.clone()),
+    };
     connection.send(&Frame::json(kind::STOP_AGENT, &request)).map_err(|error| error.to_string())?;
+    let tool = if is_agy { "Antigravity" } else { "Claude" };
     let reply = connection
         .wait_for_any(&[kind::STOP_AGENT_REPLY], STOP_REPLY_WAIT)
-        .ok_or_else(|| "Claude did not stop in time. Exit it in the terminal before switching accounts.".to_string())?;
+        .ok_or_else(|| format!("{tool} did not stop in time. Exit it in the terminal before switching accounts."))?;
     let reply: StopAgentReply = reply.parse_json().map_err(|error| error.to_string())?;
     if reply.stopped { Ok(()) } else { Err(reply.message) }
 }
 
-/// 이어 열기의 작업 스레드 몫: 대화 파일 찾기 → 새 계정 터미널 요청 → 옛 CLI 멈추기 → 새 터미널 열기.
+/// 이어 열기의 작업 스레드 몫. Claude는 대화 파일 찾기부터, agy는 대화 넘기기 점검부터 시작한다.
 pub fn run_continue(job: ContinueJob) -> Outcome {
-    let found: Found =
-        locate_transcript(&job.origin, &job.current, &job.conversation.session_id, &job.conversation.cwd)?
-            .ok_or_else(|| SessionIdentity::MISSING_FILE.to_string())?;
+    match job.carry.clone() {
+        Carry::Transcript { origin, current } => continue_transcript(job, &origin, &current),
+        Carry::Conversation(handover) => continue_conversation(job, &handover),
+    }
+}
+
+/// agy 이어 열기: 점검 → 새 계정 터미널 요청 → 다시 점검 → 옛 agy 멈추기 → 대화 복사 → 새 터미널 열기.
+///
+/// 멈추기 전 두 번의 점검은 아무것도 쓰지 않는다. 멈춘 뒤 복사가 실패하면 새 터미널을 열지 않고 직접 이어 열 명령을 알린다.
+fn continue_conversation(
+    job: ContinueJob,
+    handover: &Handover,
+) -> Outcome {
+    let session_id = job.conversation.session_id.clone();
+    let input = |mode: TransferMode| TransferInput {
+        mode,
+        source_folder: handover.source_folder.as_deref(),
+        target_folder: &handover.target_folder,
+        session_id: &session_id,
+        wsl_distribution: handover.wsl_distribution.as_deref(),
+    };
+    check_transfer(&input(TransferMode::Check)).map_or(Ok(()), Err)?;
+    let resume = Resume::SessionId(session_id.clone());
+    let want =
+        account_want(&job.target, job.folder.as_deref(), &job.home, job.permissions, cfg!(windows), Some(&resume))?;
+    // 계정 요청을 만드는 사이 상황이 바뀌었을 수 있어, 멈추기 직전에 한 번 더 점검한다.
+    check_transfer(&input(TransferMode::Check)).map_or(Ok(()), Err)?;
+    stop_old_cli(&job.daemon_exe, job.terminal, &job.conversation)?;
+    copy_transfer(&input(TransferMode::Copy)).map_or(Ok(()), Err)?;
+    let title = want.title().map(str::to_string);
+    let session = open_new_terminal(&job.daemon_exe, want).map_err(|error| {
+        format!("Could not open a terminal: {error} {}", SessionIdentity::agy_resume_hint(&session_id))
+    })?;
+    Ok((session, title))
+}
+
+/// Claude 이어 열기의 작업 스레드 몫: 대화 파일 찾기 → 새 계정 터미널 요청 → 옛 CLI 멈추기 → 새 터미널 열기.
+fn continue_transcript(
+    job: ContinueJob,
+    origin: &ConfigFolder,
+    current: &ConfigFolder,
+) -> Outcome {
+    let found: Found = locate_transcript(origin, current, &job.conversation.session_id, &job.conversation.cwd)?
+        .ok_or_else(|| SessionIdentity::MISSING_FILE.to_string())?;
     // CLI가 읽을 경로: WSL 계정은 Linux 경로, 이 컴퓨터 계정은 이 컴퓨터의 경로다.
     let cli_path = if job.target.runtime == Runtime::Wsl {
         found.tool_path.clone()
@@ -211,8 +317,7 @@ mod tests {
                 runtime: Runtime::Native,
                 wsl_distribution: None,
             },
-            current: origin.clone(),
-            origin,
+            carry: Carry::Transcript { current: origin.clone(), origin },
             folder: None,
             home: "/home/x".into(),
             permissions: Permissions::Ask,
@@ -276,5 +381,84 @@ mod tests {
         let frame = Frame::read_from(&mut bytes.as_slice()).unwrap();
         assert_eq!(frame.kind, kind::KILL);
         assert_eq!(frame.parse_json::<Kill>().unwrap(), Kill { id: 41 });
+    }
+
+    const AGY_SESSION: &str = "0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10";
+
+    fn agy_conversation(config_dir: Option<&str>) -> Conversation {
+        Conversation {
+            provider: "agy".into(),
+            session_id: AGY_SESSION.into(),
+            cwd: "/w".into(),
+            config_dir: config_dir.map(str::to_string),
+            pid: 1,
+            start_mark: None,
+        }
+    }
+
+    fn agy_account(runtime: Runtime) -> AccountProfile {
+        AccountProfile {
+            id: "00000000-0000-4000-8000-000000000002".into(),
+            provider: "agy".into(),
+            label: "B".into(),
+            runtime,
+            wsl_distribution: None,
+        }
+    }
+
+    #[test]
+    fn test_c_agy_6_the_handover_folders_come_from_the_reported_folder_and_the_target_account() {
+        let target = agy_account(Runtime::Native);
+        // 기본 폴더의 대화는 원본 폴더를 알리지 않는다(스크립트가 홈의 .gemini를 쓴다).
+        let default = handover_of(&agy_conversation(None), &target).unwrap();
+        // 계정 폴더 위치는 앱 설정 폴더가 정한다(테스트끼리 임시 홈이 달라질 수 있어 끝부분만 본다).
+        assert_eq!((default.source_folder.clone(), default.wsl_distribution.clone()), (None, None));
+        assert!(default.target_folder.ends_with(&format!("/agent-profiles/{}/agy", target.id)), "{default:?}");
+        // 다른 계정 폴더의 대화는 그 폴더가 원본이다. 빈 글자는 알린 것이 아니다.
+        let other = handover_of(&agy_conversation(Some("/acc/it's")), &target).unwrap();
+        assert_eq!(other.source_folder.as_deref(), Some("/acc/it's"));
+        assert_eq!(handover_of(&agy_conversation(Some("")), &target).unwrap().source_folder, None);
+    }
+
+    #[test]
+    fn test_c_agy_6_a_conversation_the_source_lacks_ends_before_the_daemon_and_changes_nothing() {
+        // 원본에 대화가 없으면 데몬에 연결하기 전에 점검에서 끝난다(없는 데몬 경로를 줘도 \`MISSING_FILE\`이 먼저다).
+        let dir = tempfile::tempdir().unwrap();
+        let (source, target) = (dir.path().join("source"), dir.path().join("target"));
+        for folder in [&source, &target] {
+            std::fs::create_dir_all(folder.join("antigravity-cli").join("conversations")).unwrap();
+            std::fs::write(folder.join("antigravity-cli").join("antigravity-oauth-token"), "TOKEN").unwrap();
+        }
+        let mut agy_job = job(ConfigFolder::native(""), PathBuf::from("/nonexistent/paddock-daemon"));
+        agy_job.conversation = agy_conversation(None);
+        agy_job.target = agy_account(Runtime::Native);
+        agy_job.carry = Carry::Conversation(Handover {
+            source_folder: Some(source.to_string_lossy().into_owned()),
+            target_folder: target.to_string_lossy().into_owned(),
+            wsl_distribution: None,
+        });
+        let error = run_continue(agy_job).err().unwrap();
+        assert_eq!(error, SessionIdentity::MISSING_FILE);
+        assert!(!target.join("antigravity-cli").join("paddock-transfer").exists(), "nothing was written to the target");
+    }
+
+    #[test]
+    fn test_c_agy_6_a_target_that_is_not_signed_in_ends_before_the_daemon() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, target) = (dir.path().join("source"), dir.path().join("target"));
+        let conversations = source.join("antigravity-cli").join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        std::fs::write(conversations.join(format!("{AGY_SESSION}.db")), "db").unwrap();
+        std::fs::create_dir_all(target.join("antigravity-cli")).unwrap();
+        let mut agy_job = job(ConfigFolder::native(""), PathBuf::from("/nonexistent/paddock-daemon"));
+        agy_job.conversation = agy_conversation(None);
+        agy_job.target = agy_account(Runtime::Native);
+        agy_job.carry = Carry::Conversation(Handover {
+            source_folder: Some(source.to_string_lossy().into_owned()),
+            target_folder: target.to_string_lossy().into_owned(),
+            wsl_distribution: None,
+        });
+        let error = run_continue(agy_job).err().unwrap();
+        assert!(error.starts_with("Sign in to the selected account first"), "{error}");
     }
 }

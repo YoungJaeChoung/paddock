@@ -17,6 +17,7 @@ use paddock_core::agent_account::{AccountProfile, Runtime};
 use paddock_core::agent_resume::{
     AgentConversation, AgentFiles, AgentResume, CodexFiles, Foreground, claude_session_from_text, resumable_agent,
 };
+use paddock_core::agy_conversation::parse_presence_lock;
 use paddock_core::settings_text::RestoreOnRestart;
 use paddock_core::terminal_history::{HistoryLimits, HistoryRecord, directory_name, is_expired};
 use paddock_protocol::daemon_info::{ensure_private_dir, write_private_file};
@@ -211,6 +212,7 @@ impl CodexFiles for DiskCodexFiles {
 /// |------|----------------|
 /// | Linux·Windows 네이티브 | 계정 폴더(프로세스 환경, 환경을 못 읽는 Windows는 계정 터미널의 계정 폴더)의 sessions·rollout |
 /// | Windows의 WSL | 조사가 WSL 안에서 읽어 온 Claude sessions 기록 본문(Codex는 찾지 않는다) |
+/// | agy(Linux·WSL) | 조사가 읽은 대화 잠금 파일. 대화를 바꿀 수 있어 같은 프로세스여도 저장해 둔 값을 쓰지 않고 매번 새로 읽는다 |
 pub fn resolve_agent(
     reading: &Reading,
     program: Option<&str>,
@@ -218,13 +220,44 @@ pub fn resolve_agent(
 ) -> Option<AgentSeen> {
     let pid = reading.pid?;
     let name = program.filter(|name| HistoryLimits::AGENTS.contains(name))?;
-    let cached = context.known.filter(|seen| seen.pid == pid && seen.conversation.provider == name);
+    let cached =
+        context.known.filter(|seen| seen.pid == pid && seen.conversation.provider == name).filter(|_| name != "agy");
     let found = match cached {
         Some(seen) => Some(seen.conversation.clone()),
+        None if name == "agy" => agy_conversation(reading),
         None if reading.runtime == Runtime::Wsl => wsl_conversation(reading, name, pid),
         None => native_conversation(reading, name, pid, context),
     };
     found.map(|conversation| AgentSeen { pid, start_mark: reading.start_mark, conversation })
+}
+
+/// 조사가 읽은 agy 대화 잠금 파일로 대화를 찾는다. 잠금이 정확히 하나가 아니면 None이다.
+///
+/// `config_dir`는 agy의 계정 폴더가 기본 폴더(`<홈>/.gemini`)가 아닐 때만 채운다. 이어 열 때 같은 폴더를 알려야 같은 대화를 찾기 때문이다.
+/// 홈을 모르면 기본 폴더와 비교할 수 없어 계정 폴더를 그대로 채운다.
+///
+/// Examples
+/// --------
+/// | 잠금 파일                                           | HOME        | 결과                                      |
+/// |-----------------------------------------------------|-------------|-------------------------------------------|
+/// | `/home/me/.gemini/antigravity-cli/presence/<id>.lock` | `/home/me` | 그 대화, `config_dir: None`               |
+/// | `/acc/agy/antigravity-cli/presence/<id>.lock`         | `/home/me` | 그 대화, `config_dir: Some("/acc/agy")`    |
+/// | 없음                                                | -           | None                                      |
+fn agy_conversation(reading: &Reading) -> Option<AgentConversation> {
+    let presence = reading.presence_lock.as_deref().and_then(parse_presence_lock)?;
+    let home = reading.env.as_ref().and_then(|env| env.home.clone()).or_else(|| {
+        (reading.runtime == Runtime::Native)
+            .then(|| std::env::home_dir().map(|home| home.to_string_lossy().into_owned()))
+            .flatten()
+    });
+    let default_dir = home.map(|home| format!("{}/.gemini", home.trim_end_matches(['/', '\\'])));
+    let config_dir = Some(presence.gemini_dir.clone()).filter(|dir| Some(dir) != default_dir.as_ref());
+    Some(AgentConversation {
+        provider: "agy".to_string(),
+        session_id: presence.session_id,
+        cwd: reading.cwd.clone().unwrap_or_default(),
+        config_dir,
+    })
 }
 
 /// WSL 안에서 읽어 온 Claude sessions 기록 본문으로 대화를 찾는다.
@@ -396,6 +429,7 @@ mod tests {
             started_at: None,
             start_mark: None,
             session_record: None,
+            presence_lock: None,
         }
     }
 
@@ -456,5 +490,40 @@ mod tests {
         assert_eq!(resolve_agent(&wsl, Some("claude"), &context()), None);
         wsl.pid = Some(42);
         assert_eq!(resolve_agent(&wsl, Some("codex"), &context()), None);
+    }
+
+    #[test]
+    fn test_c_agy_2_an_agy_conversation_comes_from_its_presence_lock_and_is_read_again_for_the_same_process() {
+        let lock = |folder: &str, id: &str| format!("{folder}/antigravity-cli/presence/{id}.lock");
+        let mut native = reading(Runtime::Native, Some(42));
+        native.argv = vec!["agy".to_string()];
+        native.env = Some(AccountEnv { home: Some("/home/me".into()), ..Default::default() });
+        // 기본 폴더(홈의 .gemini)면 config_dir가 없다.
+        native.presence_lock = Some(lock("/home/me/.gemini", SESSION));
+        let found = resolve_agent(&native, Some("agy"), &context()).expect("a conversation");
+        assert_eq!((found.conversation.provider.as_str(), found.conversation.session_id.as_str()), ("agy", SESSION));
+        assert_eq!((found.conversation.cwd.as_str(), found.conversation.config_dir.as_deref()), ("/work", None));
+        // 계정 폴더면 그 폴더를 알린다.
+        native.presence_lock = Some(lock("/home/me/.paddock/agent-profiles/a/agy", SESSION));
+        let account = resolve_agent(&native, Some("agy"), &context()).expect("a conversation");
+        assert_eq!(account.conversation.config_dir.as_deref(), Some("/home/me/.paddock/agent-profiles/a/agy"));
+        // 같은 프로세스에서 대화를 바꾸면 저장해 둔 값이 아니라 새 잠금을 따른다.
+        let other_session = "0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a11";
+        native.presence_lock = Some(lock("/home/me/.paddock/agent-profiles/a/agy", other_session));
+        let switched = resolve_agent(&native, Some("agy"), &AgentContext { known: Some(&account), ..context() })
+            .expect("a conversation");
+        assert_eq!(switched.conversation.session_id, other_session);
+        // 잠금을 읽지 못했으면(잠금이 없거나 둘 이상) 대화가 없다.
+        native.presence_lock = None;
+        assert_eq!(resolve_agent(&native, Some("agy"), &AgentContext { known: Some(&account), ..context() }), None);
+        // WSL은 홈을 환경 열에서 읽는다.
+        let mut wsl = reading(Runtime::Wsl, Some(42));
+        wsl.env = Some(AccountEnv { home: Some("/home/me".into()), ..Default::default() });
+        wsl.presence_lock = Some(lock("/home/me/.gemini", SESSION));
+        let in_wsl = resolve_agent(&wsl, Some("agy"), &context()).expect("a conversation");
+        assert_eq!(
+            (in_wsl.conversation.session_id.as_str(), in_wsl.conversation.config_dir.as_deref()),
+            (SESSION, None)
+        );
     }
 }

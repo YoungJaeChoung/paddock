@@ -56,6 +56,9 @@ pub struct Reading {
     pub start_mark: Option<u64>,
     /// WSL 안에서 읽은 앞쪽 프로세스의 Claude sessions 기록 본문. 읽지 못했으면 None.
     pub session_record: Option<String>,
+    /// 앞쪽 프로세스가 agy일 때 그 프로세스가 열어 둔 대화 잠금 파일의 절대 경로. agy가 아니거나 잠금이 정확히 하나가 아니면 None이다.
+    /// Linux와 Windows의 WSL만 읽는다 — macOS·Windows 네이티브는 열린 파일을 안정적으로 읽을 방법을 확인하지 못해 None이다.
+    pub presence_lock: Option<String>,
 }
 
 /// 터미널 조사기. 읽지 못한 터미널은 결과에서 빠진다.

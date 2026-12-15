@@ -1119,6 +1119,11 @@ pub mod status_bar {
     pub const HEIGHT: f32 = 27.0;
     pub const PADDING_X: f32 = 13.0;
     pub const BORDER_WIDTH: f32 = 1.0;
+    /// 오른쪽의 원격 접속 표시: 좌우 여백, 점과 글 사이, 점의 크기와 둥글기.
+    pub const REMOTE_PADDING_X: f32 = 6.0;
+    pub const REMOTE_GAP: f32 = 5.0;
+    pub const REMOTE_DOT_SIZE: f32 = 6.0;
+    pub const REMOTE_DOT_RADIUS: f32 = 3.0;
 }
 
 /// 상태 줄 오른쪽의 사용량 묶음(Claude·Codex·Antigravity·Memory): 앞 구분선, 이름, 창별 게이지.

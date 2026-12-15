@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::base::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::input::EditorState;
@@ -385,6 +385,24 @@ fn preview_style() -> TextViewStyle {
             ..Default::default()
         })
         .with_dark(matches!(mode(), Mode::Dark))
+}
+
+/// AI가 쓴 글의 보기. 글이 스스로 바깥에 닿지 못하게 한다: 그림(HTML `<img>` 포함)은 주소와 상관없이 빈 그림으로 두어 내려받지도
+/// 로컬 파일을 읽지도 않고, 링크는 사용자가 누를 때만 웹·메일 주소만 연다. 스크롤은 감싸는 상자가 맡는다.
+pub fn model_text_view(state: &Entity<TextViewState>) -> TextView {
+    static BLANK: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    let blank = BLANK.get_or_init(|| {
+        render_image(super::image_load::Pixels { width: 1, height: 1, bgra: vec![0; 4] })
+            .expect("a 1x1 pixel image always builds")
+    });
+    TextView::new(state)
+        .style(preview_style())
+        .on_link_click(|url: &SharedString, event: &ClickEvent, _window, _cx| {
+            if is_primary_click(event) {
+                open_link(url);
+            }
+        })
+        .image_source(move |_uri: &SharedUri| ImageSource::Render(blank.clone()))
 }
 
 /// 미리보기 쪽 그리기: 본문은 읽을 수 있는 폭(`CONTENT_MAX_WIDTH`)으로 가운데에 놓인다.

@@ -17,3 +17,6 @@ grep-matcher.workspace = true
 # macOS의 기본 셸은 사용자의 로그인 셸이라 계정 정보(passwd)에서도 읽는다.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -10,10 +10,13 @@ use std::time::Duration;
 use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
 use paddock_core::account_session::{SessionIdentity, SwitchMode, check_continue, switch_mode};
 use paddock_core::agent_account::Runtime;
+use paddock_core::agy_conversation::AgyTransfer;
 use paddock_protocol::frame::Frame;
 use paddock_protocol::message::{Kill, TerminalState, kind};
 
-use super::switch_job::{ContinueJob, Outcome, config_folders, kill_unplaced, run_continue, run_start, source_of};
+use super::switch_job::{
+    Carry, ContinueJob, Outcome, config_folders, handover_of, kill_unplaced, run_continue, run_start, source_of,
+};
 use crate::settings::Settings;
 use crate::terminal::session::TerminalSession;
 use crate::window_view::{TabContent, WorkWindow};
@@ -30,7 +33,7 @@ fn state_of(
 }
 
 impl WorkWindow {
-    /// 계정 고르기를 누를 때 보고 있는 터미널에 맞는 메뉴를 연다: 대화가 있는 Claude면 `Continue`, 빈 셸이면 `Start`, 그 밖은 새 터미널 메뉴.
+    /// 계정 고르기를 누를 때 보고 있는 터미널에 맞는 메뉴를 연다: 대화가 있는 Claude·agy면 `Continue`, 빈 셸이면 `Start`, 그 밖은 새 터미널 메뉴.
     pub(crate) fn open_account_picker(
         &mut self,
         position: gpui_kit::Point<gpui_kit::Pixels>,
@@ -73,14 +76,19 @@ impl WorkWindow {
             Ok(job) => {
                 self.switching.insert(terminal);
                 let session_id = job.conversation.session_id.clone();
-                // 탭 이름이 이 계정 이름이거나 에이전트가 올라오며 붙은 이름(`claude`)이면 새 계정 이름으로 바꾼다. 사용자가 지은 이름은 그대로 둔다.
+                let tool = job.conversation.provider.clone();
+                // agy는 복사가 오래 걸릴 수 있어 시작할 때 상태 줄에 알린다(끝나면 finish가 지운다).
+                let progress =
+                    matches!(job.carry, Carry::Conversation(_)).then(|| AgyTransfer::progress(&job.target.label));
+                self.status = progress.clone().or(self.status.take());
+                // 탭 이름이 이 계정 이름이거나 에이전트가 올라오며 붙은 이름(`claude`·`agy`)이면 새 계정 이름으로 바꾼다. 사용자가 지은 이름은 그대로 둔다.
                 let previous_names = vec![
                     crate::agent_view::account_label(state_of(self, terminal).map(|state| state.0).as_ref()),
-                    "claude".to_string(),
+                    tool.clone(),
                 ];
                 cx.spawn_in(window, async move |this, cx| {
                     let outcome = cx.background_executor().spawn(async move { run_continue(job) }).await;
-                    finish(this, cx, terminal, outcome, previous_names, Some(session_id)).await;
+                    finish(this, cx, terminal, outcome, previous_names, Some((session_id, tool)), progress).await;
                 })
                 .detach();
             }
@@ -100,7 +108,7 @@ impl WorkWindow {
         let conversation = state
             .conversation
             .clone()
-            .filter(|conversation| conversation.provider == "claude")
+            .filter(|conversation| SessionIdentity::AGENTS.contains(&conversation.provider.as_str()))
             .ok_or(SessionIdentity::NO_CONVERSATION)?;
         let source = source_of(&state, &shell, distribution.as_deref()).ok_or(SessionIdentity::NO_CONVERSATION)?;
         let target = self
@@ -109,7 +117,13 @@ impl WorkWindow {
             .find(|profile| profile.id == id)
             .ok_or("The selected account is no longer available. Refresh the account list.")?;
         check_continue(&source, &target).map_err(str::to_string)?;
-        let (origin, current) = config_folders(&state, &source, &conversation)?;
+        // Claude는 대화 파일을 찾을 두 설정 폴더를, agy는 대화를 넘길 두 계정 폴더를 정한다.
+        let carry = if conversation.provider == "agy" {
+            Carry::Conversation(handover_of(&conversation, &target)?)
+        } else {
+            let (origin, current) = config_folders(&state, &source, &conversation)?;
+            Carry::Transcript { origin, current }
+        };
         let folder = if target.runtime == Runtime::Wsl {
             Some(conversation.cwd.clone())
         } else {
@@ -121,8 +135,7 @@ impl WorkWindow {
             terminal,
             conversation,
             target,
-            origin,
-            current,
+            carry,
             folder,
             home: std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default(),
             permissions: Settings::load().agent_permissions(),
@@ -151,7 +164,7 @@ impl WorkWindow {
                     cx.spawn_in(window, async move |this, cx| {
                         let outcome =
                             cx.background_executor().spawn(async move { run_start(daemon_exe, terminal, want) }).await;
-                        finish(this, cx, terminal, outcome, previous_names, None).await;
+                        finish(this, cx, terminal, outcome, previous_names, None, None).await;
                     })
                     .detach();
                 }
@@ -234,11 +247,19 @@ async fn finish(
     terminal: u32,
     outcome: Outcome,
     previous_names: Vec<String>,
-    expected_session: Option<String>,
+    expected_session: Option<(String, String)>,
+    progress: Option<String>,
 ) {
     let replaced = this
         .update_in(cx, |this, window, cx| match outcome {
             Ok((session, title)) => {
+                if progress.is_some() && this.status == progress {
+                    this.status = None;
+                }
+                // 같은 대화를 이어 연 것이면 이 터미널이 들고 있던 글과 Use another AI 연결은 새 터미널이 이어 받는다.
+                if expected_session.is_some() {
+                    this.move_another_ai_state(terminal, session.id);
+                }
                 this.replace_tab_terminal(terminal, session, title.as_deref(), &previous_names, window, cx)
             }
             Err(message) => {
@@ -248,8 +269,10 @@ async fn finish(
         })
         .ok()
         .flatten();
+    let tool_name = |tool: &str| if tool == "agy" { "Antigravity" } else { "Claude" }.to_string();
+    let tool = expected_session.as_ref().map(|(_, tool)| tool_name(tool)).unwrap_or_default();
     let mut unconfirmed = false;
-    if let (Some(new), Some(session_id)) = (replaced, expected_session) {
+    if let (Some(new), Some((session_id, _))) = (replaced, expected_session) {
         let mut confirmed = false;
         for attempt in 0..SessionIdentity::N_CONFIRM_ATTEMPTS {
             if attempt > 0 {
@@ -274,7 +297,7 @@ async fn finish(
             this.switching.remove(&new);
         }
         if unconfirmed {
-            this.status = Some(SessionIdentity::UNCONFIRMED.to_string());
+            this.status = Some(SessionIdentity::unconfirmed(&tool));
         }
         cx.notify();
     });

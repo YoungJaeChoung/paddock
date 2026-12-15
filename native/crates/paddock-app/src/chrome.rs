@@ -62,7 +62,7 @@ pub enum ButtonKind {
 
 /// 묻기 창과 안내 창의 버튼 하나. 누름 처리는 호출자가 `on_mouse_down`으로 붙인다.
 pub fn button(
-    label: &'static str,
+    label: impl Into<gpui_kit::SharedString>,
     kind: ButtonKind,
 ) -> Div {
     let palette = colors();
@@ -84,7 +84,7 @@ pub fn button(
         .text_size(zpx(text::DIALOG_BUTTON))
         .cursor_pointer()
         .hover(|style| style.opacity(0.88))
-        .child(label)
+        .child(label.into())
 }
 
 /// 체크박스 표시. 켜져 있으면 강조색으로 채우고 체크 표시를 그린다. 누름 처리는 호출자가 붙인다.

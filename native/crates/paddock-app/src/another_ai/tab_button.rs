@@ -1,0 +1,149 @@
+//! 탭 줄 오른쪽의 `Use another AI` 단추, 답을 돌려보내는 단추, 붙이기 단추.
+use gpui_kit::{
+    Context, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Stateful, StatefulInteractiveElement,
+    Styled, div,
+};
+use paddock_core::agent_provider::Providers;
+use paddock_core::theme::{account_picker, files_header, tab};
+
+use super::link_actions::BackButton;
+use crate::chrome::zpx;
+use crate::look::colors;
+use crate::terminal::paint::hsla;
+use crate::window_view::WorkWindow;
+
+/// 지금 보는 터미널에서 에이전트가 돌 때만 있는 단추. 누르면 다른 AI에게 의견을 묻거나 일을 넘기는 창이 열린다.
+pub fn use_another_ai_button(
+    window_view: &WorkWindow,
+    cx: &mut Context<WorkWindow>,
+) -> Option<Stateful<Div>> {
+    window_view.another_ai_terminal().map(|_| {
+        div()
+            .id("use-another-ai")
+            .flex_none()
+            .h(zpx(account_picker::HEIGHT))
+            .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+            .px(zpx(account_picker::PADDING_X))
+            .flex()
+            .items_center()
+            .rounded(zpx(account_picker::RADIUS))
+            .text_size(zpx(account_picker::TEXT_SIZE))
+            .text_color(hsla(colors().fg_muted))
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
+            .tooltip(crate::usage::bar::tooltip("Ask another AI for an opinion, or hand this work over".to_string()))
+            .child("Use another AI")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| this.begin_use_another_ai(window, cx)),
+            )
+    })
+}
+
+/// 의견을 물은 대상 터미널을 보고 있을 때 있는 단추: 답이 끝났으면 `Send answer to <도구>`, 기록에서 못 찾았으면 `Send selection to <도구>`.
+/// 눌러도 Enter는 가지 않는다. 글이 원래 터미널의 입력 줄에 놓일 뿐이다.
+pub fn back_button(
+    window_view: &WorkWindow,
+    cx: &mut Context<WorkWindow>,
+) -> Option<Stateful<Div>> {
+    let id = window_view.focused_terminal()?;
+    let kind = window_view.back_button_of(id)?;
+    let link = window_view.links.get(id)?;
+    let tool = Providers::find(&link.origin_provider).map_or("the original terminal", |provider| provider.title);
+    let (label, tip) = match kind {
+        BackButton::Answer => {
+            (format!("Send answer to {tool}"), format!("Put this answer at {tool}'s prompt. Enter is not pressed."))
+        }
+        BackButton::Selection => (
+            format!("Send selection to {tool}"),
+            format!("Put the selected text at {tool}'s prompt. Enter is not pressed."),
+        ),
+        BackButton::NeedsSelection => (
+            format!("Send selection to {tool}"),
+            "Select the answer in the terminal first. Paddock cannot read this tool's conversation.".to_string(),
+        ),
+    };
+    let accent = hsla(colors().accent);
+    let button = div()
+        .id("send-back")
+        .flex_none()
+        .h(zpx(account_picker::HEIGHT))
+        .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+        .px(zpx(account_picker::PADDING_X))
+        .flex()
+        .items_center()
+        .rounded(zpx(account_picker::RADIUS))
+        .text_size(zpx(account_picker::TEXT_SIZE))
+        .border_1()
+        .border_color(accent)
+        .text_color(accent)
+        .tooltip(crate::usage::bar::tooltip(tip))
+        .child(label);
+    Some(match kind {
+        BackButton::Answer => button.cursor_pointer().hover(|style| style.bg(hsla(colors().hover_bg))).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _event: &MouseDownEvent, window, cx| this.send_answer_back(id, window, cx)),
+        ),
+        BackButton::Selection => {
+            button.cursor_pointer().hover(|style| style.bg(hsla(colors().hover_bg))).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| this.send_selection_back(id, window, cx)),
+            )
+        }
+        BackButton::NeedsSelection => button.opacity(files_header::DISABLED_OPACITY),
+    })
+}
+
+/// 지금 보는 터미널에 붙이려고 들고 있는 글이 있을 때만 있는 단추 둘: 강조한 `Paste question`(·`Paste handover`·`Paste answer`)과 버리는 `×`.
+pub fn held_buttons(
+    window_view: &WorkWindow,
+    cx: &mut Context<WorkWindow>,
+) -> Option<Div> {
+    window_view.held_kind_of_focused().map(|(id, kind)| {
+        let accent = hsla(colors().accent);
+        let button = |name: &'static str| {
+            div()
+                .id(name)
+                .flex_none()
+                .h(zpx(account_picker::HEIGHT))
+                .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+                .px(zpx(account_picker::PADDING_X))
+                .flex()
+                .items_center()
+                .rounded(zpx(account_picker::RADIUS))
+                .text_size(zpx(account_picker::TEXT_SIZE))
+                .cursor_pointer()
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .child(
+                button("paste-held")
+                    .border_1()
+                    .border_color(accent)
+                    .text_color(accent)
+                    .hover(|style| style.bg(hsla(colors().hover_bg)))
+                    .tooltip(crate::usage::bar::tooltip(format!(
+                        "Put the {} at this terminal's prompt. Enter is not pressed.",
+                        kind.noun()
+                    )))
+                    .child(kind.paste_label())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| this.paste_held(id, cx)),
+                    ),
+            )
+            .child(
+                button("discard-held")
+                    .text_color(hsla(colors().fg_muted))
+                    .hover(|style| style.bg(hsla(colors().hover_bg)).text_color(hsla(colors().fg)))
+                    .tooltip(crate::usage::bar::tooltip("Discard".to_string()))
+                    .child("\u{d7}")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| this.discard_held(id, cx)),
+                    ),
+            )
+    })
+}

@@ -75,6 +75,8 @@ pub enum Overlay {
     NewBranch,
     /// WSL 터미널에도 Claude 사용량을 보이도록 `~/.bashrc`에 줄을 넣어도 되는지 묻는다(Windows + WSL, 설정이 `ask`일 때 시작 때 한 번).
     WslLauncher,
+    /// 지금 터미널의 답을 두고 다른 AI에게 의견을 묻거나 일을 넘기기 전에 일·글·함께 넘길 것·보낼 곳을 고른다. 고른 값은 `WorkWindow::another_ai`가 쥔다.
+    UseAnotherAi,
     /// 폰 원격 접속(Tailscale) 설정·QR 페어링·기기 관리 창.
     Remote,
 }
@@ -102,6 +104,7 @@ impl Overlay {
             Overlay::ReplaceAll { .. } => "replace-all",
             Overlay::WslLauncher => "wsl-launcher",
             Overlay::NewBranch => "new-branch",
+            Overlay::UseAnotherAi => "use-another-ai",
             Overlay::Remote => "remote",
         }
     }
@@ -134,6 +137,7 @@ impl WorkWindow {
         self.goto_input = None;
         self.note_input = None;
         self.quick_open = None;
+        self.another_ai = None;
         self.scm.branch_input = None;
         self.quit_unsaved_resolved = false;
         // 덮어쓰기 묻기를 취소하면 그 저장에 딸린 탭 닫기·종료는 멈추고 기다리던 묻기도 접는다(띠는 남아 있다).
@@ -193,6 +197,7 @@ impl WorkWindow {
             Overlay::NewBranch => self.scm_commit_new_branch(window, cx),
             // 사용자 파일을 고치는 선택이 Enter 한 번으로 되지 않게, 기본 선택은 "나중에"(그대로 두고 다음 시작에 다시 묻기)다.
             Overlay::WslLauncher => self.cancel_overlay(window, cx),
+            Overlay::UseAnotherAi => self.commit_another_ai(window, cx),
             Overlay::Remote => {}
             Overlay::None => {}
         }
@@ -387,6 +392,11 @@ impl WorkWindow {
             }
             Overlay::WslLauncher => {
                 root = root.child(crate::usage::launcher_dialog::wsl_launcher_dialog(&self.overlay_focus, cx));
+            }
+            Overlay::UseAnotherAi => {
+                if let Some(dialog) = crate::another_ai::dialog::use_another_ai_dialog(self, window, cx) {
+                    root = root.child(dialog);
+                }
             }
             Overlay::Remote => {
                 root = root.child(crate::remote::dialog::remote_dialog(&self.remote.model, &self.overlay_focus, cx));

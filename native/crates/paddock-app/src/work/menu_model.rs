@@ -593,6 +593,44 @@ mod tests {
     }
 
     #[test]
+    fn test_c_agy_6_an_agy_conversation_offers_continue_with_only_the_other_agy_accounts_in_the_same_environment() {
+        let account = |id: &str, provider: &str, runtime: Runtime| AccountProfile {
+            id: id.into(),
+            provider: provider.into(),
+            label: id.to_uppercase(),
+            runtime,
+            wsl_distribution: (runtime == Runtime::Wsl).then(|| "Ubuntu".to_string()),
+        };
+        let profiles = vec![
+            account("a", "agy", Runtime::Native),
+            account("b", "agy", Runtime::Native),
+            account("c", "claude", Runtime::Native),
+            account("w", "agy", Runtime::Wsl),
+        ];
+        let source = SwitchSource {
+            provider: "agy".into(),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
+            account_id: Some("a".into()),
+        };
+        let menu =
+            SwitchMenu { terminal: 7, mode: SwitchMode::Continue, source: Some(source), place: NewPlace::NewGroup };
+        let items = menu_items(&MenuKind::AccountSwitch(menu.clone()), &[], &profiles, None);
+        let shown: Vec<(&str, &str)> = items.iter().map(|item| (item.label.as_str(), item.meta.as_str())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("Antigravity \u{b7} A", "Current"),
+                ("Antigravity \u{b7} B", ""),
+                ("New conversation\u{2026}", ""),
+                ("Manage accounts\u{2026}", "")
+            ]
+        );
+        assert_eq!(items[1].action, MenuAction::ContinueWith { terminal: 7, id: "b".into() });
+        assert_eq!(switch_hint(&menu, &profiles), "Continue this conversation with");
+    }
+
+    #[test]
     fn test_c_d77_the_account_switch_menu_lists_only_matching_accounts_marks_the_current_one_and_ends_with_new_and_manage()
      {
         let account = |id: &str, runtime: Runtime, distribution: Option<&str>| AccountProfile {

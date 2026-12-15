@@ -16,6 +16,10 @@ use crate::app_log;
 /// 지금 돌고 있는 조회의 자식 프로세스: 앱이 끝날 때 남기지 않으려고 쥔다.
 pub static RUNNING: Mutex<Vec<(u32, bool, bool)>> = Mutex::new(Vec::new());
 
+/// 앱이 끝날 때 `RUNNING`의 자식을 끝내기 전에 먼저 띄울 명령: (그 자식의 pid, 명령).
+/// `wsl.exe`를 끝내도 WSL 안에 남는 프로세스를, WSL 안에서 끝내는 명령이 여기에 든다.
+pub static STOP_FIRST: Mutex<Vec<(u32, Invocation)>> = Mutex::new(Vec::new());
+
 /// 같은 계정 폴더의 동시 요청이 기다리는 결과 칸.
 type Slot = Arc<(Mutex<Option<Result<Reading, LookupFailed>>>, Condvar)>;
 
@@ -182,6 +186,11 @@ pub fn run_child(
 
 /// 앱이 끝날 때 아직 도는 조회의 자식 프로세스를 끝낸다.
 pub fn terminate_all() {
+    // 띄우기만 하고 기다리지 않는다. 이 명령은 앱이 끝난 뒤에도 스스로 끝까지 돈다.
+    let commands = STOP_FIRST.lock().map(|mut list| std::mem::take(&mut *list)).unwrap_or_default();
+    for (_, command) in commands {
+        let _ = spawn(&command);
+    }
     let running: Vec<(u32, bool, bool)> = RUNNING.lock().map(|list| list.clone()).unwrap_or_default();
     for (pid, own_process_group, kill_tree) in running {
         kill_process(pid, own_process_group, kill_tree);

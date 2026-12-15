@@ -14,7 +14,7 @@ use paddock_core::account_session::{SessionIdentity, expected_transcript};
 
 use crate::usage::files::assert_plain_path;
 
-const REDIRECTED: &str =
+pub(crate) const REDIRECTED: &str =
     "A conversation path is redirected or has the wrong file type. Restore its folder before switching accounts.";
 const AMBIGUOUS: &str = "The conversation was found in more than one project folder. Choose it in the official CLI before switching accounts.";
 

@@ -315,11 +315,11 @@ pub struct Signal {
 /// 대화 내용은 담지 않는다(식별자와 폴더만).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
-    /// `claude`·`codex`.
+    /// `claude`·`codex`·`agy`.
     pub provider: String,
     pub session_id: String,
     pub cwd: String,
-    /// 그 에이전트가 쓰는 설정 폴더. 환경을 읽지 못했으면 None이다.
+    /// 그 에이전트가 쓰는 설정 폴더. 환경을 읽지 못했으면 None이다. agy는 기본 폴더(`<홈>/.gemini`)가 아닐 때만 있다.
     #[serde(default)]
     pub config_dir: Option<String>,
     pub pid: u32,
@@ -337,6 +337,10 @@ pub struct StopAgent {
     /// `Conversation.start_mark`와 같은 표지.
     #[serde(default)]
     pub start_mark: Option<u64>,
+    /// 멈추려는 에이전트가 이어 가던 대화(`Conversation.session_id`). 있으면 데몬이 신호 직전에 대화를 다시 읽어 다르면 멈추지 않는다.
+    /// agy는 한 프로세스 안에서 대화를 바꿀 수 있어 프로세스 표지만으로는 대화가 같은지 모르기 때문이다. Claude 요청에는 없다.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 /// `STOP_AGENT`의 답: 멈췄는지와 사용자에게 보일 문장(멈췄으면 비어 있다).
@@ -687,7 +691,10 @@ mod tests {
         text += &format!("Kill {}\n", json_of(&Kill { id: 3 }));
         text += &format!("Attached {}\n", json_of(&Attached { id: 3, pid: 5, cols: 80, rows: 24, alive: true }));
         text += &format!("TerminalState {}\n", json_of(&state));
-        text += &format!("StopAgent {}\n", json_of(&StopAgent { id: 3, pid: 4, start_mark: Some(9) }));
+        text += &format!(
+            "StopAgent {}\n",
+            json_of(&StopAgent { id: 3, pid: 4, start_mark: Some(9), session_id: Some("session".to_string()) })
+        );
         text += &format!("StopAgentReply {}\n", json_of(&StopAgentReply { id: 3, stopped: true, message: "m".into() }));
         text += &format!("CheckIdle {}\n", json_of(&CheckIdle { id: 3 }));
         text += &format!("CheckIdleReply {}\n", json_of(&CheckIdleReply { id: 3, idle: true, message: "m".into() }));
@@ -740,6 +747,14 @@ The protocol message shape no longer matches its snapshot. Decide first, then up
   3. protocol-shape.handshake.txt (hello, hello-ok, err, status request/reply, shutdown, bye) never changes.
      If this test fails on it, undo the change instead of updating the file.
 The current shape follows. For 1 or 2, paste it into the snapshot file after its `#` header lines.";
+
+    #[test]
+    fn test_c_agy_5_a_stop_request_from_an_older_app_has_no_session_and_still_parses() {
+        let old: StopAgent = serde_json::from_str(r#"{"id":3,"pid":4,"start_mark":9}"#).unwrap();
+        assert_eq!(old, StopAgent { id: 3, pid: 4, start_mark: Some(9), session_id: None });
+        let bare: StopAgent = serde_json::from_str(r#"{"id":3,"pid":4}"#).unwrap();
+        assert_eq!((bare.start_mark, bare.session_id), (None, None));
+    }
 
     #[test]
     fn test_kinds_are_unique() {
@@ -845,7 +860,7 @@ The current shape follows. For 1 or 2, paste it into the snapshot file after its
                 detached: vec![5],
             }),
         });
-        roundtrip(StopAgent { id: 3, pid: 40, start_mark: Some(9) });
+        roundtrip(StopAgent { id: 3, pid: 40, start_mark: Some(9), session_id: Some("s".to_string()) });
         roundtrip(StopAgentReply { id: 3, stopped: false, message: "x".into() });
         roundtrip(CheckIdle { id: 3 });
         roundtrip(CheckIdleReply { id: 3, idle: false, message: "x".into() });

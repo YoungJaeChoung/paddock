@@ -871,7 +871,10 @@ fn test_c_d77_stop_agent_never_touches_a_shell_and_windows_native_refuses_it() {
     let daemon = TestDaemon::start();
     let (mut connection, _hello) = daemon.connect_authenticated();
     let attached = connection.new_terminal(None, 80, 24);
-    connection.send(Frame::json(kind::STOP_AGENT, &StopAgent { id: attached.id, pid: attached.pid, start_mark: None }));
+    connection.send(Frame::json(
+        kind::STOP_AGENT,
+        &StopAgent { id: attached.id, pid: attached.pid, start_mark: None, session_id: None },
+    ));
     let reply: StopAgentReply = connection.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
     assert_eq!(reply.id, attached.id);
     // 앞쪽이 claude가 아닌 셸이면 멈출 에이전트가 없다. 셸에는 신호를 보내지 않는다(Windows 네이티브는 문장으로 거부한다).
@@ -879,7 +882,7 @@ fn test_c_d77_stop_agent_never_touches_a_shell_and_windows_native_refuses_it() {
     assert_eq!((reply.stopped, reply.message.contains("Ctrl+C")), (false, true));
     #[cfg(not(windows))]
     assert!(reply.stopped && reply.message.is_empty());
-    connection.send(Frame::json(kind::STOP_AGENT, &StopAgent { id: 9999, pid: 1, start_mark: None }));
+    connection.send(Frame::json(kind::STOP_AGENT, &StopAgent { id: 9999, pid: 1, start_mark: None, session_id: None }));
     let missing: StopAgentReply = connection.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
     assert!(!missing.stopped && missing.message.starts_with("The conversation changed"));
     connection.send(Frame::new(kind::STATUS_REQUEST, Vec::new()));
@@ -924,14 +927,19 @@ fn test_c_d77_the_state_carries_the_running_claudes_conversation_and_stop_agent_
     // 다른 pid를 가리키는 요청은 거부하고, 프로세스는 그대로다.
     client.send(Frame::json(
         kind::STOP_AGENT,
-        &StopAgent { id: attached.id, pid: conversation.pid + 1, start_mark: conversation.start_mark },
+        &StopAgent {
+            id: attached.id,
+            pid: conversation.pid + 1,
+            start_mark: conversation.start_mark,
+            session_id: None,
+        },
     ));
     let refused: StopAgentReply = client.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
     assert!(!refused.stopped && refused.message.starts_with("The conversation changed"), "{refused:?}");
     // 검증된 pid만 끝내고 셸은 살아 있다.
     client.send(Frame::json(
         kind::STOP_AGENT,
-        &StopAgent { id: attached.id, pid: conversation.pid, start_mark: conversation.start_mark },
+        &StopAgent { id: attached.id, pid: conversation.pid, start_mark: conversation.start_mark, session_id: None },
     ));
     let stopped: StopAgentReply = client.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
     assert!(stopped.stopped, "{stopped:?}");
@@ -948,7 +956,7 @@ fn test_c_d77_the_state_carries_the_running_claudes_conversation_and_stop_agent_
         .unwrap_or_else(|| panic!("sleep was never read in front: {seen:?}"));
     client.send(Frame::json(
         kind::STOP_AGENT,
-        &StopAgent { id: attached.id, pid: conversation.pid, start_mark: conversation.start_mark },
+        &StopAgent { id: attached.id, pid: conversation.pid, start_mark: conversation.start_mark, session_id: None },
     ));
     let other: StopAgentReply = client.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
     assert!(!other.stopped && other.message.starts_with("Finish the other command"), "{other:?}");
@@ -958,6 +966,83 @@ fn test_c_d77_the_state_carries_the_running_claudes_conversation_and_stop_agent_
     client.send(Frame::json(kind::CHECK_IDLE, &CheckIdle { id: 9999 }));
     let missing: CheckIdleReply = client.expect(kind::CHECK_IDLE_REPLY).parse_json().unwrap();
     assert!(!missing.idle && missing.message.starts_with("This terminal could not be checked"), "{missing:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_c_agy_6_the_state_carries_the_running_agys_conversation_and_stop_agent_follows_a_conversation_switch() {
+    use paddock_protocol::message::{StopAgent, StopAgentReply};
+    let daemon = TestDaemon::start();
+    let (mut client, _) = daemon.connect_authenticated();
+    let attached = client.new_terminal(None, 100, 24);
+    let bin = daemon.home.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    install_fake_agent(&bin, "agy");
+    let (first_id, second_id) = ("0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a10", "0b9f2f77-6a1e-4a4c-9d33-2f7a5d1c1a11");
+    // 첫 대화는 기본 폴더(홈의 .gemini)에, 둘째 대화는 다른 계정 폴더에 잠금을 둔다.
+    let default_dir = daemon.home.path().join(".gemini");
+    let other_dir = daemon.home.path().join("other-gemini");
+    let lock_of = |folder: &std::path::Path, id: &str| {
+        let presence = folder.join("antigravity-cli").join("presence");
+        std::fs::create_dir_all(&presence).unwrap();
+        presence.join(format!("{id}.lock"))
+    };
+    let (first_lock, second_lock) = (lock_of(&default_dir, first_id), lock_of(&other_dir, second_id));
+    let trigger = daemon.home.path().join("switch-now");
+    type_line(&mut client, &format!("PATH={}:$PATH\r", bin.display()));
+    // 가짜 agy: 첫 대화의 잠금을 flock으로 쥐고 있다가, 신호 파일이 생기면 다른 대화의 잠금으로 갈아 쥔다(같은 프로세스). TERM은 기본 동작(끝남)이다.
+    type_line(
+        &mut client,
+        &format!(
+            "agy -c 'exec 9>\"{first}\"; flock -n 9 || exit 3; echo READY1; while [ ! -e \"{trigger}\" ]; do sleep 0.2; done; exec 9>&-; exec 9>\"{second}\"; flock -n 9 || exit 3; echo READY2; while :; do sleep 0.2; done'\r",
+            first = first_lock.display(),
+            second = second_lock.display(),
+            trigger = trigger.display()
+        ),
+    );
+    let mut seen = Vec::new();
+    let state = client
+        .wait_for_state(Duration::from_secs(20), &mut seen, |state| state.conversation.is_some())
+        .unwrap_or_else(|| panic!("the agy conversation was never reported: {seen:?}"));
+    let first = state.conversation.expect("conversation");
+    assert_eq!((first.provider.as_str(), first.session_id.as_str()), ("agy", first_id));
+    assert_eq!(first.config_dir, None, "the default folder is not reported");
+    // 같은 프로세스가 다른 대화로 옮기면 저장해 둔 값이 아니라 새 잠금을 따른다.
+    std::fs::write(&trigger, "").unwrap();
+    let state = client
+        .wait_for_state(Duration::from_secs(20), &mut seen, |state| {
+            state.conversation.as_ref().is_some_and(|conversation| conversation.session_id == second_id)
+        })
+        .unwrap_or_else(|| panic!("the switch to the second conversation was never reported: {seen:?}"));
+    let second = state.conversation.expect("conversation");
+    assert_eq!(second.pid, first.pid, "the same process");
+    assert_eq!(second.config_dir.as_deref(), other_dir.to_str());
+    // 옛 대화를 가리키는 요청은 같은 프로세스여도 신호 없이 거부한다.
+    client.send(Frame::json(
+        kind::STOP_AGENT,
+        &StopAgent {
+            id: attached.id,
+            pid: second.pid,
+            start_mark: second.start_mark,
+            session_id: Some(first_id.to_string()),
+        },
+    ));
+    let refused: StopAgentReply = client.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
+    assert!(!refused.stopped && refused.message.starts_with("The conversation changed"), "{refused:?}");
+    // 지금의 대화를 가리키면 그 프로세스만 끝나고 셸은 살아 있다.
+    client.send(Frame::json(
+        kind::STOP_AGENT,
+        &StopAgent {
+            id: attached.id,
+            pid: second.pid,
+            start_mark: second.start_mark,
+            session_id: Some(second_id.to_string()),
+        },
+    ));
+    let stopped: StopAgentReply = client.expect(kind::STOP_AGENT_REPLY).parse_json().unwrap();
+    assert!(stopped.stopped, "{stopped:?}");
+    let listed = client.list().terminals.into_iter().find(|terminal| terminal.id == attached.id).expect("listed");
+    assert!(listed.alive, "the shell is untouched");
 }
 
 #[test]

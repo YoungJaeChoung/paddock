@@ -603,6 +603,7 @@ mod tests {
             started_at: None,
             start_mark: None,
             session_record: None,
+            presence_lock: None,
         }
     }
 
