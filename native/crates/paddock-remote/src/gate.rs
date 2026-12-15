@@ -8,6 +8,8 @@
 //! ```
 //!
 //! 정적 화면과 `POST /pair`는 쿠키가 없는 기기도 열어야 하므로 쿠키 검사에서 빠진다. 상태를 바꾸는 길은 WebSocket과 `POST /pair` 둘뿐이다.
+//! `GET /session`은 기기 토큰이 유효한지만 알려 주는 읽기 전용 길이다(Origin은 같은 주소의 GET에 브라우저가 붙이지 않아 없어도 되지만, 붙어 있으면 `https://<기대 Host>`와 같아야 한다).
+//! 브라우저는 WebSocket 연결 실패의 이유(401인지 아닌지)를 볼 수 없어, 실패한 뒤 이 길로 "다시 페어링이 필요한가"를 가른다.
 //! 로그인 헤더는 `tailscale serve`가 붙이는 값이라 그 자체로는 인증이 아니다(루프백 포트에 직접 접속하면 아무 값이나 보낼 수 있다) —
 //! 문은 기기 토큰과 페어링 코드이고, 이 검사는 다른 사용자 신원·악성 페이지·주소 바꿔치기를 앞에서 거르는 겹이다.
 //! 입력은 요청 머리·기대 값·기기 목록·현재 시각뿐이라 소켓 없이 시험한다.
@@ -47,6 +49,8 @@ pub enum Route {
     Pair,
     /// 기기 WebSocket(`GET /ws` + 승격).
     WebSocket,
+    /// 기기 토큰이 유효한지 확인(`GET /session`). 유효하면 204, 아니면 토큰 거부 401이다.
+    Session,
     /// 어느 길도 아니다. Host·로그인을 지난 뒤 404다.
     Unknown,
 }
@@ -58,6 +62,7 @@ impl Route {
             Route::Static => "static",
             Route::Pair => "pair",
             Route::WebSocket => "websocket",
+            Route::Session => "session",
             Route::Unknown => "unknown",
         }
     }
@@ -72,12 +77,14 @@ impl Route {
 /// | `GET /` · `GET /index.html`        | `Static`    |
 /// | `POST /pair`                       | `Pair`      |
 /// | `GET /ws` + WebSocket 승격         | `WebSocket` |
+/// | `GET /session`                     | `Session`   |
 /// | `GET /ws`(승격 없음) · 그 밖 전부  | `Unknown`   |
 pub fn route_of(head: &RequestHead) -> Route {
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", "/" | "/index.html" | "/app.css" | "/app.js" | "/manifest.webmanifest" | "/icon.svg") => Route::Static,
         ("POST", "/pair") => Route::Pair,
         ("GET", "/ws") if head.is_websocket_upgrade => Route::WebSocket,
+        ("GET", "/session") => Route::Session,
         _ => Route::Unknown,
     }
 }
@@ -141,9 +148,10 @@ pub struct Admission {
 /// | Host가 기대와 다름                         | `HostMismatch`                     |
 /// | 로그인 헤더 없음 / 다른 로그인             | `LoginMissing` / `LoginMismatch`   |
 /// | `POST /pair`에 Origin 없음·다름            | `OriginMissing` / `OriginMismatch` |
-/// | `GET /ws`에 쿠키 없음                      | `TokenMissing`                     |
+/// | `GET /ws`·`GET /session`에 쿠키 없음        | `TokenMissing`                     |
 /// | `GET /ws`의 토큰이 폐기·만료·모르는 값     | `TokenRevoked`·`TokenExpired`·`TokenUnknown` |
 /// | 모두 맞는 `GET /ws`                        | `WebSocket`, 기기 있음             |
+/// | 모두 맞는 `GET /session`                   | `Session`, 기기 있음               |
 pub fn check(
     head: &RequestHead,
     config: &GateConfig,
@@ -155,7 +163,11 @@ pub fn check(
     if matches!(route, Route::Pair | Route::WebSocket) {
         check_origin(head, config)?;
     }
-    let device = if route == Route::WebSocket { Some(check_token(head, devices, now)?) } else { None };
+    if route == Route::Session && head.origin.is_some() {
+        check_origin(head, config)?;
+    }
+    let device =
+        if matches!(route, Route::WebSocket | Route::Session) { Some(check_token(head, devices, now)?) } else { None };
     Ok(Admission { route, device })
 }
 
@@ -278,6 +290,11 @@ mod tests {
                 head.origin = Some(format!("https://{HOST}"));
                 head.cookie = Some(format!("{}=goodtoken", DeviceCookie::NAME));
             }
+            Route::Session => {
+                head.method = "GET".into();
+                head.path = "/session".into();
+                head.cookie = Some(format!("{}=goodtoken", DeviceCookie::NAME));
+            }
             Route::Unknown => {
                 head.method = "GET".into();
                 head.path = "/nope".into();
@@ -306,7 +323,7 @@ mod tests {
 
     #[test]
     fn test_host_mismatch_is_denied_on_every_route() {
-        for route in [Route::Static, Route::Pair, Route::WebSocket, Route::Unknown] {
+        for route in [Route::Static, Route::Pair, Route::WebSocket, Route::Session, Route::Unknown] {
             for wrong in [
                 Some("evil.example:8443"),
                 Some("mac.tail1234.ts.net"),
@@ -402,6 +419,29 @@ mod tests {
         let mut head = good(Route::Static);
         head.duplicate_header = Some("host");
         assert_eq!(denial_of(&head), Denial::DuplicateHeader("host"));
+    }
+
+    #[test]
+    fn test_session_route_needs_a_valid_token_but_no_origin() {
+        let admission = check(&good(Route::Session), &config(), &devices(), NOW).unwrap();
+        assert_eq!(admission, Admission { route: Route::Session, device: Some(("d1".into(), "Phone".into())) });
+        let mut head = good(Route::Session);
+        head.cookie = None;
+        assert_eq!(denial_of(&head), Denial::TokenMissing);
+        head.cookie = Some(format!("{}=nottherightone", DeviceCookie::NAME));
+        assert_eq!(denial_of(&head), Denial::TokenUnknown);
+        // Origin은 없어도 되지만 있으면 기대 주소여야 한다.
+        head = good(Route::Session);
+        head.origin = Some(format!("https://{HOST}"));
+        assert!(check(&head, &config(), &devices(), NOW).is_ok());
+        head.origin = Some("https://evil.example".into());
+        assert_eq!(denial_of(&head), Denial::OriginMismatch);
+        head = good(Route::Session);
+        head.host = Some("other.example:8443".into());
+        assert_eq!(denial_of(&head), Denial::HostMismatch);
+        head = good(Route::Session);
+        head.method = "POST".into();
+        assert_eq!(route_of(&head), Route::Unknown);
     }
 
     #[test]

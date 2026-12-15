@@ -22,6 +22,26 @@ pub fn launch_remote(
     Ok(pid)
 }
 
+/// 게이트웨이 실행 파일로 소유 기록이 가리키는 `tailscale serve` 항목을 거두는 일(`--release-serve`)을 끝까지 기다린다.
+///
+/// 거뒀거나 거둘 것이 없으면 `Ok(true)`, 거두지 못해 기록이 남았으면 `Ok(false)`다. 호출한 쪽은 기록 파일이 있을 때만 부른다.
+pub fn release_serve(exe: &Path) -> io::Result<bool> {
+    let mut command = std::process::Command::new(exe);
+    command
+        .arg("--release-serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = command.status()?;
+    Ok(status.success())
+}
+
 #[cfg(windows)]
 mod windows {
     use std::ffi::OsString;

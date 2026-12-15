@@ -6,7 +6,7 @@
 ;
 ; 컴파일 입력(makensis -D):
 ;   VERSION     Cargo 작업 공간 버전(예: 0.1.0). 숫자 세 자리여야 한다 — 설치 파일의 버전 정보가 네 자리 숫자만 받는다.
-;   SOURCE_DIR  paddock-app.exe·paddock-daemon.exe·paddock-pen-mcp.exe가 든 폴더(셰이더를 미리 컴파일한 release 빌드)
+;   SOURCE_DIR  paddock-app.exe·paddock-daemon.exe·paddock-pen-mcp.exe·paddock-remote.exe가 든 폴더(셰이더를 미리 컴파일한 release 빌드)
 ;   ICON        설치·제거 프로그램 아이콘(.ico)
 ;   OUT_FILE    만들 설치 파일 경로
 ;
@@ -42,10 +42,12 @@ SetCompressor /SOLID lzma
 !define UNINSTALLER_EXE "Uninstall Paddock Native.exe"
 !define SHORTCUT_NAME "Paddock Native.lnk"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockNative"
-; 실행 중이라 덮어쓸 수 없던 데몬·pen-mcp를 옮겨 두는 설치 폴더 안 폴더. 그 아래 번호 폴더(1, 2, …)에 원래 이름 그대로 둔다.
+; 실행 중이라 덮어쓸 수 없던 데몬·pen-mcp·원격 게이트웨이를 옮겨 두는 설치 폴더 안 폴더. 그 아래 번호 폴더(1, 2, …)에 원래 이름 그대로 둔다.
 !define REPLACED_DIR "replaced"
 ; 제거할 때 실행 중이라 지울 수 없던 pen-mcp를 옮겨 두는 임시 폴더.
 !define REMOVED_DIR "$TEMP\PaddockNativeRemoved"
+; 원격 접속이 연 `tailscale serve` 항목의 소유 기록(paddock-remote가 쓴다). 이 파일이 있을 때만 제거 프로그램이 그 항목을 거둔다.
+!define SERVE_OWNER_RECORD "$PROFILE\.paddock\native\remote\serve-owner.json"
 ; 앱이 쓰는 Windows 쪽 공용 Claude 설정의 Pen 연동 MCP 설정 파일.
 !define PEN_MCP_CONFIG "$PROFILE\.paddock\config\claude\pen-mcp.json"
 ; Electron Paddock이 실제 설치 위치(InstallLocation)를 적어 두는 키. 읽기만 한다.
@@ -60,6 +62,7 @@ SetCompressor /SOLID lzma
 ; -- 안내 글 --
 !define MSG_APP_RUNNING "Paddock Native is running. Close it, then click Retry."
 !define MSG_DAEMON_RUNNING "Paddock Native terminals are still running. In Paddock Native, choose $\"Quit and Stop All Terminals$\", then click Retry."
+!define MSG_REMOTE_RUNNING "Paddock Native remote access is still running. In Paddock Native, turn off Remote access (or choose $\"Quit and Stop All Terminals$\"), then click Retry."
 !define MSG_MOVE_FAILED "A running Paddock Native file couldn't be moved out of the way. In Paddock Native, choose $\"Quit and Stop All Terminals$\", then try again."
 
 Name "${PRODUCT_NAME}"
@@ -227,7 +230,7 @@ FunctionEnd
 ; 이유: Electron의 설치·제거 프로그램은 경로가 자기 설치 폴더 문자열로 시작하는 프로세스를 모두 끝낸다(대소문자 무시, 끝의 \ 없이 비교).
 ; 피드백 사본을 다시 띄우는 단계도 PaddockFeedback 아래의 프로세스를 끝낸다. 그 아래에 두면 Electron을 업데이트할 때마다
 ; 네이티브 앱과 데몬(살아 있는 터미널)이 함께 끝난다.
-; 같은 이유로 비교 대상은 폴더가 아니라 "<폴더>\paddock-app.exe"다 — 세 실행 파일이 모두 paddock-로 시작하므로,
+; 같은 이유로 비교 대상은 폴더가 아니라 "<폴더>\paddock-app.exe"다 — 네 실행 파일이 모두 paddock-로 시작하므로,
 ; 폴더가 Programs 자체여도 실행 파일 경로가 Programs\Paddock…으로 시작해 함께 걸린다.
 ;
 ; Examples(LOCALAPPDATA 아래 기준)
@@ -320,24 +323,30 @@ Function DirectoryLeave
   Call RequireUnlocked
 FunctionEnd
 
-; 실행 중이라 덮어쓸 수 없는 데몬·pen-mcp를 $INSTDIR\replaced\<N>\으로 옮긴다. 이름은 바꾸지 않는다.
+; 실행 중이라 덮어쓸 수 없는 데몬·pen-mcp·원격 게이트웨이를 $INSTDIR\replaced\<N>\으로 옮긴다. 이름은 바꾸지 않는다.
 ;
 ; 이름을 유지하는 이유: 새 앱은 지문이 다른 데몬을 "오래됨"으로 보고 교체할 때 실행 파일 이름(paddock-daemon.exe)으로
 ; 그 프로세스를 확인한다. .old처럼 이름을 바꾸면 그 교체가 옛 데몬을 알아보지 못한다.
-; 옮겨진 프로세스는 계속 돈다: 데몬은 터미널을 쥔 채로, pen-mcp는 그것을 띄운 Claude 세션이 끝날 때까지.
+; 옮겨진 프로세스는 계속 돈다: 데몬은 터미널을 쥔 채로, pen-mcp는 그것을 띄운 Claude 세션이 끝날 때까지,
+; 원격 게이트웨이는 데몬과 함께(원격을 켜 두었으면 앱 창을 닫아도 남는다). 새 앱은 지문이 다른 게이트웨이를 멈추고 새 것을 띄운다.
 ; 하나라도 옮기지 못하면 이미 옮긴 파일을 되돌리고 EXIT_MOVE_FAILED로 끝낸다.
 Function MoveLockedHelpers
   Push $0
   Push $1
   Push $2
+  Push $3
   Push "$INSTDIR\${DAEMON_EXE}"
   Call FileLocked
   Pop $0
   Push "$INSTDIR\${PEN_MCP_EXE}"
   Call FileLocked
   Pop $1
+  Push "$INSTDIR\${REMOTE_EXE}"
+  Call FileLocked
+  Pop $3
   ${If} $0 == 1
   ${OrIf} $1 == 1
+  ${OrIf} $3 == 1
     Push "$INSTDIR\${REPLACED_DIR}"
     Call FreeNumberedFolder
     Pop $2
@@ -359,7 +368,21 @@ Function MoveLockedHelpers
         Call MoveFailed
       ${EndIf}
     ${EndIf}
+    ${If} $3 == 1
+      ClearErrors
+      Rename "$INSTDIR\${REMOTE_EXE}" "$2\${REMOTE_EXE}"
+      ${If} ${Errors}
+        ${If} $0 == 1
+          Rename "$2\${DAEMON_EXE}" "$INSTDIR\${DAEMON_EXE}"
+        ${EndIf}
+        ${If} $1 == 1
+          Rename "$2\${PEN_MCP_EXE}" "$INSTDIR\${PEN_MCP_EXE}"
+        ${EndIf}
+        Call MoveFailed
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
+  Pop $3
   Pop $2
   Pop $1
   Pop $0
@@ -537,8 +560,8 @@ Function un.MoveLockedPenMcp
 FunctionEnd
 
 ; 지우기 전에 확인한다. 하나라도 걸리면 아무것도 지우지 않는다.
-; 데몬은 강제로 끝내지 않는다 — 살아 있는 터미널을 쥐고 있고, 앱을 지운 뒤에는 그 터미널을 다시 열 방법이 없다.
-; replaced 아래에 옮겨 둔 옛 데몬도 같은 이유로 본다.
+; 데몬·원격 게이트웨이는 강제로 끝내지 않는다 — 살아 있는 터미널을 쥐고 있고, 앱을 지운 뒤에는 그 터미널을 다시 열 방법이 없다.
+; replaced 아래에 옮겨 둔 옛 데몬과 옛 게이트웨이도 같은 이유로 본다.
 Function un.onInit
   Push $0
   Push $1
@@ -552,6 +575,13 @@ Function un.onInit
   Push "$INSTDIR\${DAEMON_EXE}"
   Call un.RequireUnlocked
 
+  ; 원격 게이트웨이는 pen-mcp처럼 옮기지 않고 끝나길 기다린다 — 원격을 끄면(또는 데몬이 끝나면) 게이트웨이가 스스로 끝나며
+  ; tailscale serve 항목도 거둔다. 돌고 있는 채로 지우면 그 항목이 남는다.
+  Push ${EXIT_DAEMON_RUNNING}
+  Push "${MSG_REMOTE_RUNNING}"
+  Push "$INSTDIR\${REMOTE_EXE}"
+  Call un.RequireUnlocked
+
   FindFirst $0 $1 "$INSTDIR\${REPLACED_DIR}\*"
   ${DoWhile} $1 != ""
     ${If} $1 != "."
@@ -559,6 +589,10 @@ Function un.onInit
       Push ${EXIT_DAEMON_RUNNING}
       Push "${MSG_DAEMON_RUNNING}"
       Push "$INSTDIR\${REPLACED_DIR}\$1\${DAEMON_EXE}"
+      Call un.RequireUnlocked
+      Push ${EXIT_DAEMON_RUNNING}
+      Push "${MSG_REMOTE_RUNNING}"
+      Push "$INSTDIR\${REPLACED_DIR}\$1\${REMOTE_EXE}"
       Call un.RequireUnlocked
     ${EndIf}
     FindNext $0 $1
@@ -570,7 +604,14 @@ FunctionEnd
 
 ; 이 설치 프로그램이 만든 이름만 지운다. ~/.paddock(설정·상태·터미널 기록·공용 설정)과 Electron 쪽 항목은 남긴다.
 Section "Uninstall"
-  ; 실행 중인 pen-mcp를 먼저 옮긴다. 옮기지 못하면 아무것도 지우지 않고 끝난다.
+  ; 원격 접속이 열어 둔 tailscale serve 항목의 소유 기록이 남아 있으면 먼저 거둔다(비정상 종료나 거두기 실패로 남은 경우).
+  ; 기록이 없으면 아무 프로그램도 실행하지 않는다. 거두지 못해도 제거는 계속한다 — 기록이 남아 다음에 설치한 앱이 시작할 때 거둔다.
+  ${If} ${FileExists} "${SERVE_OWNER_RECORD}"
+    nsExec::Exec '"$INSTDIR\${REMOTE_EXE}" --release-serve'
+    Pop $0
+  ${EndIf}
+
+  ; 실행 중인 pen-mcp를 옮긴다. 옮기지 못하면 아무것도 지우지 않고 끝난다.
   Push "$INSTDIR\${PEN_MCP_EXE}"
   Call un.MoveLockedPenMcp
   FindFirst $0 $1 "$INSTDIR\${REPLACED_DIR}\*"

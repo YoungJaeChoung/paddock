@@ -1,7 +1,8 @@
 //! 브라우저 WebSocket ↔ `paddock-daemon` 터미널 중계.
 //!
-//! - 목록: 연결 직후와 2초마다 `LIST`를 읽어 바뀐 것만 브라우저에 보낸다(입력 필요 → 작업 중 → 나머지 정렬).
+//! - 목록: 연결 직후와 2초마다 `LIST`를 읽어 바뀐 것만 브라우저에 보낸다(입력 필요 → 작업 중 → 나머지 정렬). 목록용 데몬 연결은 하나를 계속 쓴다.
 //! - 구경: 브라우저가 터미널을 고르면 별도 데몬 연결에 `WATCH`를 보내 주 연결(PC 앱)을 밀어내지 않고 출력을 함께 받는다.
+//!   구경마다 세대 번호를 붙여, 같은 터미널을 다시 보거나 다른 터미널로 옮긴 뒤 옛 연결에서 늦게 오는 출력·종료가 새 구경을 건드리지 못하게 한다.
 //! - 백프레셔: 데몬 출력 채널은 유한 용량(`sync_channel`)이고 소켓 쓰기 시간 제한이 30초다. 폰이 느려 쓰기가 막히면
 //!   데몬 읽기 스레드가 멈추고, 데몬의 기존 버림·`RESYNC` 전체 재생이 처리한다.
 //! - 보안: 새 터미널의 폴더는 지금 터미널들의 폴더와 홈 폴더 중에서만 고를 수 있다. `KILL`·`SHUTDOWN`·`STOP_AGENT`는 노출하지 않는다.
@@ -10,12 +11,12 @@ use std::io;
 use std::net::TcpStream;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use interprocess::local_socket::SendHalf;
 use interprocess::local_socket::traits::Stream as _;
+use interprocess::local_socket::{SendHalf, Stream};
 use paddock_core::agent_model::{ActivityState, StatusState};
 use paddock_protocol::frame::Frame;
 use paddock_protocol::message::{Attached, List, New, Resize, Resized, TerminalInfo, Watch, kind};
@@ -65,6 +66,8 @@ pub struct TerminalSummary {
     pub blocked_kind: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    /// 이 터미널의 폴더를 이 컴퓨터의 새 터미널 폴더로 쓸 수 있는가(Windows 게이트웨이에서 WSL 터미널의 `/home/…` 같은 경로는 `false`).
+    pub cwd_usable_here: bool,
 }
 
 /// 브라우저에서 오는 명령.
@@ -79,22 +82,26 @@ enum ClientCommand {
     List,
 }
 
-/// 데몬 읽기 스레드 → WebSocket 소유 스레드로 넘기는 사건.
+/// 데몬 읽기 스레드 → WebSocket 소유 스레드로 넘기는 사건. 구경에서 온 사건은 그 구경의 세대 번호(`watch`)를 달고 온다.
 enum RelayEvent {
     List(Vec<TerminalSummary>),
-    Output { id: u32, bytes: Vec<u8> },
-    Watched { id: u32, cols: u16, rows: u16, alive: bool },
-    Resync { id: u32 },
-    ReplayEnd { id: u32 },
-    Resized { id: u32, cols: u16, rows: u16 },
-    Exited { id: u32, code: String },
-    StreamClosed { id: u32 },
+    Output { watch: u64, id: u32, bytes: Vec<u8> },
+    Resync { watch: u64, id: u32 },
+    ReplayEnd { watch: u64, id: u32 },
+    Resized { watch: u64, id: u32, cols: u16, rows: u16 },
+    Exited { watch: u64, id: u32, code: String },
+    StreamClosed { watch: u64 },
     Error { message: String },
 }
+
+/// 구경을 시작할 때마다 하나씩 늘려 주는 세대 번호. 같은 터미널을 다시 구경해도 번호가 달라 옛 연결의 사건을 가려낸다.
+static NEXT_WATCH_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// 현재 구경 중인 터미널 연결 하나.
 struct ActiveWatch {
     id: u32,
+    /// 이 구경의 세대 번호. 이 번호가 아닌 사건은 버린다.
+    generation: u64,
     writer: SendHalf,
     stop_flag: Arc<AtomicBool>,
 }
@@ -146,13 +153,24 @@ pub fn run(
         let stop = list_stop.clone();
         std::thread::spawn(move || {
             let mut prev: Option<Vec<TerminalSummary>> = None;
+            // 목록용 데몬 연결은 하나를 계속 쓴다. 매번 새로 붙으면 데몬이 연결마다 닫힘 기록을 남겨 기록 파일이 빠르게 큰다.
+            let mut link: Option<Stream> = None;
             while !stop.load(Ordering::Relaxed) {
-                if let Ok(list) = fetch_terminal_list()
-                    && prev.as_ref() != Some(&list)
-                {
-                    prev = Some(list.clone());
-                    if tx.send(RelayEvent::List(list)).is_err() {
-                        break;
+                if link.is_none() {
+                    link = daemon_link::connect().ok().map(|opened| opened.stream);
+                }
+                if let Some(stream) = link.as_mut() {
+                    match read_terminal_list(stream) {
+                        Ok(list) => {
+                            if prev.as_ref() != Some(&list) {
+                                prev = Some(list.clone());
+                                if tx.send(RelayEvent::List(list)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        // 끊겼거나 답이 이상하면 이 연결을 버리고 다음 주기에 다시 붙는다.
+                        Err(_) => link = None,
                     }
                 }
                 let mut waited = Duration::ZERO;
@@ -160,6 +178,9 @@ pub fn run(
                     std::thread::sleep(Duration::from_millis(100));
                     waited += Duration::from_millis(100);
                 }
+            }
+            if let Some(mut stream) = link {
+                let _ = Frame::new(kind::BYE, Vec::new()).write_to(&mut stream);
             }
         });
     }
@@ -230,37 +251,34 @@ fn drain_events(
     for _ in 0..32 {
         match rx.try_recv() {
             Ok(event) => {
-                let current_id = active_watch.as_ref().map(|w| w.id);
+                let current = active_watch.as_ref().map(|w| w.generation);
                 let message = match event {
                     RelayEvent::List(list) => {
                         let payload = serde_json::json!({ "type": "list", "terminals": list }).to_string();
                         *last_list = Some(list);
                         Some(Message::text(payload))
                     }
-                    RelayEvent::Output { id, bytes } if current_id == Some(id) => {
+                    RelayEvent::Output { watch, id, bytes } if current == Some(watch) => {
                         let mut frame = Vec::with_capacity(4 + bytes.len());
                         frame.extend_from_slice(&id.to_be_bytes());
                         frame.extend_from_slice(&bytes);
                         Some(Message::Binary(frame.into()))
                     }
-                    RelayEvent::Watched { id, cols, rows, alive } if current_id == Some(id) => Some(Message::text(
-                        serde_json::json!({ "type": "watched", "id": id, "cols": cols, "rows": rows, "alive": alive })
-                            .to_string(),
-                    )),
-                    RelayEvent::Resync { id } if current_id == Some(id) => {
+                    RelayEvent::Resync { watch, id } if current == Some(watch) => {
                         Some(Message::text(serde_json::json!({ "type": "resync", "id": id }).to_string()))
                     }
-                    RelayEvent::ReplayEnd { id } if current_id == Some(id) => {
+                    RelayEvent::ReplayEnd { watch, id } if current == Some(watch) => {
                         Some(Message::text(serde_json::json!({ "type": "replayEnd", "id": id }).to_string()))
                     }
-                    RelayEvent::Resized { id, cols, rows } if current_id == Some(id) => Some(Message::text(
+                    RelayEvent::Resized { watch, id, cols, rows } if current == Some(watch) => Some(Message::text(
                         serde_json::json!({ "type": "resized", "id": id, "cols": cols, "rows": rows }).to_string(),
                     )),
-                    RelayEvent::Exited { id, code } if current_id == Some(id) => {
+                    RelayEvent::Exited { watch, id, code } if current == Some(watch) => {
                         Some(Message::text(serde_json::json!({ "type": "exited", "id": id, "code": code }).to_string()))
                     }
-                    RelayEvent::StreamClosed { id } => {
-                        if current_id == Some(id) {
+                    // 옛 구경의 종료는 세대가 달라 지금 구경을 지우지 못한다.
+                    RelayEvent::StreamClosed { watch } => {
+                        if current == Some(watch) {
                             *active_watch = None;
                         }
                         None
@@ -320,10 +338,10 @@ fn handle_client_text(
                 prev.close();
             }
             match start_watch(id, event_tx.clone()) {
-                Ok(watch) => {
+                Ok((watch, attached)) => {
                     log::write(&Event::TerminalWatched { device: device_name, terminal_id: id });
                     *active_watch = Some(watch);
-                    true
+                    send_watched(socket, &attached)
                 }
                 Err(msg) => send_error(socket, &msg),
             }
@@ -367,9 +385,9 @@ fn handle_client_text(
                         prev.close();
                     }
                     match start_watch(new_id, event_tx.clone()) {
-                        Ok(watch) => {
+                        Ok((watch, attached)) => {
                             *active_watch = Some(watch);
-                            true
+                            send_watched(socket, &attached)
                         }
                         Err(msg) => send_error(socket, &msg),
                     }
@@ -378,6 +396,22 @@ fn handle_client_text(
             }
         }
     }
+}
+
+/// 구경이 시작됐다는 알림(크기·생존 여부)을 브라우저에 직접 쓴다. 출력 채널을 거치지 않아 채널이 가득 차도 막히지 않는다.
+fn send_watched(
+    socket: &mut WebSocket<TcpStream>,
+    attached: &Attached,
+) -> bool {
+    let payload = serde_json::json!({
+        "type": "watched",
+        "id": attached.id,
+        "cols": attached.cols,
+        "rows": attached.rows,
+        "alive": attached.alive,
+    })
+    .to_string();
+    socket.send(Message::text(payload)).is_ok()
 }
 
 fn send_error(
@@ -402,19 +436,25 @@ pub fn validate_new_cwd(
         allowed.insert(home);
     }
     for term in terminals {
-        if let Some(cwd) = term.cwd.as_deref() {
+        if let Some(cwd) = term.cwd.as_deref().filter(|_| term.cwd_usable_here) {
             allowed.insert(cwd);
         }
     }
     if allowed.contains(req) { Ok(Some(req.to_string())) } else { Err("Folder is not in the allowed list") }
 }
 
-/// 데몬에서 전체 터미널 목록을 한 번 읽어 정렬된 요약으로 바꾼다.
+/// 데몬에 새로 붙어 전체 터미널 목록을 한 번 읽고 연결을 닫는다.
 pub fn fetch_terminal_list() -> Result<Vec<TerminalSummary>, String> {
     let mut link = daemon_link::connect().map_err(|e| e.to_string())?;
-    Frame::new(kind::LIST, Vec::new()).write_to(&mut link.stream).map_err(|e| e.to_string())?;
-    let reply = Frame::read_from(&mut link.stream).map_err(|e| e.to_string())?;
+    let list = read_terminal_list(&mut link.stream);
     let _ = Frame::new(kind::BYE, Vec::new()).write_to(&mut link.stream);
+    list
+}
+
+/// 이미 인사를 마친 데몬 연결로 `LIST`를 보내 정렬된 요약으로 바꾼다. 연결은 닫지 않는다.
+fn read_terminal_list(stream: &mut Stream) -> Result<Vec<TerminalSummary>, String> {
+    Frame::new(kind::LIST, Vec::new()).write_to(stream).map_err(|e| e.to_string())?;
+    let reply = Frame::read_from(stream).map_err(|e| e.to_string())?;
     match reply.kind {
         kind::LIST_REPLY => {
             let list: List = reply.parse_json().map_err(|e| e.to_string())?;
@@ -479,6 +519,8 @@ fn summarize_one(info: &TerminalInfo) -> TerminalSummary {
         ("idle", None)
     };
 
+    let cwd_usable_here = cwd.as_deref().is_some_and(|path| cwd_fits_host(path, cfg!(windows)));
+
     TerminalSummary {
         id: info.id,
         folder,
@@ -491,14 +533,39 @@ fn summarize_one(info: &TerminalInfo) -> TerminalSummary {
         blocked_kind,
         cols: info.cols,
         rows: info.rows,
+        cwd_usable_here,
     }
 }
 
+/// 터미널의 폴더 경로가 이 컴퓨터(`host_is_windows`)에서 새 터미널의 폴더로 열리는 꼴인가.
+///
+/// Windows의 새 터미널은 항상 PowerShell이라 WSL 터미널의 `/home/…` 같은 경로로는 열리지 않는다. 그 반대(Unix 게이트웨이에 `C:\…`)도 같다.
+///
+/// Examples
+/// --------
+/// | 경로                   | Windows 컴퓨터 | Unix 컴퓨터 |
+/// |------------------------|----------------|-------------|
+/// | `C:\Users\me`          | `true`         | `false`     |
+/// | `\\server\share`        | `true`         | `false`     |
+/// | `/home/me/project`     | `false`        | `true`      |
+fn cwd_fits_host(
+    path: &str,
+    host_is_windows: bool,
+) -> bool {
+    let bytes = path.as_bytes();
+    let looks_windows =
+        path.starts_with("\\\\") || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    looks_windows == host_is_windows
+}
+
 /// 데몬에 새 구경 연결(`WATCH`)을 열고, 출력을 읽어 `event_tx`로 보내는 스레드를 띄운다.
+///
+/// 구경 시작 알림(`Attached`)은 채널에 넣지 않고 호출한 쪽에 돌려준다 — 채널은 이 스레드만 비우므로, 출력이 쏟아져 채널이
+/// 가득 찼을 때 여기서 막히는 `send`로 알림을 넣으면 호출한 스레드가 영영 멈춘다.
 fn start_watch(
     id: u32,
     event_tx: SyncSender<RelayEvent>,
-) -> Result<ActiveWatch, String> {
+) -> Result<(ActiveWatch, Attached), String> {
     let link = daemon_link::connect().map_err(|e| e.to_string())?;
     let (mut reader, mut writer) = link.stream.split();
     Frame::json(kind::WATCH, &Watch { id }).write_to(&mut writer).map_err(|e| e.to_string())?;
@@ -516,13 +583,7 @@ fn start_watch(
         }
     };
 
-    let _ = event_tx.send(RelayEvent::Watched {
-        id: attached.id,
-        cols: attached.cols,
-        rows: attached.rows,
-        alive: attached.alive,
-    });
-
+    let generation = NEXT_WATCH_GENERATION.fetch_add(1, Ordering::Relaxed);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let thread_stop = stop_flag.clone();
     std::thread::spawn(move || {
@@ -531,13 +592,16 @@ fn start_watch(
                 break;
             };
             let event = match frame.kind {
-                kind::REPLAY | kind::OUTPUT => Some(RelayEvent::Output { id, bytes: frame.payload }),
-                kind::RESYNC => Some(RelayEvent::Resync { id }),
-                kind::REPLAY_END => Some(RelayEvent::ReplayEnd { id }),
-                kind::RESIZED => {
-                    frame.parse_json::<Resized>().ok().map(|r| RelayEvent::Resized { id, cols: r.cols, rows: r.rows })
-                }
-                kind::EXITED => Some(RelayEvent::Exited { id, code: frame.as_text() }),
+                kind::REPLAY | kind::OUTPUT => Some(RelayEvent::Output { watch: generation, id, bytes: frame.payload }),
+                kind::RESYNC => Some(RelayEvent::Resync { watch: generation, id }),
+                kind::REPLAY_END => Some(RelayEvent::ReplayEnd { watch: generation, id }),
+                kind::RESIZED => frame.parse_json::<Resized>().ok().map(|r| RelayEvent::Resized {
+                    watch: generation,
+                    id,
+                    cols: r.cols,
+                    rows: r.rows,
+                }),
+                kind::EXITED => Some(RelayEvent::Exited { watch: generation, id, code: frame.as_text() }),
                 kind::ERR => Some(RelayEvent::Error { message: frame.as_text() }),
                 _ => None,
             };
@@ -548,10 +612,10 @@ fn start_watch(
                 }
             }
         }
-        let _ = event_tx.send(RelayEvent::StreamClosed { id });
+        let _ = event_tx.send(RelayEvent::StreamClosed { watch: generation });
     });
 
-    Ok(ActiveWatch { id, writer, stop_flag })
+    Ok((ActiveWatch { id, generation, writer, stop_flag }, attached))
 }
 
 /// 데몬에 새 터미널을 만들고 그 번호를 돌려준다. 생성 연결은 바로 닫아(`BYE`) 구경 연결로 이어 붙게 한다.
@@ -675,6 +739,22 @@ mod tests {
         assert_eq!(statuses, vec!["blocked", "working", "idle", "exited"]);
         assert_eq!(sorted[0].folder, "paddock-workspace");
         assert_eq!(sorted[0].blocked_kind.as_deref(), Some("permission"));
+    }
+
+    #[test]
+    fn test_cwd_fits_host_keeps_only_paths_of_the_same_kind_as_the_computer() {
+        assert!(cwd_fits_host(r"C:\Users\me", true));
+        assert!(cwd_fits_host(r"\\server\share", true));
+        assert!(!cwd_fits_host("/home/me/project", true));
+        assert!(cwd_fits_host("/home/me/project", false));
+        assert!(!cwd_fits_host(r"C:\Users\me", false));
+    }
+
+    #[test]
+    fn test_validate_new_cwd_ignores_folders_that_cannot_open_on_this_computer() {
+        let mut list = summarize_terminals(&[info(1, "/home/u/proj", true, None)]);
+        list[0].cwd_usable_here = false;
+        assert!(validate_new_cwd(Some("/home/u/proj"), &list, Some("C:\\Users\\u")).is_err());
     }
 
     #[test]

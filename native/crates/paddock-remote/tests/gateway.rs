@@ -472,6 +472,38 @@ fn test_pairing_issues_a_cookie_once_and_the_device_can_open_a_websocket_until_r
 }
 
 #[test]
+fn test_session_check_answers_401_only_when_the_device_token_is_not_valid() {
+    let home = new_home();
+    let _daemon = FakeDaemon::start(home.path());
+    let gateway = Gateway::start(home.path(), None);
+    let token = pair_device(&gateway);
+
+    assert_eq!(get(gateway.port, "/session", &[("Cookie", cookie_header(&token))]).status, 204);
+    assert_eq!(get(gateway.port, "/session", &[]).status, 401, "no cookie");
+    assert_eq!(get(gateway.port, "/session", &[("Cookie", cookie_header("not-a-token"))]).status, 401, "unknown token");
+    // 기기 문제가 아닌 거부는 401이 아니다: 화면이 페어링 화면으로 오해하지 않게 한다.
+    let wrong_host = get(
+        gateway.port,
+        "/session",
+        &[("Cookie", cookie_header(&token)), ("Host", Some("other.example:8443".into()))],
+    );
+    assert_eq!(wrong_host.status, 403);
+
+    // 브라우저는 같은 주소의 GET에 Origin을 안 붙이므로 없어도 되지만, 붙어 있으면 이 게이트웨이의 주소여야 한다.
+    let origin = |value: Option<&str>| {
+        get(gateway.port, "/session", &[("Cookie", cookie_header(&token)), ("Origin", value.map(str::to_string))])
+    };
+    assert_eq!(origin(None).status, 204);
+    assert_eq!(origin(Some("https://mac.tail1234.ts.net:8443")).status, 204);
+    assert_eq!(origin(Some("https://evil.example")).status, 403);
+
+    let devices = gateway.devices().devices;
+    let revoke = Frame::json(kind::REVOKE, &Revoke { id: devices[0].id.clone() });
+    assert_eq!(gateway.control(revoke.kind, revoke.payload).kind, kind::OK);
+    assert_eq!(get(gateway.port, "/session", &[("Cookie", cookie_header(&token))]).status, 401, "revoked token");
+}
+
+#[test]
 fn test_window_closes_after_the_failure_cap() {
     let home = new_home();
     let _daemon = FakeDaemon::start(home.path());
@@ -863,4 +895,588 @@ fn test_relay_watch_input_output_and_reconnect_replay() {
         }
     }
     assert!(String::from_utf8_lossy(&replayed).contains("hello-phone:ECHOED"));
+}
+
+/// 중계 흐름 시험: 여러 연결을 받는 가짜 데몬으로 구경 전환·같은 터미널 다시 보기·목록 연결 재사용을 확인한다.
+mod relay_flows {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use interprocess::local_socket::traits::Stream as _;
+    use paddock_protocol::message::{Attached, List, TerminalInfo, Watch};
+
+    use super::*;
+
+    /// 가짜 데몬이 세는 값.
+    struct DaemonCounters {
+        /// 지금 열려 있는 구경(`WATCH`를 보낸) 연결 수.
+        n_open_watches: AtomicUsize,
+        /// 인사를 마친 연결의 누적 수.
+        n_accepted: AtomicUsize,
+    }
+
+    /// LIST(터미널 7·8)·WATCH·INPUT·BYE에 답하는 가짜 데몬. `flood_id`를 구경하면 연결이 닫힐 때까지 OUTPUT을 쉬지 않고 보낸다.
+    fn start_scripted_daemon(
+        home: &Path,
+        flood_id: Option<u32>,
+    ) -> Arc<DaemonCounters> {
+        let native = home.join(".paddock").join("native");
+        let endpoint = native.join("run").join("daemon.sock").to_string_lossy().into_owned();
+        std::fs::create_dir_all(native.join("run")).unwrap();
+        let listener = create_listener(&endpoint).unwrap();
+        let info = DaemonInfo {
+            pid: std::process::id(),
+            endpoint,
+            token: "daemon-token".into(),
+            fingerprint: "fp".into(),
+            started: "now".into(),
+            breakaway_denied: false,
+        };
+        std::fs::write(native.join("daemon.json"), serde_json::to_string(&info).unwrap()).unwrap();
+        let counters =
+            Arc::new(DaemonCounters { n_open_watches: AtomicUsize::new(0), n_accepted: AtomicUsize::new(0) });
+        let shared = counters.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let counters = shared.clone();
+                std::thread::spawn(move || serve_connection(stream, flood_id, &counters));
+            }
+        });
+        counters
+    }
+
+    fn serve_connection(
+        stream: interprocess::local_socket::Stream,
+        flood_id: Option<u32>,
+        counters: &DaemonCounters,
+    ) {
+        let (mut reader, writer) = stream.split();
+        let writer = Arc::new(std::sync::Mutex::new(writer));
+        let Ok(hello) = Frame::read_from(&mut reader) else { return };
+        if hello.kind != daemon_kind::HELLO {
+            return;
+        }
+        let ok = HelloOk { pid: std::process::id(), fingerprint: "fp".into(), protocol_version: PROTOCOL_VERSION };
+        if Frame::json(daemon_kind::HELLO_OK, &ok).write_to(&mut *writer.lock().unwrap()).is_err() {
+            return;
+        }
+        counters.n_accepted.fetch_add(1, Ordering::SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut watched = false;
+        while let Ok(request) = Frame::read_from(&mut reader) {
+            match request.kind {
+                daemon_kind::LIST => {
+                    let term = |id: u32| TerminalInfo {
+                        id,
+                        pid: 1000 + id,
+                        cols: 80,
+                        rows: 24,
+                        alive: true,
+                        shell: "bash".into(),
+                        exit_code: None,
+                        state: None,
+                        account: None,
+                    };
+                    let list = List { terminals: vec![term(7), term(8)] };
+                    let _ = Frame::json(daemon_kind::LIST_REPLY, &list).write_to(&mut *writer.lock().unwrap());
+                }
+                daemon_kind::WATCH => {
+                    let watch: Watch = request.parse_json().unwrap();
+                    watched = true;
+                    counters.n_open_watches.fetch_add(1, Ordering::SeqCst);
+                    {
+                        let mut w = writer.lock().unwrap();
+                        let attached = Attached { id: watch.id, pid: 1000 + watch.id, cols: 80, rows: 24, alive: true };
+                        let _ = Frame::json(daemon_kind::ATTACHED, &attached).write_to(&mut *w);
+                        let _ =
+                            Frame::new(daemon_kind::REPLAY, format!("R{};", watch.id).into_bytes()).write_to(&mut *w);
+                        let _ = Frame::new(daemon_kind::REPLAY_END, Vec::new()).write_to(&mut *w);
+                    }
+                    if Some(watch.id) == flood_id {
+                        let writer = writer.clone();
+                        let stop = stop.clone();
+                        std::thread::spawn(move || {
+                            while !stop.load(Ordering::Relaxed) {
+                                if Frame::new(daemon_kind::OUTPUT, b"x".to_vec())
+                                    .write_to(&mut *writer.lock().unwrap())
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                }
+                daemon_kind::INPUT => {
+                    let mut data = request.payload;
+                    data.extend_from_slice(b":ECHOED");
+                    let _ = Frame::new(daemon_kind::OUTPUT, data).write_to(&mut *writer.lock().unwrap());
+                }
+                daemon_kind::BYE => break,
+                _ => {}
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        if watched {
+            counters.n_open_watches.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn open_client(
+        gateway: &Gateway,
+        token: &str,
+    ) -> WebSocket<TcpStream> {
+        let (status, stream) = open_websocket(gateway.port, cookie_header(token));
+        assert_eq!(status, 101);
+        stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut socket = WebSocket::from_raw_socket(stream, Role::Client, None);
+        loop {
+            match socket.read() {
+                Ok(Message::Text(text)) if text.as_str().contains("\"hello\"") => break,
+                Ok(_) | Err(tungstenite::Error::Io(_)) => {}
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+        socket
+    }
+
+    /// 받은 것(글 메시지, 터미널별 바이너리 바이트)을 `until`이 참이 되거나 `within`이 지날 때까지 모은다.
+    fn read_until(
+        socket: &mut WebSocket<TcpStream>,
+        within: Duration,
+        until: impl Fn(&[String], &HashMap<u32, Vec<u8>>) -> bool,
+    ) -> (Vec<String>, HashMap<u32, Vec<u8>>) {
+        let mut texts = Vec::new();
+        let mut bins: HashMap<u32, Vec<u8>> = HashMap::new();
+        let end = Instant::now() + within;
+        while Instant::now() < end && !until(&texts, &bins) {
+            match socket.read() {
+                Ok(Message::Text(text)) => texts.push(text.as_str().to_string()),
+                Ok(Message::Binary(bytes)) if bytes.len() >= 4 => {
+                    let id = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    let seen = bins.entry(id).or_default();
+                    if seen.len() < 4096 {
+                        seen.extend_from_slice(&bytes[4..]);
+                    }
+                }
+                Ok(_) | Err(tungstenite::Error::Io(_)) => {}
+                Err(_) => break,
+            }
+        }
+        (texts, bins)
+    }
+
+    fn has_text(
+        texts: &[String],
+        needle: &str,
+    ) -> bool {
+        texts.iter().any(|text| text.contains(needle))
+    }
+
+    fn bytes_contain(
+        bins: &HashMap<u32, Vec<u8>>,
+        id: u32,
+        needle: &str,
+    ) -> bool {
+        bins.get(&id).is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(needle))
+    }
+
+    #[test]
+    fn test_switching_terminals_while_the_watched_one_floods_output_still_shows_the_new_one() {
+        let home = new_home();
+        let counters = start_scripted_daemon(home.path(), Some(7));
+        let gateway = Gateway::start(home.path(), None);
+        let token = pair_device(&gateway);
+        let mut socket = open_client(&gateway, &token);
+
+        socket.send(Message::text(r#"{"type":"watch","id":7}"#)).unwrap();
+        read_until(&mut socket, Duration::from_secs(1), |_, _| false);
+
+        // 출력이 쏟아지는 7에서 8로 옮긴다. 8의 구경 시작 알림과 재생이 와야 한다.
+        socket.send(Message::text(r#"{"type":"watch","id":8}"#)).unwrap();
+        let (texts, bins) = read_until(&mut socket, Duration::from_secs(5), |texts, bins| {
+            has_text(texts, r#""type":"watched","id":8"#) && bytes_contain(bins, 8, "R8;")
+        });
+        assert!(has_text(&texts, r#""type":"watched","id":8"#), "no watched(8): {texts:?}");
+        assert!(bytes_contain(&bins, 8, "R8;"), "no replay of 8");
+
+        // 클라이언트가 끊으면 연결 자리와 데몬 쪽 구경 연결이 모두 풀린다.
+        drop(socket);
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end
+            && (gateway.status().n_connections != 0 || counters.n_open_watches.load(Ordering::SeqCst) != 0)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(gateway.status().n_connections, 0, "connection slot leaked");
+        assert_eq!(counters.n_open_watches.load(Ordering::SeqCst), 0, "daemon watch connection leaked");
+    }
+
+    #[test]
+    fn test_watching_the_same_terminal_again_keeps_output_and_input_working() {
+        let home = new_home();
+        let _counters = start_scripted_daemon(home.path(), None);
+        let gateway = Gateway::start(home.path(), None);
+        let token = pair_device(&gateway);
+        let mut socket = open_client(&gateway, &token);
+
+        socket.send(Message::text(r#"{"type":"watch","id":7}"#)).unwrap();
+        let (_, bins) = read_until(&mut socket, Duration::from_secs(3), |_, bins| bytes_contain(bins, 7, "R7;"));
+        assert!(bytes_contain(&bins, 7, "R7;"));
+
+        // 목록으로 돌아갔다가 같은 카드를 다시 누른 것과 같다: 같은 번호를 다시 구경한다.
+        socket.send(Message::text(r#"{"type":"watch","id":7}"#)).unwrap();
+        let (texts, bins) = read_until(&mut socket, Duration::from_secs(3), |texts, bins| {
+            has_text(texts, r#""type":"watched","id":7"#) && bytes_contain(bins, 7, "R7;")
+        });
+        assert!(has_text(&texts, r#""type":"watched","id":7"#), "no watched(7) after rewatch: {texts:?}");
+        assert!(bytes_contain(&bins, 7, "R7;"), "no replay after rewatch");
+
+        socket.send(Message::text(r#"{"type":"input","id":7,"data":"ping"}"#)).unwrap();
+        let (texts, bins) =
+            read_until(&mut socket, Duration::from_secs(3), |_, bins| bytes_contain(bins, 7, "ping:ECHOED"));
+        assert!(bytes_contain(&bins, 7, "ping:ECHOED"), "input was dropped after rewatch; texts: {texts:?}");
+    }
+
+    #[test]
+    fn test_list_polling_reuses_one_daemon_connection() {
+        let home = new_home();
+        let counters = start_scripted_daemon(home.path(), None);
+        let gateway = Gateway::start(home.path(), None);
+        let token = pair_device(&gateway);
+        let mut socket = open_client(&gateway, &token);
+
+        // 목록 읽기 주기(2초)를 두 번 넘기는 동안 바뀌는 것이 없어도 읽기는 계속 돈다.
+        read_until(&mut socket, Duration::from_millis(4500), |_, _| false);
+        // 게이트웨이 자신의 제어 연결 하나와 목록용 연결 하나면 된다. 주기마다 새로 붙으면 이 수가 는다.
+        let n_accepted = counters.n_accepted.load(Ordering::SeqCst);
+        assert!(n_accepted <= 3, "list polling opened {n_accepted} daemon connections");
+    }
+}
+
+/// 게이트웨이의 `tailscale serve` 정리 시험: 가짜 `tailscale` 명령(서 있는 항목을 파일로 기억한다)과 임시 홈에서 게이트웨이를 Tailscale 모드로 띄운다.
+mod serve_cleanup {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    const FAKE_TAILSCALE: &str = r#"#!/bin/bash
+dir="$FAKE_TS_DIR"
+echo "$*" >> "$dir/calls.log"
+case "$1" in
+  status)
+    if [ -e "$dir/hang" ]; then echo $$ >> "$dir/pids"; exec sleep 600; fi
+    if [ -e "$dir/stopped" ]; then echo '{"BackendState":"Stopped"}'; exit 0; fi
+    echo '{"BackendState":"Running","Self":{"DNSName":"mac.tail1234.ts.net.","UserID":1},"CertDomains":["mac.tail1234.ts.net"],"User":{"1":{"LoginName":"me@example.com"}}}'
+    ;;
+  serve)
+    case "$2" in
+      status)
+        if [ -e "$dir/serve-status-fails" ]; then echo "serve status error" >&2; exit 1; fi
+        if [ -e "$dir/serve.json" ]; then cat "$dir/serve.json"; else echo '{}'; fi ;;
+      --bg)
+        echo "{\"TCP\":{\"8443\":{\"HTTPS\":true}},\"Web\":{\"mac.tail1234.ts.net:8443\":{\"Handlers\":{\"/\":{\"Proxy\":\"$4\"}}}}}" > "$dir/serve.json"
+        if [ -e "$dir/hang-serve" ]; then echo $$ >> "$dir/pids"; exec sleep 600; fi
+        echo ok ;;
+      *)
+        if [ "$3" = "off" ]; then
+          if [ -e "$dir/off-fails" ]; then echo "serve error" >&2; exit 1; fi
+          rm -f "$dir/serve.json"
+        fi
+        echo ok ;;
+    esac
+    ;;
+esac
+"#;
+
+    /// 가짜 명령이 쓰는 폴더와 임시 홈.
+    struct Setup {
+        home: tempfile::TempDir,
+        fake_dir: PathBuf,
+        /// 게이트웨이가 붙들 가짜 데몬 연결을 시험이 끝날 때까지 쥔다.
+        _daemon: FakeDaemon,
+    }
+
+    impl Setup {
+        fn new() -> Self {
+            let home = new_home();
+            let fake_dir = home.path().join("fake-tailscale");
+            std::fs::create_dir_all(fake_dir.join("bin")).unwrap();
+            let cli = fake_dir.join("bin").join("tailscale");
+            std::fs::write(&cli, FAKE_TAILSCALE).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let daemon = FakeDaemon::start(home.path());
+            Self { home, fake_dir, _daemon: daemon }
+        }
+
+        fn command(&self) -> Command {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_paddock-remote"));
+            let path = format!("{}:/usr/bin:/bin", self.fake_dir.join("bin").display());
+            command
+                .env("HOME", self.home.path())
+                .env("USERPROFILE", self.home.path())
+                .env("PATH", path)
+                .env("FAKE_TS_DIR", &self.fake_dir)
+                .env_remove("XDG_RUNTIME_DIR")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command
+        }
+
+        fn flag(
+            &self,
+            name: &str,
+            on: bool,
+        ) {
+            let path = self.fake_dir.join(name);
+            if on {
+                std::fs::write(path, "").unwrap();
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+
+        fn calls(&self) -> String {
+            std::fs::read_to_string(self.fake_dir.join("calls.log")).unwrap_or_default()
+        }
+
+        fn serve_entry_exists(&self) -> bool {
+            self.fake_dir.join("serve.json").exists()
+        }
+
+        fn owner_path(&self) -> PathBuf {
+            self.home.path().join(".paddock/native/remote/serve-owner.json")
+        }
+
+        fn control(
+            &self,
+            request: u8,
+        ) -> Frame {
+            let endpoint = self.home.path().join(".paddock/native/run/remote.sock").to_string_lossy().into_owned();
+            let mut stream = connect_verified(&endpoint).unwrap();
+            Frame::new(request, Vec::new()).write_to(&mut stream).unwrap();
+            Frame::read_from(&mut stream).unwrap()
+        }
+
+        /// 게이트웨이를 Tailscale 모드로 띄워 시작 줄을 읽는다. 시작 줄이 `within` 안에 안 오면 `None`이다.
+        fn start_gateway(
+            &self,
+            within: Duration,
+        ) -> (Child, Option<u16>) {
+            let mut child = self.command().spawn().expect("spawn paddock-remote");
+            let mut stdout = child.stdout.take().unwrap();
+            let (sender, receiver) = channel();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = BufReader::new(&mut stdout).read_line(&mut line);
+                let _ = sender.send(line);
+            });
+            let port = receiver
+                .recv_timeout(within)
+                .ok()
+                .and_then(|line| line.trim().rsplit(':').next().and_then(|p| p.parse().ok()));
+            (child, port)
+        }
+
+        /// `--release-serve`로 기록된 항목을 거두는 실행을 돌려 종료 코드를 받는다.
+        fn release_serve(&self) -> Option<i32> {
+            self.command().arg("--release-serve").status().unwrap().code()
+        }
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            // 멈춘 가짜 명령 중 이 시험이 띄운 것만 끝낸다.
+            for pid in std::fs::read_to_string(self.fake_dir.join("pids")).unwrap_or_default().lines() {
+                let _ = Command::new("kill").arg(pid.trim()).stderr(Stdio::null()).status();
+            }
+        }
+    }
+
+    fn wait_exit(
+        child: &mut Child,
+        within: Duration,
+    ) -> Option<i32> {
+        let end = Instant::now() + within;
+        let mut code = None;
+        while code.is_none() && Instant::now() < end {
+            match child.try_wait().unwrap() {
+                Some(status) => code = Some(status.code().unwrap_or(-1)),
+                None => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        code
+    }
+
+    #[test]
+    fn test_killed_gateway_leaves_the_entry_and_the_next_release_retracts_it() {
+        let setup = Setup::new();
+        let (mut child, port) = setup.start_gateway(Duration::from_secs(10));
+        assert!(port.is_some(), "gateway did not start");
+        assert!(setup.serve_entry_exists());
+        assert!(setup.owner_path().exists());
+
+        // 비정상 종료(로그오프·작업 끝내기에 해당): 정리 없이 사라진다.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(setup.serve_entry_exists(), "entry should remain after a killed gateway");
+
+        assert_eq!(setup.release_serve(), Some(0));
+        assert!(!setup.serve_entry_exists(), "release did not retract the entry; calls: {}", setup.calls());
+        assert!(!setup.owner_path().exists(), "owner record remained");
+    }
+
+    #[test]
+    fn test_stopping_while_tailscale_is_off_still_retracts_the_entry() {
+        let setup = Setup::new();
+        let (mut child, port) = setup.start_gateway(Duration::from_secs(10));
+        assert!(port.is_some());
+        assert!(setup.serve_entry_exists());
+
+        // Tailscale을 끈 뒤 상태를 다시 읽고, 원격을 끈다.
+        setup.flag("stopped", true);
+        let _ = setup.control(kind::REFRESH_TAILSCALE);
+        let _ = setup.control(kind::STOP);
+        assert_eq!(wait_exit(&mut child, Duration::from_secs(10)), Some(0));
+
+        assert!(!setup.serve_entry_exists(), "entry remained after stop; calls: {}", setup.calls());
+        assert!(!setup.owner_path().exists());
+    }
+
+    #[test]
+    fn test_failed_retraction_keeps_the_record_so_the_next_release_can_retry() {
+        let setup = Setup::new();
+        let (mut child, port) = setup.start_gateway(Duration::from_secs(10));
+        assert!(port.is_some());
+
+        setup.flag("off-fails", true);
+        let _ = setup.control(kind::STOP);
+        assert_eq!(wait_exit(&mut child, Duration::from_secs(10)), Some(0));
+        assert!(setup.serve_entry_exists());
+        assert!(setup.owner_path().exists(), "the record must stay when retraction failed");
+
+        assert_ne!(setup.release_serve(), Some(0), "release must report the failure");
+        assert!(setup.owner_path().exists());
+
+        setup.flag("off-fails", false);
+        assert_eq!(setup.release_serve(), Some(0));
+        assert!(!setup.serve_entry_exists());
+        assert!(!setup.owner_path().exists());
+    }
+
+    #[test]
+    fn test_release_leaves_an_entry_that_is_no_longer_ours() {
+        let setup = Setup::new();
+        // 기록은 있지만 그 포트의 항목은 지금 다른 로컬 포트를 가리킨다(사용자가 직접 바꿨다).
+        std::fs::create_dir_all(setup.owner_path().parent().unwrap()).unwrap();
+        std::fs::write(setup.owner_path(), r#"{"https_port":8443,"local_port":40000}"#).unwrap();
+        let foreign = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#;
+        std::fs::write(setup.fake_dir.join("serve.json"), foreign).unwrap();
+
+        assert_eq!(setup.release_serve(), Some(0));
+        assert!(!setup.calls().contains("off"), "someone else's entry was touched: {}", setup.calls());
+        assert!(setup.serve_entry_exists());
+        assert!(!setup.owner_path().exists(), "a record that no longer matches anything should be dropped");
+    }
+
+    #[test]
+    fn test_release_without_a_record_runs_no_tailscale_command() {
+        let setup = Setup::new();
+        std::fs::write(setup.fake_dir.join("serve.json"), "{}").unwrap();
+
+        assert_eq!(setup.release_serve(), Some(0));
+        assert_eq!(setup.calls(), "", "no record, so no tailscale command may run");
+    }
+
+    #[test]
+    fn test_a_tailscale_command_that_never_answers_does_not_block_the_gateway_start() {
+        let setup = Setup::new();
+        setup.flag("hang", true);
+        let started = Instant::now();
+        let (mut child, port) = setup.start_gateway(Duration::from_secs(20));
+        let elapsed = started.elapsed();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(port.is_some(), "gateway did not start within 20s while tailscale hangs");
+        assert!(elapsed < Duration::from_secs(15), "start took {elapsed:?}");
+    }
+
+    #[test]
+    fn test_serve_open_that_timed_out_but_took_effect_is_still_recorded_and_retracted() {
+        let setup = Setup::new();
+        setup.flag("hang-serve", true);
+        // `serve --bg`가 시간 제한(30초)을 넘기지만 항목은 이미 열려 있다.
+        let (mut child, port) = setup.start_gateway(Duration::from_secs(60));
+        assert!(port.is_some(), "gateway did not start");
+        assert!(setup.serve_entry_exists());
+        assert!(setup.owner_path().exists(), "an open that took effect must be recorded; calls: {}", setup.calls());
+
+        let _ = setup.control(kind::STOP);
+        assert_eq!(wait_exit(&mut child, Duration::from_secs(15)), Some(0));
+        assert!(!setup.serve_entry_exists(), "entry remained after stop");
+    }
+
+    #[test]
+    fn test_release_does_not_touch_someone_elses_entry_while_tailscale_is_off() {
+        let setup = Setup::new();
+        std::fs::create_dir_all(setup.owner_path().parent().unwrap()).unwrap();
+        std::fs::write(setup.owner_path(), r#"{"https_port":8443,"local_port":40000}"#).unwrap();
+        let foreign = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}}"#;
+        std::fs::write(setup.fake_dir.join("serve.json"), foreign).unwrap();
+        setup.flag("stopped", true);
+
+        assert_eq!(setup.release_serve(), Some(0));
+        assert!(!setup.calls().contains("off"), "someone else's entry was turned off: {}", setup.calls());
+        assert!(setup.serve_entry_exists());
+        assert!(!setup.owner_path().exists());
+    }
+
+    #[test]
+    fn test_release_keeps_the_record_and_turns_nothing_off_when_the_target_cannot_be_read() {
+        let setup = Setup::new();
+        std::fs::create_dir_all(setup.owner_path().parent().unwrap()).unwrap();
+        std::fs::write(setup.owner_path(), r#"{"https_port":8443,"local_port":40000}"#).unwrap();
+        let ours = r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"mac.tail1234.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:40000"}}}}}"#;
+        std::fs::write(setup.fake_dir.join("serve.json"), ours).unwrap();
+        setup.flag("stopped", true);
+        setup.flag("serve-status-fails", true);
+
+        assert_ne!(setup.release_serve(), Some(0));
+        assert!(!setup.calls().contains("off"), "turned off without knowing the target: {}", setup.calls());
+        assert!(setup.owner_path().exists(), "the record must stay for the next try");
+
+        setup.flag("serve-status-fails", false);
+        assert_eq!(setup.release_serve(), Some(0));
+        assert!(!setup.serve_entry_exists());
+        assert!(!setup.owner_path().exists());
+    }
+
+    #[test]
+    fn test_control_socket_answers_while_the_first_tailscale_check_is_still_running() {
+        let setup = Setup::new();
+        setup.flag("hang", true);
+        let mut child = setup.command().spawn().expect("spawn paddock-remote");
+        let started = Instant::now();
+        let end = started + Duration::from_secs(3);
+        let mut answered = false;
+        while !answered && Instant::now() < end {
+            let endpoint = setup.home.path().join(".paddock/native/run/remote.sock").to_string_lossy().into_owned();
+            if let Ok(mut stream) = connect_verified(&endpoint) {
+                let _ = Frame::new(kind::STATUS, Vec::new()).write_to(&mut stream);
+                answered = Frame::read_from(&mut stream).is_ok_and(|reply| reply.kind == kind::STATUS_REPLY);
+            }
+            if !answered {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let elapsed = started.elapsed();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            answered && elapsed < Duration::from_secs(3),
+            "control socket answered after {elapsed:?} (answered={answered})"
+        );
+    }
 }

@@ -4,7 +4,19 @@
 //! 데몬 프로토콜(`message`)과 별개의 연결·별개의 번호 공간이라 `PROTOCOL_VERSION`과 무관하다 — 앱과 게이트웨이는 한 묶음으로 배포돼 판이 같다.
 //! 연결은 소유자 전용 소켓이고(`endpoint::remote_control_endpoint_name`) 게이트웨이가 접속자의 사용자를 확인하므로 토큰 인사는 없다.
 //! 프레임 모양은 데몬 프로토콜과 같다(`frame::Frame`). 요청마다 답 하나가 있고, 실패는 모두 `ERR`(글자)다.
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
+
+use crate::daemon_info::native_dir;
+
+/// 게이트웨이가 연 `tailscale serve` 항목의 소유 기록 경로(`~/.paddock/native/remote/serve-owner.json`).
+///
+/// 이 파일이 있는 동안에는 우리가 연 항목이 남아 있을 수 있다. 앱은 원격이 꺼진 채 시작할 때 이 파일이 있으면 항목을 거두러 가고,
+/// 없으면 `tailscale`을 포함해 아무 프로세스도 실행하지 않는다.
+pub fn serve_owner_path() -> PathBuf {
+    native_dir().join("remote").join("serve-owner.json")
+}
 
 /// 제어 프레임 종류 번호. 1~99는 앱 → 게이트웨이, 100 이상은 게이트웨이 → 앱이다.
 pub mod kind {

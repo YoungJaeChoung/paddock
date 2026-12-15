@@ -2,7 +2,7 @@
 #
 # 네이티브 설치 파일을 실제로 설치·제거해 보고, 같은 PC의 Electron Paddock과 피드백 사본이 그대로인지 확인한다.
 #   V0 준비      실제 설치(PaddockNative 키·Paddock Native.lnk)가 있으면 멈춘다. Electron 쪽 키·폴더·바로 가기·프로세스를 기록한다
-#   V1 무인 설치  공백이 든 임시 폴더에 /S /D=로 설치: 파일 4개, 해시, 제거 키 값, 시작 메뉴 바로 가기
+#   V1 무인 설치  공백이 든 임시 폴더에 /S /D=로 설치: 파일 6개(실행 파일 4개·아이콘 고지 파일·제거 프로그램), 해시, 제거 키 값, 시작 메뉴 바로 가기
 #   V2 폴더 거부  Programs\Paddock…·PaddockFeedback…로 시작하는 폴더는 종료 코드 4이고 폴더가 생기지 않는다
 #   V3 pen-mcp   설치된 paddock-pen-mcp.exe가 initialize·tools/list에 답하고 입력을 닫으면 끝난다
 #   V4 앱 시작    (-Smoke, 조건부) 임시 홈에서 앱을 띄워 데몬·pen-mcp.json이 설치 폴더를 가리키는지 본다
@@ -39,7 +39,8 @@ $Names = @{
     UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PaddockNative'
     Uninstaller  = 'Uninstall Paddock Native.exe'
     Shortcut     = 'Paddock Native.lnk'
-    Exes         = @('paddock-app.exe', 'paddock-daemon.exe', 'paddock-pen-mcp.exe')
+    Exes         = @('paddock-app.exe', 'paddock-daemon.exe', 'paddock-pen-mcp.exe', 'paddock-remote.exe')
+    Notice       = 'CODICONS-LICENSE'
 }
 # -- 읽기만 하는 Electron·피드백 앱 항목 --
 $LocalAppData = [Environment]::GetFolderPath('LocalApplicationData')
@@ -184,7 +185,7 @@ try {
     $code = Run-Setup $Installer "/S /D=$AppDir"
     $installed = Test-Path $Names.UninstallKey
     $files = @(Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
-    $wantFiles = @($Names.Exes + $Names.Uninstaller | Sort-Object)
+    $wantFiles = @($Names.Exes + $Names.Notice + $Names.Uninstaller | Sort-Object)
     $filesOk = ($files -join '|') -eq ($wantFiles -join '|')
     $hashesOk = $filesOk -and (Hashes-Match $AppDir)
     $uninstaller = Join-Path $AppDir $Names.Uninstaller
@@ -300,7 +301,7 @@ try {
     $code = Run-Setup (Join-Path $AppDir $Names.Uninstaller) "/S _?=$AppDir"
     $keyGone = -not (Test-Path $Names.UninstallKey)
     $shortcutsGone = -not (Test-Path -LiteralPath $StartMenuShortcut) -and -not (Test-Path -LiteralPath $DesktopShortcut)
-    $exesGone = @($Names.Exes | Where-Object { Test-Path -LiteralPath (Join-Path $AppDir $_) }).Count -eq 0
+    $exesGone = @($Names.Exes + $Names.Notice | Where-Object { Test-Path -LiteralPath (Join-Path $AppDir $_) }).Count -eq 0
     $replacedGone = -not (Test-Path -LiteralPath (Join-Path $AppDir 'replaced'))
     $nativeDataKept = if ($smokeRan) { Test-Path -LiteralPath (Join-Path $TestHome '.paddock\native') } else { $true }
     # _?=로 돌린 제거 프로그램은 자기 자신과 폴더를 지우지 못한다 — 이 실행이 만든 경로이므로 여기서 지운다.

@@ -43,6 +43,9 @@
       this.rows = rows;
       this.scrollback = [];
       this.maxScrollback = 1200;
+      // 출력에 섞인 큰 값이 폰을 멈추지 않게 하는 상한: 한 줄의 최대 글자 수와 한 번의 커서 이동·위치 지정 최대 줄 수.
+      this.maxLineLength = 1000;
+      this.maxMove = 500;
       this.reset();
     }
 
@@ -158,6 +161,7 @@
     }
 
     writePrintable(ch) {
+      if (this.col >= this.maxLineLength) return;
       this.ensureRow(this.row);
       let line = this.lines[this.row];
       if (this.col > line.length) {
@@ -176,6 +180,8 @@
       const clean = raw.replace(/^[?>=]/, "");
       const params = clean === "" ? [] : clean.split(";").map((s) => parseInt(s, 10) || 0);
       const n = params[0] || 1;
+      const rowStep = Math.min(n, this.maxMove);
+      const colStep = Math.min(n, this.maxLineLength);
       if (cmd === "J") {
         const mode = params[0] || 0;
         if (mode === 2 || mode === 3) {
@@ -196,23 +202,23 @@
           this.lines[this.row] = "";
         }
       } else if (cmd === "H" || cmd === "f") {
-        const r = Math.max(1, params[0] || 1) - 1;
-        const c = Math.max(1, params[1] || 1) - 1;
+        const r = Math.min(Math.max(1, params[0] || 1) - 1, this.maxMove);
+        const c = Math.min(Math.max(1, params[1] || 1) - 1, this.maxLineLength);
         const base = Math.max(0, this.lines.length - this.rows);
         this.row = base + r;
         this.col = c;
         this.ensureRow(this.row);
       } else if (cmd === "A") {
-        this.row = Math.max(0, this.row - n);
+        this.row = Math.max(0, this.row - rowStep);
       } else if (cmd === "B") {
-        this.row += n;
+        this.row += rowStep;
         this.ensureRow(this.row);
       } else if (cmd === "C") {
-        this.col += n;
+        this.col = Math.min(this.col + colStep, this.maxLineLength);
       } else if (cmd === "D") {
-        this.col = Math.max(0, this.col - n);
+        this.col = Math.max(0, this.col - colStep);
       } else if (cmd === "G") {
-        this.col = Math.max(0, (params[0] || 1) - 1);
+        this.col = Math.min(Math.max(0, (params[0] || 1) - 1), this.maxLineLength);
       }
     }
 
@@ -231,7 +237,9 @@
     terminals: [],
     prevStatusById: new Map(),
     selectedId: null,
+    // 이 기기가 크기를 맞춘 터미널과, 그때 보낸 크기. PC가 크기를 바꾸면 그 터미널은 다음 입력 때 다시 맞춘다.
     sizedByMe: new Set(),
+    sentSize: new Map(),
     ctrlArmed: false,
     unseenAlerts: 0,
     screen: new ScreenBuffer(80, 24),
@@ -345,14 +353,30 @@
     }
   }
 
+  function fitSelectedTerminalToThisDevice() {
+    const id = state.selectedId;
+    const { cols, rows } = computeFitSize();
+    state.sizedByMe.add(id);
+    state.sentSize.set(id, { cols, rows });
+    sendJson({ type: "resize", id, cols, rows });
+    state.screen.resize(cols, rows);
+    els.termMetaSize.textContent = `${cols}×${rows}`;
+    return { cols, rows };
+  }
+
   function ensureSizedOnFirstInput() {
     if (state.selectedId == null) return;
     if (!state.sizedByMe.has(state.selectedId)) {
-      state.sizedByMe.add(state.selectedId);
-      const { cols, rows } = computeFitSize();
-      sendJson({ type: "resize", id: state.selectedId, cols, rows });
-      state.screen.resize(cols, rows);
-      els.termMetaSize.textContent = `${cols}×${rows}`;
+      fitSelectedTerminalToThisDevice();
+    }
+  }
+
+  // 서버가 알려 준 터미널 크기가 이 기기가 맞춰 둔 크기와 다르면(PC가 크기를 되찾았다) 다음 입력 때 다시 맞추게 한다.
+  function noteTerminalSize(id, cols, rows) {
+    const sent = state.sentSize.get(id);
+    if (sent && (sent.cols !== cols || sent.rows !== rows)) {
+      state.sizedByMe.delete(id);
+      state.sentSize.delete(id);
     }
   }
 
@@ -507,6 +531,7 @@
           }
         }
       } else if (msg.type === "watched") {
+        noteTerminalSize(msg.id, msg.cols, msg.rows);
         if (msg.id === state.selectedId) {
           state.screen.resize(msg.cols, msg.rows);
           els.termMetaSize.textContent = `${msg.cols}×${msg.rows}`;
@@ -517,6 +542,7 @@
           scheduleRender();
         }
       } else if (msg.type === "resized") {
+        noteTerminalSize(msg.id, msg.cols, msg.rows);
         if (msg.id === state.selectedId) {
           state.screen.resize(msg.cols, msg.rows);
           els.termMetaSize.textContent = `${msg.cols}×${msg.rows}`;
@@ -531,17 +557,41 @@
     });
 
     ws.addEventListener("close", () => {
+      // 이미 새 연결로 바뀌었으면 옛 연결의 닫힘은 무시한다.
+      if (state.ws !== ws) return;
       state.connected = false;
+      setConnBadge("connecting", "Reconnecting…");
       if (!opened) {
-        // 승격 실패(401 등) 가능성이 높으므로 페어링 화면으로 전환한다.
-        showPairing();
+        // 승격에 실패한 이유는 브라우저가 알려 주지 않는다. 서버에 이 기기의 페어링이 유효한지 물어,
+        // 폐기됐거나 등록된 적 없을 때만 페어링 화면으로 가고 그 밖에는(재시작·망 끊김·연결 수 초과) 간격을 늘려 다시 붙는다.
+        needsPairing().then((unpaired) => {
+          if (state.ws !== ws) return;
+          if (unpaired) {
+            showPairing();
+          } else {
+            scheduleReconnect();
+          }
+        });
         return;
       }
-      setConnBadge("connecting", "Reconnecting…");
-      const wait = state.retryMs;
-      state.retryMs = Math.min(30000, state.retryMs * 2);
-      state.retryTimer = setTimeout(connectWs, wait);
+      scheduleReconnect();
     });
+  }
+
+  function scheduleReconnect() {
+    const wait = state.retryMs;
+    state.retryMs = Math.min(30000, state.retryMs * 2);
+    state.retryTimer = setTimeout(connectWs, wait);
+  }
+
+  // 서버가 이 기기의 토큰을 거부(401)할 때만 참이다. 서버에 닿지 못하거나 다른 오류면 거짓이라 다시 붙어 본다.
+  async function needsPairing() {
+    let unpaired = false;
+    try {
+      const res = await fetch("/session", { cache: "no-store" });
+      unpaired = res.status === 401;
+    } catch (_) {}
+    return unpaired;
   }
 
   // 페어링 제출
@@ -596,11 +646,7 @@
     }
     if (key === "fit") {
       if (state.selectedId != null) {
-        state.sizedByMe.add(state.selectedId);
-        const { cols, rows } = computeFitSize();
-        sendJson({ type: "resize", id: state.selectedId, cols, rows });
-        state.screen.resize(cols, rows);
-        els.termMetaSize.textContent = `${cols}×${rows}`;
+        const { cols, rows } = fitSelectedTerminalToThisDevice();
         showToast(`Resized to ${cols}×${rows}`);
       }
       return;
@@ -660,7 +706,7 @@
     const seen = new Set();
     const folders = [];
     for (const t of state.terminals) {
-      if (t.cwd && !seen.has(t.cwd)) {
+      if (t.cwd && t.cwdUsableHere !== false && !seen.has(t.cwd)) {
         seen.add(t.cwd);
         folders.push(t.cwd);
       }

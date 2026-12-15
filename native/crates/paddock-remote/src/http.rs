@@ -156,6 +156,7 @@ fn dispatch(
             Route::Static => serve_static(&mut stream, &request.head.path),
             Route::Pair => pair(&mut stream, &request, gateway),
             Route::WebSocket => upgrade(stream, &request, &admission, gateway, slot),
+            Route::Session => respond_empty(&mut stream, 204),
             Route::Unknown => respond_empty(&mut stream, 404),
         },
     }
@@ -450,6 +451,7 @@ fn respond(
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
