@@ -580,6 +580,16 @@ mod tests {
             std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
         }
 
+        /// `to`의 수정 시각을 `from`의 실제 수정 시각과 똑같이 둔다. "같은 수정 시각"은 `set_time`을 두 번 불러 만들 수 없다:
+        /// 호출마다 '지금'을 새로 읽어, 그 사이에 초가 넘어가거나 벽시계가 뒤로 맞춰지면 두 시각이 달라진다.
+        fn set_same_time(
+            from: &Path,
+            to: &Path,
+        ) {
+            let time = std::fs::metadata(from).unwrap().modified().unwrap();
+            std::fs::File::options().write(true).open(to).unwrap().set_modified(time).unwrap();
+        }
+
         fn modified(path: &Path) -> i64 {
             std::fs::symlink_metadata(path).unwrap().mtime()
         }
@@ -735,6 +745,7 @@ mod tests {
             accounts.conversation(&accounts.source, ID, "source", 500);
             // 같은 수정 시각: 복사 없이 끝난다(대상의 내용은 그대로).
             accounts.conversation(&accounts.target, ID, "target-same-age", 500);
+            set_same_time(&accounts.db(&accounts.source, ID), &accounts.db(&accounts.target, ID));
             let same_before = tree(&accounts.target);
             assert_eq!(accounts.run("copy", ID), 0);
             assert_eq!(tree(&accounts.target), same_before, "nothing is copied over an equal copy");
@@ -1243,9 +1254,11 @@ mod tests {
             assert!(!marker.exists(), "the finished copy only loses its marker");
             // 같은 수정 시각이면 복사 없이 끝난다.
             accounts.conversation(&accounts.target, ID, "target-same", 500);
+            set_same_time(&accounts.db(&accounts.source, ID), &accounts.db(&accounts.target, ID));
             let wal = target_data.join("conversations").join(format!("{ID}.db-wal"));
             std::fs::write(&wal, "wal:new").unwrap();
-            set_time(&wal, 400);
+            let source_wal = accounts.data(&accounts.source).join("conversations").join(format!("{ID}.db-wal"));
+            set_same_time(&source_wal, &wal);
             std::fs::write(&marker, "").unwrap();
             assert_eq!(accounts.run("copy", ID), 0);
             assert_eq!(std::fs::read_to_string(accounts.db(&accounts.target, ID)).unwrap(), "db:target-same");
