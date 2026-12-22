@@ -185,11 +185,27 @@ pub(super) fn within_caps(
     n_chars_each: usize,
     n_chars_total: usize,
 ) -> Vec<Message> {
+    within_caps_with_last(messages, n_max, n_chars_each, n_chars_each, n_chars_total)
+}
+
+/// `within_caps`와 같되 가장 최근 말 한 건만 `n_chars_last`자까지 남긴다.
+pub(super) fn within_caps_with_last(
+    messages: Vec<Message>,
+    n_max: usize,
+    n_chars_each: usize,
+    n_chars_last: usize,
+    n_chars_total: usize,
+) -> Vec<Message> {
     let n_skip = messages.len().saturating_sub(n_max);
+    let kept_len = messages.len().saturating_sub(n_skip);
     let mut kept: Vec<Message> = messages
         .into_iter()
         .skip(n_skip)
-        .map(|message| Message { text: clip(&message.text, n_chars_each), ..message })
+        .enumerate()
+        .map(|(index, message)| {
+            let cap = if index + 1 == kept_len { n_chars_last } else { n_chars_each };
+            Message { text: clip(&message.text, cap), ..message }
+        })
         .collect();
     let mut n_chars: usize = kept.iter().map(|message| message.text.chars().count()).sum();
     let mut n_dropped = 0;

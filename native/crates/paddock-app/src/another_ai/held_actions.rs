@@ -1,9 +1,11 @@
-//! 들고 있는 글을 붙이는 동작: 판정이 허락할 때 스스로 붙이기, 단추로 붙이기, 버리기.
+//! 들고 있는 글을 붙이고 실행하는 동작: 판정이 허락할 때 스스로 보내기, 단추로 보내기, 버리기.
 //!
-//! 글은 입력 줄에 놓기만 하고 Enter는 보내지 않는다. 본문은 로그에 남기지 않는다.
+//! 브래킷 붙여넣기로 본문을 넣은 뒤 짧은 지연을 두고 Enter(`\r`)를 따로 보낸다. 본문은 로그에 남기지 않는다.
+use std::time::Duration;
+
 use gpui_kit::{Context, Window};
 use paddock_core::another_ai::answer_text::paste_safe;
-use paddock_core::another_ai::placement::{AgentNow, Hold, PasteDecision, paste_decision};
+use paddock_core::another_ai::placement::{AgentNow, Hold, PasteDecision, auto_enter_delay_ms, paste_decision};
 
 use super::held::{
     CLOSED_TEXT, HeldKind, PlacedNotice, agent_not_wrapped_text, agent_now_of, not_wrapped_text, placed_text,
@@ -17,7 +19,33 @@ impl WorkWindow {
         self.focused_terminal().and_then(|id| self.held.get(id).map(|held| (id, held.kind)))
     }
 
-    /// 글을 입력 줄에 놓았다고 상태 줄에 알리고, 그 터미널이 실행을 시작하면 지울 수 있게 기억한다.
+    /// 글을 보냈다고 상태 줄에 알리고, 짧은 지연 뒤 Enter(`\r`)를 따로 보낸다.
+    fn finish_sent_held(
+        &mut self,
+        id: u32,
+        byte_len: usize,
+        kind: HeldKind,
+        from_title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.announce_placed(id, kind, from_title);
+        let delay = Duration::from_millis(auto_enter_delay_ms(byte_len));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                let view = this
+                    .open_terminal_name(id)
+                    .and_then(|_| this.workspace.tab(id))
+                    .map(|tab| tab.content.view.clone());
+                if let Some(view) = view {
+                    view.update(cx, |view, cx| view.send_enter(cx));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 글을 보냈다고 상태 줄에 알리고, 그 터미널이 실행을 시작하면 지울 수 있게 기억한다.
     fn announce_placed(
         &mut self,
         id: u32,
@@ -93,19 +121,26 @@ impl WorkWindow {
             let now = state.as_ref().map_or(unknown, agent_now_of);
             let is_watched = watching.contains(&id);
             let mut decision = PasteDecision::Hold(Hold::Starting);
+            let mut sent_len = 0usize;
             let text = self.held.get(id).map(|held| held.text.as_str()).unwrap_or_default();
             let is_sent = view.update(cx, |view, cx| {
                 view.paste_prepared(
                     |is_wrapped| {
                         decision = paste_decision(&now, &provider, is_watched, is_wrapped, is_new_terminal);
-                        if decision == PasteDecision::PasteNow { paste_safe(text, true) } else { String::new() }
+                        if decision == PasteDecision::PasteNow {
+                            let prepared = paste_safe(text, true);
+                            sent_len = prepared.len();
+                            prepared
+                        } else {
+                            String::new()
+                        }
                     },
                     cx,
                 )
             });
             if is_sent {
                 self.held.take(id);
-                self.announce_placed(id, kind, &from_title);
+                self.finish_sent_held(id, sent_len, kind, &from_title, cx);
                 changed = true;
             } else if let PasteDecision::Hold(hold) = decision
                 && let Some(text) = self.held.note_hold(id, hold)
@@ -130,12 +165,19 @@ impl WorkWindow {
         let tool = paddock_core::account_profile::provider_name(&held.provider).unwrap_or("The tool");
         let view = self.open_terminal_name(id).and_then(|_| self.workspace.tab(id)).map(|tab| tab.content.view.clone());
         let mut is_wrapped_seen = true;
+        let mut sent_len = 0usize;
         let is_sent = view.is_some_and(|view| {
             view.update(cx, |view, cx| {
                 view.paste_prepared(
                     |is_wrapped| {
                         is_wrapped_seen = is_wrapped;
-                        if is_wrapped { paste_safe(&held.text, true) } else { String::new() }
+                        if is_wrapped {
+                            let prepared = paste_safe(&held.text, true);
+                            sent_len = prepared.len();
+                            prepared
+                        } else {
+                            String::new()
+                        }
                     },
                     cx,
                 )
@@ -143,7 +185,7 @@ impl WorkWindow {
         });
         if is_sent {
             self.held.take(id);
-            self.announce_placed(id, held.kind, &held.from_title);
+            self.finish_sent_held(id, sent_len, held.kind, &held.from_title, cx);
         } else if !is_wrapped_seen {
             // 에이전트가 앞에 떠 있는데 감싸기가 꺼져 있으면 도구를 다시 켜라고, 아직 없으면 먼저 띄우라고 알린다.
             let is_agent_in_front = terminal_state(self, id)

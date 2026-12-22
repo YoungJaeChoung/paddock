@@ -126,6 +126,8 @@ pub struct Account {
     pub name: String,
     /// 이 폴더에서 새 터미널을 열 수 있는가. 못 열면 그 이유 글이다. 기본 CLI는 새 터미널을 열지 못한다.
     pub open: Result<(), String>,
+    /// Claude 계정이 현재 작업 폴더를 이미 신뢰했는지(`.claude.json`의 `hasTrustDialogAccepted`).
+    pub is_folder_trusted: bool,
 }
 
 impl Account {
@@ -409,11 +411,13 @@ fn preview_lines(text: &str) -> Vec<String> {
     lines
 }
 
-/// 읽어 온 기록에서 뽑은 것: 의견을 물을 답과 일 넘기기에 넘길 최근 대화.
+/// 읽어 온 기록에서 뽑은 것: 의견을 물을 답, 일 넘기기에 넘길 최근 대화, 원본 기록 파일 경로.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnsRead {
     pub opinion: Option<Opinion>,
     pub conversation: Vec<Message>,
+    /// 이 컴퓨터에서 읽은 원본 대화 기록 파일 경로. 보낼 때 대상 환경에 맞춰 바꾼다.
+    pub transcript_path: Option<String>,
 }
 
 /// 기록을 읽는 단계.
@@ -483,6 +487,8 @@ pub struct Target {
     pub provider: String,
     pub scope: Scope,
     pub name: String,
+    /// Claude 계정이 현재 작업 폴더를 이미 신뢰했는지. 참이면 새 터미널에서도 신뢰 창 대기를 건너뛴다.
+    pub is_folder_trusted: bool,
 }
 
 impl Target {
@@ -1034,6 +1040,7 @@ impl DialogModel {
             provider: row.provider.clone(),
             scope: account.listed.scope.clone(),
             name: account.name.clone(),
+            is_folder_trusted: account.is_folder_trusted,
         };
         let origin_tool = self.origin_tool().unwrap_or_default();
         let git_diff = self
@@ -1051,7 +1058,11 @@ impl DialogModel {
             Start::Continue { target }
         } else if self.task == Task::Handover {
             let messages = self.handover_messages();
-            Start::Handover { target, text: handover_prompt(&origin_tool, &sent_text, &messages, &git_diff) }
+            let transcript_path = self.handover_transcript_path(account.listed.runtime);
+            Start::Handover {
+                target,
+                text: handover_prompt(&origin_tool, &sent_text, &messages, &git_diff, transcript_path.as_deref()),
+            }
         } else {
             let answer = self.answer()?;
             let (earlier, user_message) = match self.found() {
@@ -1080,6 +1091,21 @@ impl DialogModel {
     fn handover_messages(&self) -> Vec<Message> {
         let from_record = matches!(&self.turns, Turns::Done(read) if !read.conversation.is_empty());
         if from_record && !self.picks.share_messages { Vec::new() } else { self.conversation() }
+    }
+
+    /// 일 넘기기에 참고용으로 붙일 원본 대화 파일 경로. 대화 공유 체크가 켜져 있고 경로를 알 때만 대상 환경 표기로 넘긴다.
+    fn handover_transcript_path(
+        &self,
+        target_runtime: Runtime,
+    ) -> Option<String> {
+        if !self.picks.share_messages {
+            return None;
+        }
+        let path = match &self.turns {
+            Turns::Done(read) => read.transcript_path.as_deref()?,
+            _ => return None,
+        };
+        Some(if target_runtime == Runtime::Wsl { to_wsl_path(path) } else { path.to_string() })
     }
 }
 
@@ -1133,7 +1159,12 @@ mod tests {
     ) -> Account {
         let scope = Scope::of_profile(&profile(id, provider, label, None));
         let listed = listed(scope);
-        Account { name: account_names(std::slice::from_ref(&listed)).remove(0), listed, open: Ok(()) }
+        Account {
+            name: account_names(std::slice::from_ref(&listed)).remove(0),
+            listed,
+            open: Ok(()),
+            is_folder_trusted: false,
+        }
     }
 
     fn default_cli(provider: &str) -> Account {
@@ -1142,6 +1173,7 @@ mod tests {
             name: account_names(std::slice::from_ref(&listed)).remove(0),
             listed,
             open: Err("Not opened".to_string()),
+            is_folder_trusted: false,
         }
     }
 
@@ -1170,6 +1202,7 @@ mod tests {
                 message(Speaker::User, "why"),
                 message(Speaker::Assistant, "ANSWER-TEXT"),
             ],
+            transcript_path: None,
         }
     }
 
@@ -1736,7 +1769,12 @@ mod tests {
     fn wsl_agy() -> Account {
         let scope = Scope::of_profile(&profile("a2", "agy", "Work", Some("Ubuntu")));
         let listed = Listed { scope, runtime: Runtime::Wsl, distribution: Some("Ubuntu".to_string()) };
-        Account { name: account_names(std::slice::from_ref(&listed)).remove(0), listed, open: Ok(()) }
+        Account {
+            name: account_names(std::slice::from_ref(&listed)).remove(0),
+            listed,
+            open: Ok(()),
+            is_folder_trusted: false,
+        }
     }
 
     /// 글 칸에는 이 컴퓨터 표기가 남고, 보낼 글만 대상이 WSL일 때 바뀐다. 의견의 질문은 원래 터미널의 표기로 돌아온다.
@@ -1905,5 +1943,28 @@ mod tests {
         assert_eq!(hint("codex:default"), Some("Open a Codex terminal in this folder first"));
         assert_eq!(with_article("Claude"), "a Claude");
         assert_eq!(with_article("Opus"), "an Opus");
+    }
+
+    #[test]
+    fn test_handover_includes_localized_transcript_path_when_sharing_messages() {
+        let mut model =
+            DialogModel::new(origin(Some(Scope::of_profile(&profile("c1", "claude", "Main", None)))), None, false);
+        model.on_accounts(vec![registered("c1", "claude", "Main"), wsl_agy()], SharePicks::default());
+        model.on_git(None);
+        model.choose_task(Task::Handover);
+        let mut read = turns_read();
+        read.transcript_path = Some("C:\\Users\\me\\.claude\\projects\\p\\s.jsonl".to_string());
+        model.on_turns(read);
+        let rows = model.rows(&no_resting);
+        let Start::Handover { text, .. } = model.start(&rows, false, "m").expect("handover") else {
+            panic!("expected handover");
+        };
+        assert!(text.contains("/mnt/c/Users/me/.claude/projects/p/s.jsonl"), "{text}");
+        // 대화 공유 체크를 끄면 원본 파일 경로도 빠진다.
+        model.toggle_share(Share::Messages);
+        let Start::Handover { text, .. } = model.start(&rows, false, "m").expect("handover") else {
+            panic!("expected handover");
+        };
+        assert!(!text.contains("Full transcript file"), "{text}");
     }
 }

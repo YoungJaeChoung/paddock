@@ -293,7 +293,7 @@ pub fn resumable_agent(
             provider: "codex".to_string(),
             session_id: found.session_id,
             cwd: found.cwd,
-            config_dir: None,
+            config_dir: foreground.codex_home.map(str::to_string),
         });
     }
     result

@@ -7,6 +7,7 @@
 pub mod agy_transcript;
 pub mod agy_turns;
 pub mod answer_text;
+pub mod codex_turns;
 pub mod placement;
 pub mod prompt;
 pub mod rules;

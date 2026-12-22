@@ -29,9 +29,9 @@ impl HeldKind {
         }
     }
 
-    /// 탭 줄 단추 글: `Paste question`·`Paste handover`·`Paste answer`.
+    /// 탭 줄 단추 글: `Send question`·`Send handover`·`Send answer`.
     pub fn paste_label(self) -> String {
-        format!("Paste {}", self.noun())
+        format!("Send {}", self.noun())
     }
 }
 
@@ -199,15 +199,15 @@ pub fn agent_now_of(state: &TerminalState) -> AgentNow<'_> {
     }
 }
 
-/// 글을 입력 줄에 놓았을 때의 상태 줄 글. Enter는 누르지 않았다는 것을 알린다.
+/// 글을 입력 줄에 붙여 넣고 Enter로 보냈을 때의 상태 줄 글.
 ///
 /// Examples
 /// --------
-/// | 종류       | from_title | 결과                                                                           |
-/// |------------|------------|--------------------------------------------------------------------------------|
-/// | `Question` | (무관)     | `Your question is at the prompt, not run yet. Press Enter to run it.`          |
-/// | `Handover` | (무관)     | `The handover is at the prompt, not run yet. Press Enter to run it.`           |
-/// | `Answer`   | `Claude · Main` | `The answer from Claude · Main is at the prompt, not run yet. Press Enter to run it.` |
+/// | 종류       | from_title | 결과                                             |
+/// |------------|------------|--------------------------------------------------|
+/// | `Question` | (무관)     | `Your question was sent.`                        |
+/// | `Handover` | (무관)     | `The handover was sent.`                         |
+/// | `Answer`   | `Claude · Main` | `The answer from Claude · Main was sent.`   |
 pub fn placed_text(
     kind: HeldKind,
     from_title: &str,
@@ -217,7 +217,7 @@ pub fn placed_text(
         HeldKind::Handover => "The handover".to_string(),
         HeldKind::Answer => format!("The answer from {from_title}"),
     };
-    format!("{what} is at the prompt, not run yet. Press Enter to run it.")
+    format!("{what} was sent.")
 }
 
 /// 붙이지 못하고 들고 있는 이유의 상태 줄 글. 사용자가 그 터미널을 보고 있지 않은 이유(`NotWatched`)는 글이 없다.
@@ -225,15 +225,15 @@ pub fn placed_text(
 ///
 /// Examples
 /// --------
-/// | 이유                | kind       | 결과                                                                                     |
-/// |---------------------|------------|------------------------------------------------------------------------------------------|
-/// | `Starting`          | `Question` | `Waiting for Claude to start. The question will go to its prompt.`                       |
-/// | `CannotTell`        | `Question` | `Paddock cannot tell when Claude is ready. Click Paste question when you see its prompt.` |
-/// | `NeedsInput`        | `Handover` | `Claude needs your input first. The handover is waiting.`                                |
-/// | `Working`           | `Answer`   | `Claude is busy. The answer is waiting.`                                                 |
-/// | `OtherProgram`      | `Question` | `Claude is not running in this terminal. The question is waiting.`                       |
-/// | `NotWrapped`        | `Question` | `Claude is not accepting pasted text. Restart it, then press Paste again.`                    |
-/// | `NotWatched`        | 아무거나   | (없음)                                                                                   |
+/// | 이유                | kind       | 결과                                                                                    |
+/// |---------------------|------------|-----------------------------------------------------------------------------------------|
+/// | `Starting`          | `Question` | `Waiting for Claude to start. The question will be sent when ready.`                    |
+/// | `CannotTell`        | `Question` | `Paddock cannot tell when Claude is ready. Click Send question when you see its prompt.` |
+/// | `NeedsInput`        | `Handover` | `Claude needs your input first. The handover is waiting.`                               |
+/// | `Working`           | `Answer`   | `Claude is busy. The answer is waiting.`                                                |
+/// | `OtherProgram`      | `Question` | `Claude is not running in this terminal. The question is waiting.`                      |
+/// | `NotWrapped`        | `Question` | `Claude is not accepting pasted text. Restart it, then press Send again.`               |
+/// | `NotWatched`        | 아무거나   | (없음)                                                                                  |
 pub fn hold_text(
     hold: Hold,
     tool: &str,
@@ -241,13 +241,13 @@ pub fn hold_text(
 ) -> Option<String> {
     let noun = kind.noun();
     match hold {
-        Hold::Starting => Some(format!("Waiting for {tool} to start. The {noun} will go to its prompt.")),
+        Hold::Starting => Some(format!("Waiting for {tool} to start. The {noun} will be sent when ready.")),
         Hold::CannotTell => {
-            Some(format!("Paddock cannot tell when {tool} is ready. Click Paste {noun} when you see its prompt."))
+            Some(format!("Paddock cannot tell when {tool} is ready. Click Send {noun} when you see its prompt."))
         }
-        Hold::NewClaudeTerminal => Some(format!(
-            "{tool} may still be asking to trust this folder. Click Paste {noun} when you see its prompt."
-        )),
+        Hold::NewClaudeTerminal => {
+            Some(format!("{tool} may still be asking to trust this folder. Click Send {noun} when you see its prompt."))
+        }
         Hold::NeedsInput => Some(format!("{tool} needs your input first. The {noun} is waiting.")),
         Hold::Working => Some(format!("{tool} is busy. The {noun} is waiting.")),
         Hold::OtherProgram => Some(format!("{tool} is not running in this terminal. The {noun} is waiting.")),
@@ -263,7 +263,7 @@ pub fn not_wrapped_text(tool: &str) -> String {
 
 /// 에이전트가 이미 앞에 떠 있는데 붙여넣기 감싸기가 꺼져 있어 글을 놓을 수 없을 때의 상태 줄 글. 도구를 다시 켜라고 알린다.
 pub fn agent_not_wrapped_text(tool: &str) -> String {
-    format!("{tool} is not accepting pasted text. Restart it, then press Paste again.")
+    format!("{tool} is not accepting pasted text. Restart it, then press Send again.")
 }
 
 /// 들고 있던 글을 놓기 전에 터미널이 닫혔을 때의 상태 줄 글.
@@ -355,21 +355,12 @@ mod tests {
 
     #[test]
     fn the_button_and_status_texts_follow_the_kind() {
-        assert_eq!(HeldKind::Question.paste_label(), "Paste question");
-        assert_eq!(HeldKind::Handover.paste_label(), "Paste handover");
-        assert_eq!(HeldKind::Answer.paste_label(), "Paste answer");
-        assert_eq!(
-            placed_text(HeldKind::Question, "x"),
-            "Your question is at the prompt, not run yet. Press Enter to run it."
-        );
-        assert_eq!(
-            placed_text(HeldKind::Handover, "x"),
-            "The handover is at the prompt, not run yet. Press Enter to run it."
-        );
-        assert_eq!(
-            placed_text(HeldKind::Answer, "Claude · Main"),
-            "The answer from Claude · Main is at the prompt, not run yet. Press Enter to run it."
-        );
+        assert_eq!(HeldKind::Question.paste_label(), "Send question");
+        assert_eq!(HeldKind::Handover.paste_label(), "Send handover");
+        assert_eq!(HeldKind::Answer.paste_label(), "Send answer");
+        assert_eq!(placed_text(HeldKind::Question, "x"), "Your question was sent.");
+        assert_eq!(placed_text(HeldKind::Handover, "x"), "The handover was sent.");
+        assert_eq!(placed_text(HeldKind::Answer, "Claude · Main"), "The answer from Claude · Main was sent.");
     }
 
     #[test]
@@ -390,20 +381,20 @@ mod tests {
         assert_eq!(hold_text(Hold::NotWatched, "Claude", HeldKind::Question), None);
         assert_eq!(
             hold_text(Hold::Starting, "Claude", HeldKind::Question).as_deref(),
-            Some("Waiting for Claude to start. The question will go to its prompt.")
+            Some("Waiting for Claude to start. The question will be sent when ready.")
         );
         assert_eq!(
             hold_text(Hold::CannotTell, "Codex", HeldKind::Question).as_deref(),
-            Some("Paddock cannot tell when Codex is ready. Click Paste question when you see its prompt.")
+            Some("Paddock cannot tell when Codex is ready. Click Send question when you see its prompt.")
         );
         assert_eq!(not_wrapped_text("Claude"), "This terminal would run the text line by line. Start Claude first.");
         assert_eq!(
             agent_not_wrapped_text("Antigravity"),
-            "Antigravity is not accepting pasted text. Restart it, then press Paste again."
+            "Antigravity is not accepting pasted text. Restart it, then press Send again."
         );
         assert_eq!(
             hold_text(Hold::NotWrapped, "Claude", HeldKind::Question).as_deref(),
-            Some("Claude is not accepting pasted text. Restart it, then press Paste again.")
+            Some("Claude is not accepting pasted text. Restart it, then press Send again.")
         );
     }
 }

@@ -55,13 +55,10 @@ pub fn back_button(
     let link = window_view.links.get(id)?;
     let tool = Providers::find(&link.origin_provider).map_or("the original terminal", |provider| provider.title);
     let (label, tip) = match kind {
-        BackButton::Answer => {
-            (format!("Send answer to {tool}"), format!("Put this answer at {tool}'s prompt. Enter is not pressed."))
+        BackButton::Answer => (format!("Send answer to {tool}"), format!("Send this answer to {tool}'s prompt.")),
+        BackButton::Selection => {
+            (format!("Send selection to {tool}"), format!("Send the selected text to {tool}'s prompt."))
         }
-        BackButton::Selection => (
-            format!("Send selection to {tool}"),
-            format!("Put the selected text at {tool}'s prompt. Enter is not pressed."),
-        ),
         BackButton::NeedsSelection => (
             format!("Send selection to {tool}"),
             "Select the answer in the terminal first. Paddock cannot read this tool's conversation.".to_string(),
@@ -138,10 +135,7 @@ pub fn held_buttons(
                     .border_color(accent)
                     .text_color(accent)
                     .hover(|style| style.bg(hsla(colors().hover_bg)))
-                    .tooltip(crate::usage::bar::tooltip(format!(
-                        "Put the {} at this terminal's prompt. Enter is not pressed.",
-                        kind.noun()
-                    )))
+                    .tooltip(crate::usage::bar::tooltip(format!("Send the {} to this terminal's prompt.", kind.noun())))
                     .child(kind.paste_label())
                     .on_mouse_down(
                         MouseButton::Left,

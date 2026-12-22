@@ -11,12 +11,15 @@ impl ShareRules {
     pub const N_CHARS_DIFF: usize = 20_000;
 }
 
-/// 일 넘기기가 함께 넘기는 최근 대화의 규칙 값. 한 건의 글자 수 상한은 `ShareRules::N_CHARS_MESSAGE`다.
+/// 일 넘기기가 함께 넘기는 최근 대화의 규칙 값. 앞선 글의 글자 수 상한은 `ShareRules::N_CHARS_MESSAGE`이고,
+/// 가장 최근 글(직전 AI 답 등)은 잘리지 않도록 더 넉넉한 상한을 쓴다.
 pub struct HandoverRules;
 
 impl HandoverRules {
     /// 마지막 글부터 거꾸로 센 건수 상한.
     pub const N_MESSAGES: usize = 30;
+    /// 가장 최근 글 한 건의 글자 수 상한.
+    pub const N_CHARS_LAST_MESSAGE: usize = 8_000;
     /// 전체 글자 수 상한. 넘으면 오래된 건부터 뺀다.
     pub const N_CHARS_TOTAL: usize = 40_000;
 }

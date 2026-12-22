@@ -701,6 +701,14 @@ impl TerminalView {
         !text.is_empty()
     }
 
+    /// 터미널에 Enter(`\r`)를 보낸다. 브래킷 붙여넣기 뒤 자동 실행에 쓴다.
+    pub fn send_enter(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        self.send(b"\r".to_vec(), cx);
+    }
+
     /// 글자를 터미널에 붙여 넣는다(프로그램이 붙여넣기 감싸기를 켰으면 감싼다). 입력이 있었으니 선택은 풀리고 화면은 맨 아래로 돌아온다.
     pub fn paste_text(
         &mut self,

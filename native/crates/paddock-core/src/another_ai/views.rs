@@ -2,7 +2,7 @@
 //!
 //! 순수 해석만 한다. 뽑은 글은 메모리에만 두고 로그에 남기지 않는다.
 use super::rules::{CheckRules, HandoverRules, ShareRules};
-use super::transcript::{Message, earlier_within_caps, push_earlier, within_caps};
+use super::transcript::{Message, earlier_within_caps, push_earlier, within_caps, within_caps_with_last};
 use super::turns::{Turn, messages_of};
 
 /// 의견을 물을 답: 마지막으로 끝난 차례의 사람 글과 답, 그 앞 대화.
@@ -72,13 +72,14 @@ pub fn opinion_of(turns: &[Turn]) -> Option<Opinion> {
     })
 }
 
-/// 일 넘기기에 함께 넘길 최근 대화: 마지막 글부터 거꾸로 `HandoverRules::N_MESSAGES`건, 한 건은 `N_CHARS_MESSAGE`자까지,
-/// 합이 `N_CHARS_TOTAL`자를 넘으면 오래된 건부터 뺀다. 아직 답이 없는 마지막 사람 글도 든다.
+/// 일 넘기기에 함께 넘길 최근 대화: 마지막 글부터 거꾸로 `HandoverRules::N_MESSAGES`건, 앞선 글은 `N_CHARS_MESSAGE`자,
+/// 가장 최근 글은 `N_CHARS_LAST_MESSAGE`자까지, 합이 `N_CHARS_TOTAL`자를 넘으면 오래된 건부터 뺀다. 아직 답이 없는 마지막 사람 글도 든다.
 pub fn handover_messages(turns: &[Turn]) -> Vec<Message> {
-    within_caps(
+    within_caps_with_last(
         messages_of(turns),
         HandoverRules::N_MESSAGES,
         ShareRules::N_CHARS_MESSAGE,
+        HandoverRules::N_CHARS_LAST_MESSAGE,
         HandoverRules::N_CHARS_TOTAL,
     )
 }
@@ -195,14 +196,22 @@ mod tests {
         assert_eq!(got.len(), HandoverRules::N_MESSAGES);
         assert_eq!(got[0].text, "q5");
         assert_eq!(got[29].text, "a19");
-        // 한 건은 2,000자까지, 합이 40,000자를 넘으면 오래된 건부터 빠진다.
+        // 앞선 글은 2,000자, 마지막 글은 8,000자까지, 합이 40,000자를 넘으면 오래된 건부터 빠진다.
         let big = "z".repeat(ShareRules::N_CHARS_MESSAGE + 10);
-        let turns: Vec<Turn> = (0..15).map(|n| turn(&format!("{n}{big}"), Some(&big))).collect();
+        let long_last = "w".repeat(HandoverRules::N_CHARS_LAST_MESSAGE + 20);
+        let mut turns: Vec<Turn> = (0..14).map(|n| turn(&format!("{n}{big}"), Some(&big))).collect();
+        turns.push(turn("last q", Some(&long_last)));
         let got = handover_messages(&turns);
         let total: usize = got.iter().map(|message| message.text.chars().count()).sum();
         assert!(total <= HandoverRules::N_CHARS_TOTAL, "{total}");
-        assert!(got.iter().all(|message| message.text.chars().count() <= ShareRules::N_CHARS_MESSAGE + 1));
-        assert_eq!(got.last().unwrap().text.chars().next(), Some('z'), "the newest message stays");
+        let (last, earlier) = got.split_last().unwrap();
+        assert!(earlier.iter().all(|message| message.text.chars().count() <= ShareRules::N_CHARS_MESSAGE + 1));
+        assert_eq!(
+            last.text.chars().count(),
+            HandoverRules::N_CHARS_LAST_MESSAGE + 1,
+            "last message keeps up to 8,000"
+        );
+        assert!(last.text.starts_with('w'), "the newest message stays");
         // 마지막 차례의 아직 답 없는 사람 글도 대화에 든다.
         assert_eq!(handover_messages(&[turn("q", None)]), vec![say(Speaker::User, "q")]);
     }

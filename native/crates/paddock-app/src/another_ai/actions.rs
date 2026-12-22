@@ -188,8 +188,9 @@ impl WorkWindow {
                     .background_executor()
                     .spawn(async move {
                         let source = turns_source_of(&state, &shell, distribution.as_deref());
+                        let path = source.as_ref().map(|source| source.path().to_string_lossy().into_owned());
                         let turns = source.and_then(|source| read_turns(&source));
-                        turns.map(|turns| turns_read_of(&turns)).unwrap_or_default()
+                        turns.map(|turns| turns_read_of(&turns, path)).unwrap_or_default()
                     })
                     .await;
                 if read.opinion.is_some() {
@@ -315,6 +316,7 @@ impl WorkWindow {
                 provider: account.listed.scope.provider.clone(),
                 scope: account.listed.scope.clone(),
                 name: account.name.clone(),
+                is_folder_trusted: account.is_folder_trusted,
             };
             self.resting_terminal_for(dialog.terminal, &target).map(|id| self.workspace.name(id).to_string())
         })
@@ -776,6 +778,7 @@ impl WorkWindow {
                         new_terminal_place(work.folder_of(origin), work.group_of(origin))
                     };
                     let provider = target.provider.clone();
+                    let needs_trust = !(provider == "claude" && target.is_folder_trusted);
                     let opened_token = token.clone();
                     let failed_token = token.clone();
                     let is_started = self.open_terminal_then(
@@ -784,7 +787,7 @@ impl WorkWindow {
                         None,
                         move |this, opened, window, cx| match opened {
                             Some(id) => {
-                                this.held.hold(id, Held::new(text, kind, from_title, provider, true));
+                                this.held.hold(id, Held::new(text, kind, from_title, provider, needs_trust));
                                 place_link(this, id);
                                 this.close_another_ai(&opened_token, window, cx);
                                 cx.notify();

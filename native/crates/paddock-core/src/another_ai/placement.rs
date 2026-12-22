@@ -191,6 +191,68 @@ pub fn handover_way(
     if has_conversation && check_continue(source, target).is_ok() { HandoverWay::Continue } else { HandoverWay::Text }
 }
 
+/// 폴더 경로를 비교하기 좋게 다듬는다: 앞뒤 공백과 끝 구분자(`/`·`\`)를 떼고, Windows 드라이브 경로는 구분자를 `/`로 맞춘 소문자로 만든다.
+fn normalized_folder(path: &str) -> String {
+    let trimmed = path.trim();
+    let bytes = trimmed.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let unified = if is_windows_drive { trimmed.replace('\\', "/").to_ascii_lowercase() } else { trimmed.to_string() };
+    let without_trailing = unified.trim_end_matches('/');
+    if without_trailing.is_empty() && unified.starts_with('/') {
+        "/".to_string()
+    } else if is_windows_drive && without_trailing.len() == 2 {
+        format!("{without_trailing}/")
+    } else {
+        without_trailing.to_string()
+    }
+}
+
+/// Claude의 `.claude.json` 본문에 `folder`의 폴더 신뢰가 이미 수락(`hasTrustDialogAccepted: true`)돼 있는지 본다.
+/// JSON이 깨졌거나 해당 폴더가 없거나 거짓이면 false다.
+///
+/// Examples
+/// --------
+/// | `.claude.json` `projects` | folder | 결과 |
+/// |---|---|---|
+/// | `{"/repo": {"hasTrustDialogAccepted": true}}` | `/repo/` | 참 |
+/// | `{"/repo": {"hasTrustDialogAccepted": false}}` | `/repo` | 거짓 |
+/// | `{"C:\\Work": {"hasTrustDialogAccepted": true}}` | `c:/work/` | 참 |
+/// | `{}` | `/repo` | 거짓 |
+pub fn is_claude_folder_trusted(
+    claude_json: &str,
+    folder: &str,
+) -> bool {
+    let target = normalized_folder(folder);
+    if target.is_empty() {
+        return false;
+    }
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(claude_json) else {
+        return false;
+    };
+    let Some(projects) = root.get("projects").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    projects.iter().any(|(path, entry)| {
+        normalized_folder(path) == target
+            && entry.get("hasTrustDialogAccepted").and_then(serde_json::Value::as_bool) == Some(true)
+    })
+}
+
+/// 브래킷 붙여넣기를 보낸 뒤 Enter(`\r`)를 따로 보내기 전 기다릴 시간(ms).
+/// TUI 입력창이 본문 붙여넣기를 처리한 뒤에 Enter를 받도록 본문 크기에 맞춰 조금 늘리고 상한을 둔다.
+///
+/// Examples
+/// --------
+/// | 본문 바이트 | 기다림(ms) |
+/// |---|---|
+/// | `0` | `150` |
+/// | `16_384` | `200` |
+/// | `200_000` | `500` |
+pub fn auto_enter_delay_ms(byte_len: usize) -> u64 {
+    let extra = (byte_len as u64 / 16_384).saturating_mul(50);
+    150u64.saturating_add(extra).min(500)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,5 +441,31 @@ mod tests {
             handover_way(&source("agy", Runtime::Wsl, Some("Ubuntu"), "a"), &wsl_other, true),
             HandoverWay::Text
         );
+    }
+
+    #[test]
+    fn claude_folder_trust_checks_normalized_project_entries() {
+        let json = r#"{
+            "projects": {
+                "/Users/me/repo": {"hasTrustDialogAccepted": true},
+                "/Users/me/untrusted": {"hasTrustDialogAccepted": false},
+                "C:\\Work\\App\\": {"hasTrustDialogAccepted": true}
+            }
+        }"#;
+        assert!(is_claude_folder_trusted(json, "/Users/me/repo"));
+        assert!(is_claude_folder_trusted(json, "/Users/me/repo/"));
+        assert!(!is_claude_folder_trusted(json, "/Users/me/untrusted"));
+        assert!(!is_claude_folder_trusted(json, "/Users/me/other"));
+        assert!(is_claude_folder_trusted(json, "c:/work/app"));
+        assert!(!is_claude_folder_trusted("{broken", "/Users/me/repo"));
+        assert!(!is_claude_folder_trusted(json, ""));
+    }
+
+    #[test]
+    fn auto_enter_delay_scales_with_size_and_caps_at_half_a_second() {
+        assert_eq!(auto_enter_delay_ms(0), 150);
+        assert_eq!(auto_enter_delay_ms(16_384), 200);
+        assert_eq!(auto_enter_delay_ms(32_768), 250);
+        assert_eq!(auto_enter_delay_ms(200_000), 500);
     }
 }

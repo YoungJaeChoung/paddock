@@ -7,11 +7,14 @@ use paddock_core::agent_account::Runtime;
 use paddock_core::agent_provider::{FolderBy, Providers};
 use paddock_core::agent_resume::{AgentResume, claude_session_from_text, is_session_id};
 use paddock_core::another_ai::agy_transcript::transcript_path;
+use paddock_core::another_ai::placement::is_claude_folder_trusted;
 use paddock_core::another_ai::share_picks::SharePicks;
+use paddock_core::paste_paths::to_wsl_path;
 use paddock_protocol::message::{Conversation, TerminalState};
+use paddock_protocol::shared_config::native_profile_directory;
 
 use super::context::TurnsSource;
-use super::dialog_model::{Account, Origin, account_names, list_accounts};
+use super::dialog_model::{Account, Listed, Origin, account_names, list_accounts};
 use super::store::AnotherAiStore;
 use crate::accounts::launch::account_want;
 use crate::accounts::store::registered_profiles;
@@ -24,6 +27,10 @@ use crate::usage::wsl;
 
 /// 기본 CLI는 등록 계정이 아니라 이 창에서 새 터미널을 열 수 없다는 글.
 const NO_NEW_TERMINAL: &str = "A new terminal cannot be opened for the default CLI";
+/// `.claude.json`을 읽을 최대 크기(32 MiB). 로그인 읽기와 같다.
+const MAX_CLAUDE_JSON_BYTES: u64 = 32 * 1024 * 1024;
+/// Codex rollout 파일을 찾을 때 최근 며칠치 날짜 폴더까지 볼지.
+const N_MAX_CODEX_DAY_DIRS: usize = 60;
 
 /// 창을 채우는 값.
 pub struct StartRead {
@@ -66,10 +73,56 @@ pub fn read_start(
                 .map(|_| ()),
                 None => Err(NO_NEW_TERMINAL.to_string()),
             };
-            Account { listed, name, open }
+            let is_folder_trusted = claude_folder_trusted(&listed, &origin.folder);
+            Account { listed, name, open, is_folder_trusted }
         })
         .collect();
     StartRead { accounts, picks: store.load_share_picks() }
+}
+
+/// Claude 계정의 `.claude.json`에 `folder`가 이미 신뢰된 폴더로 기록돼 있는지 본다.
+/// 다른 도구이거나 폴더를 모르거나 파일이 없거나 너무 크면 false다.
+fn claude_folder_trusted(
+    listed: &Listed,
+    folder: &str,
+) -> bool {
+    if listed.scope.provider != "claude" || folder.is_empty() {
+        return false;
+    }
+    let (file, target_folder) = match listed.runtime {
+        Runtime::Native => {
+            let dir = match &listed.scope.profile {
+                Some(profile) => PathBuf::from(native_profile_directory(profile)),
+                None => match default_folder("claude", Runtime::Native, None) {
+                    Some((_, local)) => local,
+                    None => return false,
+                },
+            };
+            (dir.join(".claude.json"), folder.to_string())
+        }
+        Runtime::Wsl => {
+            let Some((_, mapping)) = wsl::mapping_of(listed.distribution.as_deref()) else { return false };
+            let linux_dir = match &listed.scope.profile {
+                Some(profile) => format!(
+                    "{}/.paddock/agent-profiles/{}/{}",
+                    mapping.linux_home.trim_end_matches('/'),
+                    profile.id,
+                    profile.provider
+                ),
+                None => format!("{}/.claude", mapping.linux_home.trim_end_matches('/')),
+            };
+            let Some(local) = mapping.to_local(&format!("{linux_dir}/.claude.json")) else { return false };
+            (PathBuf::from(local), to_wsl_path(folder))
+        }
+    };
+    if assert_plain_path(&file, false).is_err() {
+        return false;
+    }
+    let Ok(metadata) = std::fs::metadata(&file) else { return false };
+    if !metadata.is_file() || metadata.len() > MAX_CLAUDE_JSON_BYTES {
+        return false;
+    }
+    std::fs::read_to_string(&file).ok().is_some_and(|text| is_claude_folder_trusted(&text, &target_folder))
 }
 
 /// 기본 CLI의 설정 폴더. 이 컴퓨터는 계정 변수(`CODEX_HOME` 등)가 있으면 그 폴더, 아니면 홈 아래 도구의 기본 폴더다.
@@ -189,7 +242,101 @@ pub fn agy_transcript_of(
     path.is_file().then_some(path)
 }
 
-/// 터미널의 마지막 질문과 답을 읽을 기록 파일. Claude와 Antigravity만 있고, 그 밖의 도구이거나 파일을 못 찾으면 None이다.
+/// `<codex_home>/sessions/YYYY/MM/DD` 아래에서 `session_id`에 맞는 `rollout-*-<session_id>.jsonl`을 최신 날짜부터 찾는다.
+fn find_codex_rollout(
+    codex_home: &std::path::Path,
+    session_id: &str,
+) -> Option<PathBuf> {
+    let sessions = codex_home.join("sessions");
+    let suffix = format!("-{session_id}.jsonl");
+    let sorted_names = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort_unstable();
+        names.reverse();
+        names
+    };
+    let mut checked_days = 0usize;
+    for year in sorted_names(&sessions) {
+        let year_dir = sessions.join(&year);
+        if !year_dir.is_dir() {
+            continue;
+        }
+        for month in sorted_names(&year_dir) {
+            let month_dir = year_dir.join(&month);
+            if !month_dir.is_dir() {
+                continue;
+            }
+            for day in sorted_names(&month_dir) {
+                let day_dir = month_dir.join(&day);
+                if !day_dir.is_dir() {
+                    continue;
+                }
+                checked_days += 1;
+                for name in sorted_names(&day_dir) {
+                    if name.starts_with("rollout-") && name.ends_with(&suffix) {
+                        let path = day_dir.join(&name);
+                        if assert_plain_path(&path, false).is_ok() && path.is_file() {
+                            return Some(path);
+                        }
+                    }
+                }
+                if checked_days >= N_MAX_CODEX_DAY_DIRS {
+                    return None;
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 터미널에서 이어 가는 Codex 대화의 rollout 기록 파일. 다른 도구이거나 대화를 모르거나 파일을 못 찾으면 None이다.
+pub fn codex_transcript_of(
+    state: &TerminalState,
+    shell: &str,
+    distribution: Option<&str>,
+) -> Option<PathBuf> {
+    let conversation = state.conversation.as_ref().filter(|conversation| conversation.provider == "codex")?;
+    if !is_session_id(&conversation.session_id) {
+        return None;
+    }
+    let source = source_of(state, shell, distribution)?;
+    let profile = state.account.as_ref().and_then(|scope| scope.profile.as_ref());
+    let reported = conversation.config_dir.clone().filter(|folder| !folder.is_empty());
+    let codex_home = match source.runtime {
+        Runtime::Native => reported
+            .map(PathBuf::from)
+            .or_else(|| profile.map(|profile| PathBuf::from(native_profile_directory(profile))))
+            .or_else(|| default_folder("codex", Runtime::Native, None).map(|(_, local)| local))?,
+        Runtime::Wsl => {
+            let (_, mapping) = wsl::mapping_of(source.wsl_distribution.as_deref())?;
+            let inside = reported
+                .filter(|folder| folder.starts_with('/'))
+                .or_else(|| {
+                    profile.map(|profile| {
+                        format!(
+                            "{}/.paddock/agent-profiles/{}/{}",
+                            mapping.linux_home.trim_end_matches('/'),
+                            profile.id,
+                            profile.provider
+                        )
+                    })
+                })
+                .or_else(|| {
+                    default_folder("codex", Runtime::Wsl, source.wsl_distribution.as_deref()).map(|(d, _)| d)
+                })?;
+            PathBuf::from(mapping.to_local(&inside)?)
+        }
+    };
+    find_codex_rollout(&codex_home, &conversation.session_id)
+}
+
+/// 터미널의 마지막 질문과 답을 읽을 기록 파일. Claude·Antigravity·Codex를 지원하고 파일을 못 찾으면 None이다.
 pub fn turns_source_of(
     state: &TerminalState,
     shell: &str,
@@ -198,6 +345,7 @@ pub fn turns_source_of(
     transcript_of(state, shell, distribution)
         .map(TurnsSource::Claude)
         .or_else(|| agy_transcript_of(state, shell, distribution).map(TurnsSource::Agy))
+        .or_else(|| codex_transcript_of(state, shell, distribution).map(TurnsSource::Codex))
 }
 
 // 이 컴퓨터 계정의 폴더가 `/`로 시작하는 환경에서만 맞는 값을 확인한다.
@@ -390,5 +538,63 @@ mod tests {
         let mut no_conversation = agy_state("agy", AGY_ID, None);
         no_conversation.conversation = None;
         assert_eq!(agy_transcript_of(&no_conversation, "bash", None), None);
+    }
+
+    const CODEX_ID: &str = "019b1234-5678-7abc-8def-1234567890ab";
+
+    #[test]
+    fn test_the_codex_transcript_is_found_by_session_id_and_skips_links() {
+        let home = TempHome::new();
+        let codex_home = home.dir.path().join("custom-codex");
+        let path = codex_home.join("sessions/2026/12/22").join(format!("rollout-2026-12-22T01-02-03-{CODEX_ID}.jsonl"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{}\n").unwrap();
+        let state = agy_state("codex", CODEX_ID, Some(&codex_home.to_string_lossy()));
+        assert_eq!(codex_transcript_of(&state, "bash", None), Some(path.clone()));
+        assert_eq!(turns_source_of(&state, "bash", None), Some(TurnsSource::Codex(path.clone())));
+        // 기본 ~/.codex에서도 찾는다.
+        let default_path = home
+            .dir
+            .path()
+            .join(".codex/sessions/2026/12/22")
+            .join(format!("rollout-2026-12-22T01-02-03-{CODEX_ID}.jsonl"));
+        std::fs::create_dir_all(default_path.parent().unwrap()).unwrap();
+        std::fs::write(&default_path, "{}\n").unwrap();
+        assert_eq!(codex_transcript_of(&agy_state("codex", CODEX_ID, None), "bash", None), Some(default_path));
+        // 링크는 따라가지 않는다.
+        std::fs::remove_file(&path).unwrap();
+        let target = home.dir.path().join("elsewhere.jsonl");
+        std::fs::write(&target, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(codex_transcript_of(&state, "bash", None), None);
+    }
+
+    #[test]
+    fn test_claude_folder_trust_reads_the_profiles_claude_json() {
+        let home = TempHome::new();
+        let profile = add(&NewAccount {
+            provider: "claude",
+            label: Some("Main"),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
+        })
+        .unwrap();
+        let profile_dir = PathBuf::from(native_profile_directory(&profile));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let repo = home.dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let repo_str = repo.to_string_lossy().into_owned();
+        let store = AnotherAiStore::at(home.dir.path().join("native"));
+        // 신뢰 기록이 없으면 false다.
+        let before = read_start(&Origin { scope: None, provider: None, ..origin(&repo_str) }, &store);
+        assert!(!before.accounts[0].is_folder_trusted);
+        // hasTrustDialogAccepted: true가 있으면 true다.
+        std::fs::write(
+            profile_dir.join(".claude.json"),
+            serde_json::json!({"projects": {repo_str.clone(): {"hasTrustDialogAccepted": true}}}).to_string(),
+        )
+        .unwrap();
+        let after = read_start(&Origin { scope: None, provider: None, ..origin(&repo_str) }, &store);
+        assert!(after.accounts[0].is_folder_trusted);
     }
 }
