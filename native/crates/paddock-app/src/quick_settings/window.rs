@@ -83,11 +83,16 @@ impl WorkWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 단축키는 패널을 연 적이 없어도 여기로 오고 그때 `quick_settings`는 기본값이다: 저장된 값에서 계산하도록 다시 읽는다.
+        self.quick_settings = Settings::load();
         let settings = &self.quick_settings;
         match row {
             Row::Zoom => {
                 let level = step_zoom_level(settings.zoom_level(), delta);
-                self.apply_setting(key::ZOOM_LEVEL, Value::from(level as i64), cx);
+                // 한도에서 키를 반복하면 값이 그대로라 저장·다시 그리기를 건너뛴다.
+                if level != settings.zoom_level() {
+                    self.apply_setting(key::ZOOM_LEVEL, Value::from(level as i64), cx);
+                }
             }
             Row::FontSize => {
                 let size = step_font_size(settings.values().terminal_font_size(), delta);
