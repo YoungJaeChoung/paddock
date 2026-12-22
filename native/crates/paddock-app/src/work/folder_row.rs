@@ -139,13 +139,18 @@ pub fn folder_row(
         )
         .child(
             div()
-                // id가 없는 요소는 호버 때 표시 방식이 바뀌면 gpui가 그리기 준비 없이 그리려다 패닉하므로 행마다 겹치지 않는 id를 둔다.
+                // 호버 상태를 프레임 사이에 이어 가도록 행마다 겹치지 않는 id를 둔다.
                 .id(("work-folder-actions", spec.index))
                 .flex_none()
+                .flex()
                 .flex_row()
-                // 평소에는 자리를 차지하지 않아(숨김) 개수 글자가 오른쪽 끝에 붙고, 행에 마우스를 올리면 나타나며 개수 글자를 왼쪽으로 민다.
-                .hidden()
-                .group_hover("work-folder-row", |style| style.flex())
+                // 평소에는 자리를 차지하지 않아(absolute·invisible) 개수 글자가 오른쪽 끝에 붙고, 행에 마우스를 올리면 나타나며 개수 글자를 왼쪽으로 민다.
+                // 호버로 display를 바꾸면 안 된다: 그리기 준비와 그리기의 호버 판정이 어긋나면 준비 안 된 자식을 그리다 패닉한다.
+                // 평소에도 오른쪽 안쪽 여백 자리에 둔다: 배치 계산 때와 그릴 때의 호버 판정이 달라도 단추가 오른쪽에 그려진다.
+                .absolute()
+                .right(zpx(sidebar::ROW_PADDING_RIGHT))
+                .invisible()
+                .group_hover("work-folder-row", |style| style.relative().right_0().visible())
                 .child(action_button(Icon::Add, "work-folder-add").on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
