@@ -25,6 +25,7 @@
 //! | 화면 배율            | Ctrl+= · Ctrl+-        | Cmd+= · Cmd+-    |
 //!
 //! 화면 배율은 Ctrl+마우스 휠(위로 확대, 아래로 축소)로도 바꾼다. 이것만은 macOS에서도 Cmd가 아니라 Ctrl이다(규칙은 `wheel_zoom`).
+//! 다음 기다리는 터미널로 가기(기본 Ctrl+Tab, macOS도 같다)는 사용자가 바꿀 수 있어 여기 없고 `key_chord`가 맡는다.
 use crate::key_encoding::{KeyInput, ShortcutScheme, encode_key};
 
 /// 앱 단축키가 하는 일.

@@ -52,6 +52,7 @@ use crate::files::state::FilesState;
 use crate::git::state::{GitState, Repo};
 use crate::look::colors;
 pub use crate::overlay::Overlay;
+use crate::waiting_flow::{WaitingFlow, key_input};
 use crate::wheel_zoom::{WheelZoomTarget, wheel_zoom_catcher, zoom_shortcuts};
 use crate::windows::DetachedHandle;
 
@@ -244,7 +245,7 @@ pub struct WorkWindow {
     /// 키·포커스 이동으로 이미 내보낸 조합 글자의 기억. 이 창의 모든 터미널 보기가 함께 쥔다.
     pub(crate) already_sent: SentComposition,
     /// 터미널이 없을 때 키를 받는 자리.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// 묻기 창이 떠 있는 동안 키를 받는 자리. 터미널이 글자를 받지 못하게 포커스를 옮겨 둔다.
     pub(crate) overlay_focus: FocusHandle,
     pub(crate) overlay: Overlay,
@@ -394,6 +395,8 @@ pub struct WorkWindow {
     copy_notice_generation: u64,
     /// 에이전트 완료 알림의 미확인 표시와 소리 쿨다운.
     pub(crate) done: DoneNotice,
+    /// 기다리는 터미널 기록, 들렀다 돌아오는 진행 상태, 그 단축키.
+    pub(crate) waiting_flow: WaitingFlow,
     /// 탭마다 마지막으로 반영한 상태 번호. 번호가 달라진 탭이 있을 때만 다시 그린다.
     seen_state_versions: BTreeMap<u32, u32>,
     /// 다른 터미널에서 온 글: 터미널 번호마다 붙일 때를 기다리며 들고 있는 글(메모리에만 둔다).
@@ -571,6 +574,7 @@ impl WorkWindow {
             copy_notice: None,
             copy_notice_generation: 0,
             done: DoneNotice::default(),
+            waiting_flow: WaitingFlow::new(Settings::load().values().next_waiting_shortcut()),
             seen_state_versions: BTreeMap::new(),
             held: crate::another_ai::held::HeldTexts::default(),
             placed_notice: None,
@@ -788,7 +792,7 @@ impl WorkWindow {
         }
         if !finished_ids.is_empty() {
             let sound_enabled = Settings::load().agent_done_sound();
-            for id in finished_ids {
+            for &id in &finished_ids {
                 if self.done.on_finished(id, watching.contains(&id), sound_enabled, now).sound {
                     done_sound::request(id);
                 }
@@ -799,6 +803,9 @@ impl WorkWindow {
             if self.done.acknowledge(*id) {
                 changed = true;
             }
+        }
+        if self.poll_waiting(&finished_ids, window, cx) {
+            changed = true;
         }
         if self.pump_held(&watching, cx) {
             changed = true;
@@ -1183,8 +1190,11 @@ impl WorkWindow {
         })
         .detach();
         // 터미널로 글자가 나가면(입력 방식 경로 포함) 탭 줄 초점은 풀린다.
-        cx.subscribe_in(&view, window, |this, _view, _event: &crate::terminal::view::Typed, _window, cx| {
+        cx.subscribe_in(&view, window, move |this, _view, event: &crate::terminal::view::Typed, _window, cx| {
             this.files.focus_event(paddock_core::file_tree::ListFocusEvent::TextTyped);
+            if let Some(input) = event.0 {
+                this.note_terminal_input(terminal, input, cx);
+            }
             this.leave_tab_bar(cx)
         })
         .detach();
@@ -2499,7 +2509,9 @@ impl WorkWindow {
             }
         } else if self.quick.open {
             // 빠른 설정이 열려 있는 동안 키는 터미널로 가지 않는다. Esc는 펼친 선택지를 먼저 접고, 그다음 패널을 닫는다.
-            if key == "escape" {
+            if self.quick.recording.is_some() {
+                self.record_shortcut(&key_input(keystroke, key), cx);
+            } else if key == "escape" {
                 if self.quick.expanded.is_some() {
                     self.quick.expanded = None;
                     cx.notify();
@@ -2581,7 +2593,13 @@ impl WorkWindow {
             };
             // 목록이 키를 받는 동안의 F2(이름 바꾸기)·Ctrl+V(붙여넣기, macOS는 Cmd+V). 아니면 이 키들은 터미널로 가고, 다른 키는 목록이 키를 거두게 한다.
             let list_modifiers = (scheme.primary(&input), modifiers.shift, modifiers.alt);
-            if self.list_key_pressed(key, list_modifiers, window, cx)
+            if self.waiting_flow.chord.matches(&input) {
+                // 누르고 있어 되풀이되는 입력은 삼키기만 한다.
+                if !event.is_held {
+                    self.go_to_waiting(self.main_spot(), window, cx);
+                }
+                cx.stop_propagation();
+            } else if self.list_key_pressed(key, list_modifiers, window, cx)
                 || self.tab_bar_key_pressed(key, modifiers.control || modifiers.platform, modifiers.alt, window, cx)
                 || self.run_file_shortcut(file_shortcut(&input, scheme), window, cx)
                 // PDF 탭이 활성이면 Cmd·Ctrl + `=`·`-`·`0`은 터미널 글꼴 크기 키보다 먼저 PDF 배율로 간다.

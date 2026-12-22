@@ -4,8 +4,11 @@ use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
+use paddock_core::key_chord::KeyChord;
+use paddock_core::key_encoding::ShortcutScheme;
 use paddock_core::settings_text::{profile_of_shell, step_zoom_level};
 use paddock_core::theme::{quick_settings as size, zoom_factor};
+use serde_json::Value;
 
 use super::model::{
     Choice, Field, INTERFACE_FONT_CANDIDATES, Row, TERMINAL_FONT_CANDIDATES, choices, current_value, font_options,
@@ -14,7 +17,7 @@ use super::model::{
 use crate::chrome::{checkbox, zpx};
 use crate::icons::{Icon, icon};
 use crate::look::colors;
-use crate::settings::Settings;
+use crate::settings::{Settings, key};
 use crate::shell_choice::{
     available_environments_with, default_shell_with, machine_default_distribution, profile_name_of,
 };
@@ -315,6 +318,73 @@ fn toggle_row(
     )
 }
 
+/// 단축키 줄. 지금 키를 보이는 단추를 누르면 다음 키 누름을 새 단축키로 받고, 기본값이 아니면 `Reset` 단추가 붙는다.
+fn shortcut_row(
+    row: Row,
+    window_view: &WorkWindow,
+    cx: &mut Context<WorkWindow>,
+) -> Div {
+    let palette = colors();
+    let recording = window_view.quick.recording;
+    let chord = &window_view.waiting_flow.chord;
+    // 받을 수 없는 키를 눌렀으면 안내 자리에 이유를 보인다.
+    let message = recording.and_then(|recording| recording.message);
+    let shown = match recording {
+        Some(_) => "Press a key\u{2026}".to_string(),
+        None => chord.label(ShortcutScheme::NATIVE),
+    };
+    let button = |id: &'static str, label: String, is_active: bool| {
+        div()
+            .id(id)
+            .flex_none()
+            .h(zpx(size::SELECT_HEIGHT))
+            .px(zpx(size::SELECT_PADDING_X))
+            .flex()
+            .items_center()
+            .rounded(zpx(size::SELECT_RADIUS))
+            .border_1()
+            .border_color(hsla(if is_active { palette.accent } else { palette.control_border }))
+            .bg(hsla(palette.control_bg))
+            .text_size(zpx(size::LABEL_SIZE))
+            .text_color(hsla(palette.fg_strong))
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(colors().hover_bg)))
+            .child(SharedString::from(label))
+    };
+    let reset = (*chord != KeyChord::default()).then(|| {
+        button("quick-shortcut-reset", "Reset".to_string(), false).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                let value = Value::String(KeyChord::default().to_setting());
+                this.apply_setting(key::NEXT_WAITING_SHORTCUT, value, cx);
+            }),
+        )
+    });
+    let hint = div()
+        .text_size(zpx(size::HINT_SIZE))
+        .text_color(hsla(if message.is_some() { palette.warning } else { palette.fg_muted }))
+        .child(message.unwrap_or_else(|| row.applies_to()));
+    row_box()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_size(zpx(size::LABEL_SIZE)).text_color(hsla(palette.fg)).child(row.label()))
+                .child(hint),
+        )
+        .children(reset)
+        .child(button("quick-shortcut", shown, recording.is_some()).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.start_shortcut_recording(window, cx);
+            }),
+        ))
+}
+
 /// 마지막 줄: 설정과 무관하게 이번만 모든 터미널을 끝내고 앱을 닫는다.
 fn quit_row(cx: &mut Context<WorkWindow>) -> impl IntoElement {
     let palette = colors();
@@ -417,6 +487,7 @@ pub fn quick_panel(
             | Row::FontSize
             | Row::SidebarIndent
             | Row::CopyOnSelection
+            | Row::NextWaiting
             | Row::DoneSound
             | Row::ClaudeUsage
             | Row::CodexUsage
@@ -475,6 +546,7 @@ pub fn quick_panel(
                     ))
                 }
                 Row::CopyOnSelection => panel.child(toggle_row(row, appearance.copy_on_selection, cx)),
+                Row::NextWaiting => panel.child(shortcut_row(row, window_view, cx)),
                 Row::DoneSound => panel.child(toggle_row(row, values.agent_done_sound(), cx)),
                 Row::ClaudeUsage | Row::CodexUsage | Row::AgyUsage | Row::Memory => {
                     let item_key = row.status_item_key().unwrap_or_default();

@@ -495,6 +495,20 @@ mod tests {
     }
 
     #[test]
+    fn test_a_new_request_inside_one_output_chunk_announces_again_and_a_reminder_does_not() {
+        let mut tracker = shell_terminal();
+        tracker.apply_probe(observed("claude"));
+        tracker.note_output(b"\x1b]7501;state=blocked:kind=permission\x07", 100);
+        assert!(tracker.evaluate(ID, 100).expect("blocked").finished);
+        // 일하는 상태가 다음 요청과 같은 조각에 실려 상태 값은 앞과 같아도 알림은 다시 간다.
+        tracker.note_output(b"\x1b]7501;state=working\x07\x1b]7501;state=blocked:kind=permission\x07", 200);
+        assert!(tracker.evaluate(ID, 200).expect("a new request").finished);
+        // 이유 없이 같은 대기를 다시 알리는 신호는 새 알림이 아니다.
+        tracker.note_output(b"\x1b]7501;state=blocked\x07", 6200);
+        assert_eq!(tracker.evaluate(ID, 6200), None);
+    }
+
+    #[test]
     fn test_a_long_done_report_from_the_agent_still_finishes_the_work() {
         let mut tracker = shell_terminal();
         tracker.apply_probe(observed("agy"));

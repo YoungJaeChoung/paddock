@@ -310,6 +310,7 @@ pub fn parse_program_status(data: &str) -> Option<ProgramStatus> {
 ///
 /// 알리는 경우: 사용자를 기다리게 되었을 때(blocked)·오류가 났을 때(error)는 바로, 끝났을 때(done)는 `MIN_BUSY_MS` 넘게
 /// 일한 뒤에만 알린다. 사용자를 기다리는 에이전트는 시간과 무관하게 사용자가 필요해서다.
+/// 이미 blocked인데 `kind` 없는 blocked가 오면 앞의 `kind`를 유지한다. 같은 대기를 이유 없이 다시 알리는 신호가 있어서다.
 /// `clear`는 에이전트가 상태 표시를 거둔다는 뜻이라 신호 사용을 멈추고 출력 멎음 판정으로 돌아간다.
 /// 질의(`Query`)는 기록을 바꾸지 않는다.
 ///
@@ -353,10 +354,13 @@ pub fn note_status(
                 }
                 _ => {}
             }
-            Activity {
-                signal: Some(Signal { state: *state, kind: kind.clone(), working_since, alert }),
-                ..activity.clone()
-            }
+            // 이유 없는 blocked가 blocked 뒤에 오면 같은 대기를 다시 알린 것이라 앞의 이유를 유지한다.
+            let kind = kind.clone().or_else(|| {
+                previous
+                    .filter(|previous| *state == StatusState::Blocked && previous.state == StatusState::Blocked)
+                    .and_then(|previous| previous.kind.clone())
+            });
+            Activity { signal: Some(Signal { state: *state, kind, working_since, alert }), ..activity.clone() }
         }
     }
 }
@@ -844,6 +848,21 @@ mod tests {
             MIN_BUSY_MS + 3000,
         );
         assert!(!settle(&c, MIN_BUSY_MS + 3100, Some(true)).finished);
+    }
+
+    #[test]
+    fn test_a_blocked_signal_without_a_kind_keeps_the_kind_of_the_blocked_before_it() {
+        let report = |state, kind: Option<&str>| ProgramStatus::Report { state, kind: kind.map(str::to_string) };
+        let kind_of = |activity: &Activity| activity.signal.as_ref().and_then(|signal| signal.kind.clone());
+        let asked = note_status(&Activity::idle(), &report(StatusState::Blocked, Some("question")), 0);
+        let again = note_status(&asked, &report(StatusState::Blocked, None), 6000);
+        assert_eq!(kind_of(&again).as_deref(), Some("question"));
+        assert_eq!(again.signal.as_ref().map(|signal| signal.alert), Some(true));
+        let renamed = note_status(&again, &report(StatusState::Blocked, Some("permission")), 7000);
+        assert_eq!(kind_of(&renamed).as_deref(), Some("permission"));
+        let working = note_status(&renamed, &report(StatusState::Working, None), 8000);
+        let unnamed = note_status(&working, &report(StatusState::Blocked, None), 9000);
+        assert_eq!(kind_of(&unnamed), None, "nothing is carried over from an earlier block");
     }
 
     #[test]

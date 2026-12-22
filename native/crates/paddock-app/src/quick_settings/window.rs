@@ -25,7 +25,7 @@ impl WorkWindow {
             self.installed_fonts = cx.text_system().all_font_names();
             self.quick_settings = Settings::load();
             self.editor_settings = crate::files::editing::EditorSettings::load();
-            self.quick = QuickState { open: true, expanded: None };
+            self.quick = QuickState { open: true, ..QuickState::default() };
             cx.notify();
         }
     }
@@ -58,6 +58,7 @@ impl WorkWindow {
         field: Field,
         cx: &mut Context<Self>,
     ) {
+        self.quick.recording = None;
         self.quick.expanded = if self.quick.expanded == Some(field) { None } else { Some(field) };
         cx.notify();
     }
@@ -171,9 +172,12 @@ impl WorkWindow {
         value: Value,
         cx: &mut Context<Self>,
     ) {
+        // 다른 줄을 조작하면 새 단축키를 기다리던 것은 그만둔다.
+        self.quick.recording = None;
         match write_native(key, value) {
             Ok(()) => {
                 self.quick_settings = Settings::load();
+                self.waiting_flow.chord = self.quick_settings.values().next_waiting_shortcut();
                 self.editor_settings = crate::files::editing::EditorSettings::load();
                 self.usage.set_items(StatusItems::from_settings(self.quick_settings.values()));
                 self.setup_after_setting(key);

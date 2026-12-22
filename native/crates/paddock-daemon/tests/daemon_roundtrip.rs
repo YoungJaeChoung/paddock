@@ -1564,6 +1564,16 @@ fn hook_command(
     format!(r#"printf "{{\"hook_event_name\":\"{event}\"}}" | sh {}"#, script.display())
 }
 
+/// 이벤트 이름 말고 다른 칸도 담은 훅 입력을 `script`에 흘려 넣는 셸 명령. `fields`는 `(이름, 값)` 쌍이다.
+#[cfg(target_os = "linux")]
+fn hook_command_with(
+    fields: &[(&str, &str)],
+    script: &std::path::Path,
+) -> String {
+    let body: Vec<String> = fields.iter().map(|(name, value)| format!(r#"\"{name}\":\"{value}\""#)).collect();
+    format!(r#"printf "{{{}}}" | sh {}"#, body.join(","), script.display())
+}
+
 /// `claude`로 위장한 bash 안에서 `commands`를 돌리는 터미널을 띄운다. 끝에 Enter를 기다려 에이전트가 살아 있게 한다.
 #[cfg(target_os = "linux")]
 fn run_fake_claude(
@@ -1602,6 +1612,46 @@ fn test_the_status_hook_script_turns_hook_events_into_the_terminals_signal() {
         matches!(&state.signal, Some(Signal { state: StatusState::Done, .. }))
     });
     assert!(done.is_some(), "Stop must end as done: {seen:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_the_status_hook_script_tells_a_question_from_a_permission_and_leaves_the_reminder_without_a_kind() {
+    use paddock_core::agent_model::StatusState;
+    use paddock_protocol::message::Signal;
+    let daemon = TestDaemon::start();
+    let script = status_hook_script();
+    let request = |tool| hook_command_with(&[("hook_event_name", "PermissionRequest"), ("tool_name", tool)], &script);
+    let reminder =
+        hook_command_with(&[("hook_event_name", "Notification"), ("notification_type", "permission_prompt")], &script);
+    // 일하는 상태를 사이에 두어, 이유 없는 알림이 앞의 이유를 물려받지 않고 그대로 보이게 한다.
+    let mut client = run_fake_claude(
+        &daemon,
+        &[
+            request("AskUserQuestion"),
+            hook_command("PreToolUse", &script),
+            reminder,
+            request("Bash"),
+            hook_command("PostToolUseFailure", &script),
+        ]
+        .join("; read -t 20 -r _; "),
+    );
+    let mut seen = Vec::new();
+    let steps = [
+        (StatusState::Blocked, Some("question")),
+        (StatusState::Working, None),
+        (StatusState::Blocked, None),
+        (StatusState::Blocked, Some("permission")),
+        (StatusState::Working, None),
+    ];
+    for (index, (state, kind)) in steps.into_iter().enumerate() {
+        if index > 0 {
+            type_line(&mut client, "\r");
+        }
+        let expected = Some(Signal { state, kind: kind.map(str::to_string) });
+        let found = client.wait_for_state(Duration::from_secs(30), &mut seen, |seen| seen.signal == expected);
+        assert!(found.is_some(), "step {index} never showed {expected:?}: {seen:?}");
+    }
 }
 
 #[cfg(target_os = "linux")]

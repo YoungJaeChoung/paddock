@@ -34,6 +34,7 @@ use paddock_core::terminal_action::{
 use paddock_core::terminal_modes::is_paste_wrapped;
 use paddock_core::theme::menu as menu_size;
 use paddock_core::theme::terminal as terminal_size;
+use paddock_core::waiting::InputKind;
 
 use crate::chrome::zpx;
 use crate::files::clipboard::{parts_of, read_clipboard, text_of};
@@ -44,6 +45,7 @@ use crate::terminal::palette::default_bg;
 use crate::terminal_link::{
     Target, home_folder, is_file, link_at, links_in_row, target_of, terminal_cwd, url_at, urls_in_row,
 };
+use crate::waiting_model::key_input_kind;
 
 /// 출력이 들어왔는지 확인해 다시 그리는 간격(약 60Hz).
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
@@ -111,7 +113,10 @@ pub struct TerminalView {
 }
 
 /// 이 터미널로 글자가 나갔다(키·입력 방식·붙여넣기 어느 경로든). 창이 탭 줄 초점을 거두는 데 쓴다.
-pub struct Typed;
+///
+/// 값은 사용자가 넣은 입력의 종류다(기다리는 터미널에 답했는지 가린다). 앱이 스스로 넣은 글과 Enter면 None이다.
+/// 조합 글자는 PTY로 나가기 전, 조합이 시작될 때 `Other`로 한 번 알린다.
+pub struct Typed(pub Option<InputKind>);
 
 /// 경로 없는 클립보드 그림을 이 터미널에 붙여 넣으려 한다. 창이 쓰기 길로 저장한 뒤 경로를 붙여 넣는다.
 pub struct PasteImage {
@@ -532,11 +537,14 @@ impl TerminalView {
                 let key_bytes = terminal_key_bytes(&input, app_cursor, scheme);
                 let plan = self.ime.plan_key(keystroke.key.as_str(), key_bytes.is_some());
                 let mut bytes = plan.flushed;
+                let n_composed_bytes = bytes.len();
                 if plan.send_key {
                     bytes.extend(key_bytes.unwrap_or_default());
                 }
                 if !bytes.is_empty() {
-                    self.send(bytes, cx);
+                    let (composed, key) = bytes.split_at(n_composed_bytes);
+                    let input = key_input_kind(composed, key);
+                    self.send_input(bytes, Some(input), cx);
                     // 글자 없는 키는 입력 방식 경로로 한 번 더 오지 않게 여기서 끝낸다.
                     cx.stop_propagation();
                 }
@@ -716,7 +724,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         let bracketed = self.is_paste_wrapped();
-        self.send(paste_bytes(text, bracketed), cx);
+        // 붙여넣은 글의 끝 줄바꿈은 사용자가 누른 Enter가 아니다.
+        self.send_input(paste_bytes(text, bracketed), Some(InputKind::Other), cx);
     }
 
     /// Ctrl+V: 클립보드에 글자가 있으면 글자를, 없고 파일이 있으면 그 경로를, 그림만 있으면 저장한 그림의 경로를 붙여 넣는다.
@@ -791,12 +800,31 @@ impl TerminalView {
         bytes: Vec<u8>,
         cx: &mut Context<Self>,
     ) {
+        self.send_input(bytes, None, cx);
+    }
+
+    /// `send`와 같고, 사용자가 넣은 입력이면 그 종류를 함께 알린다.
+    fn send_input(
+        &mut self,
+        bytes: Vec<u8>,
+        input: Option<InputKind>,
+        cx: &mut Context<Self>,
+    ) {
         self.grid.term.lock().scroll_display(Scroll::Bottom);
         self.grid.input(bytes);
-        cx.emit(Typed);
+        cx.emit(Typed(input));
         cx.notify();
     }
 
+    /// 우클릭 메뉴가 열려 있는지.
+    pub(crate) fn is_menu_open(&self) -> bool {
+        self.menu_at.is_some()
+    }
+
+    /// 한글 같은 조합 중인 글자가 화면에 표시되어 있는가. 조합 중에 Enter를 보내면 조합이 깨진다.
+    pub fn is_composing(&self) -> bool {
+        self.ime.marked().is_some_and(|text| !text.is_empty())
+    }
     /// 조합 중인 글자를 확정으로 보낸다. 포커스가 떠나거나 입력 방식이 조합을 그대로 두라고 할 때 쓴다.
     pub(crate) fn flush_composition(
         &mut self,
@@ -806,7 +834,7 @@ impl TerminalView {
         #[cfg(feature = "automation")]
         crate::automation::event(&format!("ime flush -> {} bytes", bytes.len()));
         if !bytes.is_empty() {
-            self.send(bytes, cx);
+            self.send_input(bytes, Some(InputKind::Other), cx);
         }
         cx.notify();
     }
@@ -893,7 +921,8 @@ impl EntityInputHandler for TerminalView {
         #[cfg(feature = "automation")]
         crate::automation::event(&format!("ime commit {text:?} -> {} bytes", bytes.len()));
         if !bytes.is_empty() {
-            self.send(bytes, cx);
+            let input = InputKind::of(&bytes);
+            self.send_input(bytes, Some(input), cx);
         }
         cx.notify();
     }
@@ -908,7 +937,11 @@ impl EntityInputHandler for TerminalView {
     ) {
         #[cfg(feature = "automation")]
         crate::automation::event(&format!("ime mark {new_text:?}"));
+        let was_composing = self.is_composing();
         self.ime.mark(new_text, new_selected_range);
+        if !was_composing && self.is_composing() {
+            cx.emit(Typed(Some(InputKind::Other)));
+        }
         cx.notify();
     }
 

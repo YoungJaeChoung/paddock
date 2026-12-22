@@ -5,7 +5,7 @@
 # 에이전트가 지원 질의의 답을 받지 못한다)에서도 Paddock이 working·blocked·done·idle·error를 알 수 있게 한다.
 # 출력 방향의 OSC는 ConPTY를 지나므로 훅이 `/dev/tty`에 쓰기만 하면 앱에 닿는다.
 #
-# 입력: 에이전트가 stdin으로 주는 훅 JSON. 이벤트 이름(hook_event_name)과 알림 종류(notification_type) 두 칸만 읽고 나머지는 버린다.
+# 입력: 에이전트가 stdin으로 주는 훅 JSON. 이벤트 이름(hook_event_name)·알림 종류(notification_type)·도구 이름(tool_name) 세 칸만 읽고 나머지는 버린다.
 #       프롬프트·도구 입력·메시지 본문은 저장도 출력도 하지 않는다.
 # 출력: stdout은 비운다(훅 stdout은 에이전트 문맥에 들어갈 수 있다). 신호는 `/dev/tty`에만 쓴다. 쓸 수 없으면 아무것도 하지 않는다.
 # 종료: 어떤 경우에도 0으로 끝낸다. 상태 표시가 에이전트 실행을 막으면 안 된다.
@@ -16,9 +16,10 @@
 #
 # 매핑(상태 / 이벤트):
 #   idle     SessionStart, Interrupt, Notification(idle_prompt)
-#   working  UserPromptSubmit, PreToolUse, PostToolUse
-#   blocked  PermissionRequest, Notification(permission_prompt) → kind=permission
+#   working  UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure
+#   blocked  PermissionRequest → kind=permission(도구가 AskUserQuestion이면 kind=question)
 #            Elicitation, Notification(elicitation_dialog | agent_needs_input) → kind=question
+#            Notification(permission_prompt) → kind 없음
 #   done     Stop
 #   error    StopFailure
 #   clear    SessionEnd
@@ -42,13 +43,21 @@ field() {
 }
 event=$(field hook_event_name)
 notification=$(field notification_type)
+tool=$(field tool_name)
 
 state=
 kind=
 case "$event" in
     SessionStart|Interrupt) state=idle ;;
-    UserPromptSubmit|PreToolUse|PostToolUse) state=working ;;
-    PermissionRequest) state=blocked; kind=permission ;;
+    UserPromptSubmit|PreToolUse|PostToolUse|PostToolUseFailure) state=working ;;
+    PermissionRequest)
+        # 선택지 질문 도구도 이 이벤트를 거친다. 도구 이름으로 질문과 권한 허락을 가른다.
+        state=blocked
+        case "$tool" in
+            AskUserQuestion) kind=question ;;
+            *) kind=permission ;;
+        esac
+        ;;
     Elicitation) state=blocked; kind=question ;;
     Stop) state=done ;;
     StopFailure) state=error ;;
@@ -56,7 +65,8 @@ case "$event" in
     Notification)
         case "$notification" in
             idle_prompt) state=idle ;;
-            permission_prompt) state=blocked; kind=permission ;;
+            # 권한·질문 창이 뜨고 몇 초 뒤 다시 오는 알림이라 어느 쪽인지 모른다. 이유 없이 보내 앞의 이유를 남긴다.
+            permission_prompt) state=blocked ;;
             elicitation_dialog|agent_needs_input) state=blocked; kind=question ;;
         esac
         ;;

@@ -6,6 +6,7 @@ Open settings with `Ctrl+,` (macOS `Cmd+,`) and search for `paddock`.
 - **Done sound** (`paddock.agentDoneSound`): turn the stop sound off.
 - **Memory notice** (`paddock.agents.memoryNotice`, off by default): tell Claude Code agents when memory is low. See [Memory](#memory).
 - **Agent status** (`paddock.agents.statusHook`, on by default): let Claude Code report its own status in WSL terminals. See [Stop alerts](#stop-alerts).
+- **Next waiting terminal** (`paddock.shortcuts.nextWaiting`, `ctrl+tab` by default): the key that takes you to a terminal waiting for you. See [Waiting terminals](#waiting-terminals).
 
 ## Accounts and usage
 
@@ -50,10 +51,19 @@ An agent you aren't watching is marked when it has printed for at least 5 second
 ### Where the status comes from
 
 - **Antigravity:** Paddock sets `AGY_CLI_OSC7501=on` in every terminal it opens, which makes `agy` print its working, waiting-for-approval and finished states itself. To turn it off, put `export AGY_CLI_OSC7501=off` in your shell's startup file; your setting wins over Paddock's.
-- **Claude Code in WSL:** `paddock.agents.statusHook` (on by default) adds hooks to Paddock's own Claude Code settings file, `claude/flag-settings.json` in Paddock's config folder, the same file the [memory notice](#telling-agents-when-memory-is-low) uses. Each hook reads only two things from Claude Code: the event name and the kind of notification. Your own `settings.json` is not touched. Account terminals get it right away; in an ordinary WSL terminal it applies only while `paddock.wsl.claudeLauncher` is on. It reaches agents started after the change. Turn it off in Quick settings (**Agent status**).
+- **Claude Code in WSL:** `paddock.agents.statusHook` (on by default) adds hooks to Paddock's own Claude Code settings file, `claude/flag-settings.json` in Paddock's config folder, the same file the [memory notice](#telling-agents-when-memory-is-low) uses. Each hook reads only three things from Claude Code: the event name, the kind of notification and the tool name. Your own `settings.json` is not touched. Account terminals get it right away; in an ordinary WSL terminal it applies only while `paddock.wsl.claudeLauncher` is on. It reaches agents started after the change. Turn it off in Quick settings (**Agent status**).
 - **Other agents:** Paddock keeps watching the terminal's output, as above.
 
 ![While web-app's agent keeps working, shop-api's agent stops: a green dot appears on shop-api, clicking its terminal clears the dot, and the next instruction is typed](stop-alert.gif)
+
+## Waiting terminals
+
+A terminal is waiting when its agent asks for permission or an answer, or when it stopped with an error or finished while you weren't looking. The button at the right end of the tab bar shows how many are waiting and the key.
+
+- **Go:** press the key (`Ctrl+Tab`) or click the button. Permission requests, questions and errors come first, then finished ones; within each group the one that has waited longest comes first. Press again to skip to the next one.
+- **Come back:** once you answer, Paddock takes you back to the tab or file you started from, a moment later. With nothing left to visit, the same key takes you back.
+- **Stay:** typing anything else after your answer cancels that return. Moving to another tab yourself ends the visit, and so does an open menu or dialog at the moment of returning. If you are using another app, Paddock restores the selection without bringing its window forward.
+- **Change the key:** Quick settings, **Next waiting terminal**: click the key, then press the new one (Esc cancels). Keys the terminal, the system or Paddock already uses are refused.
 
 ## Layout
 

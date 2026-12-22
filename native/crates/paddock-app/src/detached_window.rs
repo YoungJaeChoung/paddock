@@ -35,6 +35,8 @@ use crate::terminal::find_bar::find_bar_view;
 use crate::terminal::paint::hsla;
 use crate::terminal::view::TerminalView;
 use crate::titlebar::titlebar_view;
+use crate::waiting_flow::key_input;
+use crate::waiting_model::{FileSpot, Spot};
 use crate::wheel_zoom::{WheelZoomTarget, wheel_zoom_catcher, zoom_shortcuts};
 use crate::window_view::WorkWindow;
 use crate::work::menu_model::{MenuAction, detached_menu_items};
@@ -537,6 +539,11 @@ impl DetachedWindow {
                 cx.notify();
             }
             cx.stop_propagation();
+        } else if self.main.read(cx).waiting_flow.chord.matches(&key_input(&event.keystroke, &key_name)) {
+            if !event.is_held {
+                self.go_to_waiting(cx);
+            }
+            cx.stop_propagation();
         } else if let Some(key) = self.file_key()
             && ShortcutScheme::NATIVE.accepts_command_key(modifiers.platform)
             && self.run_file_key(&key, &event.keystroke, &key_name, cx)
@@ -579,6 +586,32 @@ impl DetachedWindow {
             }
             cx.stop_propagation();
         }
+    }
+
+    /// 이 창에서 누른 "다음 기다리는 터미널로": 돌아올 자리는 이 창의 터미널이나 파일이다.
+    fn go_to_waiting(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = match &self.body {
+            DetachedBody::Terminal { id, .. } => Spot { terminal: Some(*id), file: None, main: None },
+            DetachedBody::File { key } => {
+                Spot { terminal: None, file: Some(FileSpot::Window { key: key.clone() }), main: None }
+            }
+        };
+        // 열려 있는 이 창의 메뉴는 키를 먼저 받는다.
+        if self.menu.is_none() {
+            self.with_main(cx, |work, main_window, main_cx| {
+                // 돌아올 때 본 창도 지금 보는 자리로 되돌린다.
+                let origin = Spot { main: Some(Box::new(work.main_spot())), ..origin };
+                work.go_to_waiting(origin, main_window, main_cx)
+            });
+        }
+    }
+
+    /// 메뉴가 열려 있거나 탭을 끄는 중인지. 본 창이 스스로 돌아가도 되는지 볼 때 읽는다.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.menu.is_some() || self.drag.is_some()
     }
 
     /// 탭 하나짜리 탭 줄. 저장하지 않은 변경이 있는 파일 창은 이름 뒤 × 앞에 점이 늘 보인다(본 창의 파일 탭과 같다).

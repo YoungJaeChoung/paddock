@@ -198,6 +198,8 @@ impl WorkWindow {
             Some(tab) => {
                 let _ = tab.content.session.outbox.send(&Frame::json(kind::KILL, &Kill { id: old }));
                 self.forget_terminal_state(old);
+                // 들르기가 옛 번호를 닫힌 터미널로 보지 않게 번호를 옮긴다.
+                self.waiting_flow.replace_terminal(old, new, &daemon);
                 if was_named_after_account && let Some(title) = title {
                     self.workspace.rename(new, title);
                 }

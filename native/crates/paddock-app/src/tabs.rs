@@ -21,7 +21,7 @@ use paddock_core::pane_columns::{
 };
 use paddock_core::theme::{
     account_picker, branch_button, external_editor_button, image_view, markdown_view_actions, pdf_view, sidebar_toggle,
-    split_buttons, tab, tab_detached, tab_overflow, text,
+    split_buttons, tab, tab_detached, tab_overflow, text, waiting_button,
 };
 
 use crate::chrome::{unseen_dot, zpx};
@@ -902,7 +902,9 @@ pub fn tab_bar(
             + split_buttons::PADDING_RIGHT
             + editor_button_width
             + view_actions_width
-            + branch_width,
+            + branch_width
+            + split_buttons::GAP
+            + waiting_button::RESERVED_WIDTH,
     );
     // 창이 좁아도 탭 하나(최소 폭)와 ＋ 단추는 놓일 폭을 남긴다. 0으로 줄면 탭 이름이 통째로 사라진다.
     let strip_floor = scaled(tab::MIN_WIDTH + tab::GAP + tab::ADD_WIDTH);
@@ -1081,7 +1083,8 @@ pub fn tab_bar(
                 )
                 .children(branch.map(|label| branch_label_button(label, cx)))
                 .child(split_button("split-down", Orientation::Vertical, cx))
-                .child(split_button("split-right", Orientation::Horizontal, cx)),
+                .child(split_button("split-right", Orientation::Horizontal, cx))
+                .child(crate::waiting_flow::waiting_button_view(window_view, geometry.width + geometry.file_width, cx)),
         )
 }
 

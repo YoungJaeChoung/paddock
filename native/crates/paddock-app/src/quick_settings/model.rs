@@ -5,6 +5,8 @@ use paddock_core::settings_text::{SettingValues, default_profile_key, key, termi
 use paddock_core::theme::{Mode, font, quick_settings as size, titlebar, view_bar};
 use serde_json::Value;
 
+use crate::waiting_model::Recording;
+
 /// 터미널 글꼴 후보. 이 컴퓨터에 설치된 것만 고를 수 있다.
 pub const TERMINAL_FONT_CANDIDATES: [&str; 8] =
     ["Consolas", "Cascadia Mono", "JetBrains Mono", "D2Coding", "Menlo", "SF Mono", "Fira Code", "DejaVu Sans Mono"];
@@ -40,6 +42,8 @@ pub enum Row {
     SidebarIndent,
     DefaultShell,
     CopyOnSelection,
+    /// 다음 기다리는 터미널로 가는 단축키. 오른쪽 단추를 누르고 새 키를 눌러 바꾼다.
+    NextWaiting,
     DoneSound,
     OnQuit,
     RestoreOnRestart,
@@ -65,7 +69,7 @@ pub enum Row {
 
 impl Row {
     /// 패널에 보이는 순서. 마지막 줄은 앱을 끝내는 줄이다.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Theme,
         Self::Zoom,
         Self::FontSize,
@@ -74,6 +78,7 @@ impl Row {
         Self::SidebarIndent,
         Self::DefaultShell,
         Self::CopyOnSelection,
+        Self::NextWaiting,
         Self::DoneSound,
         Self::OnQuit,
         Self::RestoreOnRestart,
@@ -99,6 +104,7 @@ impl Row {
             Self::SidebarIndent => "Sidebar indent",
             Self::DefaultShell => "Default shell",
             Self::CopyOnSelection => "Copy on selection",
+            Self::NextWaiting => "Next waiting terminal",
             Self::DoneSound => "Agent done sound",
             Self::OnQuit => "On quit",
             Self::RestoreOnRestart => "Restore on restart",
@@ -118,7 +124,7 @@ impl Row {
     /// 줄 이름 아래에 보이는, 이 줄을 바꾸면 무엇에 언제 적용되는지.
     pub fn applies_to(self) -> &'static str {
         match self {
-            Self::Theme | Self::Zoom => "All windows, right away",
+            Self::Theme | Self::Zoom | Self::NextWaiting => "All windows, right away",
             Self::FontSize | Self::TerminalFont => "All terminals and file views, right away",
             Self::InterfaceFont => "Sidebar, tabs and status bar",
             Self::SidebarIndent => "Work and file lists",
@@ -186,6 +192,8 @@ pub struct QuickState {
     pub open: bool,
     /// 선택지를 펼친 선택상자. 하나만 펼친다.
     pub expanded: Option<Field>,
+    /// 새 단축키를 기다리는 중이면 그 상태.
+    pub recording: Option<Recording>,
 }
 
 /// 패널이 놓일 자리(창 안 좌표, 화면 크기 단위).
@@ -437,7 +445,7 @@ mod tests {
             ("Sidebar indent", "Work and file lists")
         );
         assert_eq!(Row::CopyOnSelection.label(), "Copy on selection");
-        assert_eq!(Row::ALL.len(), 21);
+        assert_eq!(Row::ALL.len(), 22);
     }
 
     #[test]

@@ -41,11 +41,12 @@ impl StatusHook {
     /// 신호 본문의 `app` 칸 값(스크립트가 환경 변수로 받는다).
     pub const APP_CLAUDE: &'static str = "claude-code";
     /// 훅이 부를 Claude Code 이벤트. 이 순서로 설정에 들어간다.
-    pub const CLAUDE_EVENTS: [&'static str; 10] = [
+    pub const CLAUDE_EVENTS: [&'static str; 11] = [
         "SessionStart",
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",
+        "PostToolUseFailure",
         "PermissionRequest",
         "Notification",
         "Elicitation",
@@ -477,7 +478,7 @@ mod tests {
         assert_eq!(pre_tool_use[0], user_entry());
         assert!(has_memory_hook(&twice));
         assert_eq!(twice["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
-        assert_eq!(StatusHook::CLAUDE_EVENTS.len(), 10);
+        assert_eq!(StatusHook::CLAUDE_EVENTS.len(), 11);
     }
 
     #[test]
@@ -532,6 +533,17 @@ mod tests {
       }
     ],
     "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PADDOCK_STATUS_APP=claude-code sh '/home/me/.paddock/config/usage/agent-status-hook.sh'",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
       {
         "hooks": [
           {

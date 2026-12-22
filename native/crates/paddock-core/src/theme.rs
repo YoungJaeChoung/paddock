@@ -1087,6 +1087,25 @@ pub mod split_buttons {
     pub const ICON_SIZE: f32 = 16.0;
 }
 
+/// 탭 줄 맨 오른쪽의 `N waiting` 단추(점·기다리는 수·단축키 글자).
+pub mod waiting_button {
+    pub const HEIGHT: f32 = 22.0;
+    pub const RADIUS: f32 = 5.0;
+    pub const PADDING_X: f32 = 8.0;
+    pub const GAP: f32 = 5.0;
+    /// 왼쪽 칸 나누기 단추와의 사이(줄 간격 `split_buttons::GAP`까지 합쳐 6).
+    pub const MARGIN_LEFT: f32 = 4.0;
+    pub const TEXT_SIZE: f32 = 11.0;
+    pub const SHORTCUT_TEXT_SIZE: f32 = 10.0;
+    pub const DOT_SIZE: f32 = 6.0;
+    /// 기다리는 터미널이 없을 때의 불투명도.
+    pub const DIM_OPACITY: f32 = 0.6;
+    /// 본문 폭(배율 100% 기준)이 이보다 좁으면 단축키 글자를 숨긴다.
+    pub const SHORTCUT_MIN_BODY_WIDTH: f32 = 720.0;
+    /// 아직 실제 폭을 재지 못한 첫 그리기에서 비워 두는 폭.
+    pub const RESERVED_WIDTH: f32 = 140.0;
+}
+
 /// 본문의 칸 사이 경계선.
 pub mod split {
     /// 칸 사이에 보이는 선.

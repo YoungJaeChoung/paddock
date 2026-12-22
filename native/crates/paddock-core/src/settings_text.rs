@@ -4,6 +4,8 @@
 //! 사용자가 손으로 고치는 파일이라 읽을 때 주석과 끝 쉼표를 허용하고, 파일이 없거나 깨져도 읽기는 실패하지 않는다.
 use serde_json::{Map, Value};
 
+use crate::key_chord::KeyChord;
+use crate::key_encoding::ShortcutScheme;
 use crate::theme::Mode;
 
 /// 설정 키 이름. 기존 앱과 같은 이름이다.
@@ -63,6 +65,8 @@ pub mod key {
     pub const REMOTE_ENABLED: &str = "paddock.remote.enabled";
     /// `tailscale serve`가 여는 HTTPS 포트(기본 8443).
     pub const REMOTE_HTTPS_PORT: &str = "paddock.remote.httpsPort";
+    /// 기다리는 터미널로 가는 단축키(`ctrl+tab` 꼴, 기본 `ctrl+tab`).
+    pub const NEXT_WAITING_SHORTCUT: &str = "paddock.shortcuts.nextWaiting";
 }
 
 /// 빠른 설정이 받아들이는 값의 범위.
@@ -425,6 +429,25 @@ impl SettingValues {
         self.get(key::AGENT_DONE_SOUND).and_then(Value::as_bool).unwrap_or(true)
     }
 
+    /// 기다리는 터미널로 가는 단축키. 설정이 없거나 문자열이 아니거나, 읽을 수 없거나 이 운영체제에서 받을 수 없거나 누를 수 없는 키면 기본값이다.
+    ///
+    /// Examples
+    /// --------
+    /// | 설정 값                  | 결과       |
+    /// |--------------------------|------------|
+    /// | (없음)·`3`               | `ctrl+tab` |
+    /// | `"F8"`                   | `f8`       |
+    /// | `"j"`·`"ctrl+c"`·`"x+y"` | `ctrl+tab` |
+    pub fn next_waiting_shortcut(&self) -> KeyChord {
+        self.get(key::NEXT_WAITING_SHORTCUT)
+            .and_then(Value::as_str)
+            .and_then(|text| KeyChord::parse(text).ok())
+            .filter(|chord| chord.check(ShortcutScheme::NATIVE).is_ok())
+            // 직접 눌러 저장한 값은 눌린 키 이름 그대로라 걸리지 않고, 손으로 쓴 눌리지 않는 조합만 걸린다.
+            .filter(|chord| chord.is_pressable(cfg!(any(windows, target_os = "macos"))))
+            .unwrap_or_default()
+    }
+
     /// 터미널 글꼴 크기. 범위(10~24) 밖은 가까운 끝으로 맞추고, 설정이 없거나 숫자가 아니면 14다.
     pub fn terminal_font_size(&self) -> u32 {
         self.get(key::TERMINAL_FONT_SIZE)
@@ -678,6 +701,16 @@ mod tests {
         assert_eq!(step_memory_notice_mb(0, -1), 0);
         assert_eq!(step_memory_notice_mb(65536, 1), 65536);
         assert_eq!(step_memory_notice_mb(300, -1), 0);
+    }
+
+    #[test]
+    fn test_the_next_waiting_shortcut_falls_back_to_ctrl_tab_unless_the_value_is_an_acceptable_key() {
+        let read = |text: &str| SettingValues::from_texts(text, "").next_waiting_shortcut().to_setting();
+        assert_eq!(read(""), "ctrl+tab");
+        assert_eq!(read(r#"{"paddock.shortcuts.nextWaiting": "F8"}"#), "f8");
+        for value in ["3", r#""j""#, r#""ctrl+c""#, r#""x+y""#] {
+            assert_eq!(read(&format!(r#"{{"paddock.shortcuts.nextWaiting": {value}}}"#)), "ctrl+tab", "{value}");
+        }
     }
 
     #[test]
