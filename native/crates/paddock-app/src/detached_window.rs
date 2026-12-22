@@ -21,6 +21,7 @@ use paddock_core::file_kind::file_name_of;
 use paddock_core::key_encoding::{KeyInput, ShortcutScheme};
 use paddock_core::tab_drop::{HINT_MOVE_BACK, HINT_MOVE_BACK_FILE};
 use paddock_core::theme::{menu as menu_size, tab, tab_drag as drag_size, text};
+use paddock_core::wheel_zoom::{WheelZoom, ZoomStep};
 use paddock_core::window_point::is_outside;
 
 use crate::chrome::{ui_family, unseen_dot, zpx};
@@ -34,6 +35,7 @@ use crate::terminal::find_bar::find_bar_view;
 use crate::terminal::paint::hsla;
 use crate::terminal::view::TerminalView;
 use crate::titlebar::titlebar_view;
+use crate::wheel_zoom::{WheelZoomTarget, wheel_zoom_catcher, zoom_shortcuts};
 use crate::window_view::WorkWindow;
 use crate::work::menu_model::{MenuAction, detached_menu_items};
 
@@ -99,6 +101,8 @@ pub struct DetachedWindow {
     file_model: Option<FileBodyModel>,
     /// 파일 창이 그린 이미지(PDF 쪽·이미지 보기)의 반납 대기 목록. 텍스처 보관소는 창마다 따로라 이 창이 직접 비운다.
     images: Option<ImageMirror>,
+    /// Ctrl+휠 화면 배율의 휠 이벤트 누적.
+    wheel_zoom: WheelZoom,
 }
 
 // 이 창이 그리는 동안에는 본 창(`WorkWindow`) 엔티티를 읽거나 갱신하지 않는다: gpui는 그리는 동안 건드린 엔티티의 "현재 창"을 그 창으로 바꾸고,
@@ -135,6 +139,7 @@ impl DetachedWindow {
             shared,
             unseen: false,
             unsaved: false,
+            wheel_zoom: WheelZoom::default(),
             menu: None,
             drag: None,
             drag_position: (0.0, 0.0),
@@ -778,6 +783,8 @@ impl Render for DetachedWindow {
             .track_focus(&self.focus)
             .key_context("DetachedWindow")
             .capture_key_down(cx.listener(Self::on_capture_key))
+            // 첫 자식이어야 다른 요소의 휠 처리기보다 먼저 받는다.
+            .child(wheel_zoom_catcher(cx.entity().downgrade()))
             .children(titlebar_view(window, &title))
             .child(self.tab_strip(cx));
         let root = match &self.body {
@@ -824,6 +831,31 @@ impl Render for DetachedWindow {
         });
         let viewport = window.viewport_size();
         root.children(dragged_box).children(self.menu.map(|position| self.menu_panel(position, viewport, cx)))
+    }
+}
+
+impl WheelZoomTarget for DetachedWindow {
+    fn wheel_zoom(&mut self) -> &mut WheelZoom {
+        &mut self.wheel_zoom
+    }
+
+    fn zoom_by_wheel(
+        &mut self,
+        step: ZoomStep,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 우클릭 메뉴가 열려 있으면 배율 키가 듣지 않는다.
+        if self.menu.is_none() {
+            let (preview, shortcut) = zoom_shortcuts(step);
+            // 배율 키와 같은 차례: PDF 파일 창이면 PDF 배율, 아니면 창 전체 배율. 본 창은 앞으로 가져오지 않는다.
+            let zoomed_pdf = self.file_key().is_some_and(|key| {
+                self.with_main(cx, |work, _, main_cx| work.zoom_detached_pdf(&key, preview, main_cx)).unwrap_or(false)
+            });
+            if !zoomed_pdf {
+                self.with_main(cx, |work, main_window, main_cx| work.run_shortcut(shortcut, main_window, main_cx));
+            }
+        }
     }
 }
 

@@ -30,6 +30,7 @@ use paddock_core::paths::file_name_of;
 use paddock_core::theme::{dialog as dialog_size, sidebar, split, status_bar, tab, text};
 use paddock_core::unsaved::{UnsavedSet, needs_close_prompt};
 use paddock_core::usage_scopes::{BarMode, bar_groups, bar_mode, search_visible};
+use paddock_core::wheel_zoom::{WheelZoom, ZoomStep};
 use paddock_core::work_model::{Candidate, GroupKey, NewPlace, TabTarget, folder_name, tab_target};
 use paddock_protocol::frame::Frame;
 use paddock_protocol::message::{Kill, PROTOCOL_VERSION, kind};
@@ -51,6 +52,7 @@ use crate::files::state::FilesState;
 use crate::git::state::{GitState, Repo};
 use crate::look::colors;
 pub use crate::overlay::Overlay;
+use crate::wheel_zoom::{WheelZoomTarget, wheel_zoom_catcher, zoom_shortcuts};
 use crate::windows::DetachedHandle;
 
 /// 상태 줄 묶음 캐시의 열쇠: book 변경 번호, 분 단위 현재 시각, 켜진 도구(Claude·Codex·Antigravity).
@@ -309,6 +311,8 @@ pub struct WorkWindow {
     pub(crate) note_input: Option<Entity<InputState>>,
     /// 열려 있는 파일 빠른 열기(닫으면 색인과 함께 버린다).
     pub(crate) quick_open: Option<crate::quick_open::QuickOpenState>,
+    /// Ctrl+휠 화면 배율의 휠 이벤트 누적.
+    wheel_zoom: WheelZoom,
     /// Use another AI 창. 창이 열려 있는 동안만 있다.
     pub(crate) another_ai: Option<crate::another_ai::dialog::UseAnotherAiState>,
     /// 바꾸기를 보낸 뒤 결과를 기다리는 동안, 저장하지 않아 건너뛴 파일의 이름(결과 문장에 덧붙인다).
@@ -515,6 +519,7 @@ impl WorkWindow {
             notes: Vec::new(),
             note_input: None,
             quick_open: None,
+            wheel_zoom: WheelZoom::default(),
             another_ai: None,
             replace_skipped: Vec::new(),
             renaming: Vec::new(),
@@ -2459,6 +2464,11 @@ impl WorkWindow {
         }
     }
 
+    /// 열려 있는 메뉴·목록·패널·묻기 창이 키를 받는 중이라 배율 키가 듣지 않는 상태인지. `on_capture_key`에서 앱 단축키에 닿기 전에 갈라지는 조건들이다.
+    fn holds_zoom_keys(&self) -> bool {
+        self.menu.is_some() || self.usage_popup.is_some() || self.quick.open || self.overlay != Overlay::None
+    }
+
     /// 창 전체가 받는 키: 앱 단축키(탭 이동·분할·새 터미널·닫기·사이드바 접기)와 묻기 창의 Enter·Esc. 터미널보다 먼저 받는다.
     fn on_capture_key(
         &mut self,
@@ -2973,6 +2983,8 @@ impl Render for WorkWindow {
                     this.end_sidebar_drag(window, cx);
                 }),
             )
+            // 첫 자식이어야 다른 요소의 휠 처리기보다 먼저 받는다.
+            .child(wheel_zoom_catcher(cx.entity().downgrade()))
             .children(titlebar_view(window, "Paddock"))
             .child(div().flex_1().min_h_0().child(content))
             .children(self.tab_drag_overlay());
@@ -2995,6 +3007,25 @@ impl Render for WorkWindow {
             root = root.child(quick_panel(self, (f32::from(viewport.width), f32::from(viewport.height)), cx));
         }
         root
+    }
+}
+
+impl WheelZoomTarget for WorkWindow {
+    fn wheel_zoom(&mut self) -> &mut WheelZoom {
+        &mut self.wheel_zoom
+    }
+
+    fn zoom_by_wheel(
+        &mut self,
+        step: ZoomStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (preview, shortcut) = zoom_shortcuts(step);
+        // 배율 키와 같은 차례: PDF 탭이 활성이면 PDF 배율, 아니면 창 전체 배율.
+        if !self.holds_zoom_keys() && !self.run_preview_shortcut(Some(preview), window, cx) {
+            self.run_shortcut(shortcut, window, cx);
+        }
     }
 }
 

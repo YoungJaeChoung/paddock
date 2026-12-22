@@ -69,6 +69,7 @@ pub mod theme;
 pub mod unsaved;
 pub mod usage_model;
 pub mod usage_scopes;
+pub mod wheel_zoom;
 pub mod window_placement;
 pub mod window_point;
 pub mod word_occurrence;

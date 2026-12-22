@@ -23,6 +23,8 @@
 //! | 터미널 안 찾기       | Ctrl+Shift+H           | Cmd+F            |
 //! | 빠른 열기            | Ctrl+Shift+P           | Cmd+P            |
 //! | 화면 배율            | Ctrl+= · Ctrl+-        | Cmd+= · Cmd+-    |
+//!
+//! 화면 배율은 Ctrl+마우스 휠(위로 확대, 아래로 축소)로도 바꾼다. 이것만은 macOS에서도 Cmd가 아니라 Ctrl이다(규칙은 `wheel_zoom`).
 use crate::key_encoding::{KeyInput, ShortcutScheme, encode_key};
 
 /// 앱 단축키가 하는 일.

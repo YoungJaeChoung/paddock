@@ -64,6 +64,8 @@ pub mod titlebar;
 pub mod usage;
 #[cfg(feature = "gui")]
 pub mod view_bar;
+#[cfg(feature = "gui")]
+pub mod wheel_zoom;
 #[cfg(all(feature = "gui", feature = "automation"))]
 pub mod window_automation;
 #[cfg(feature = "gui")]
