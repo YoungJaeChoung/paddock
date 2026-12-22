@@ -139,7 +139,7 @@ pub fn folder_row(
         )
         .child(
             div()
-                // 호버 상태를 프레임 사이에 이어 가도록 행마다 겹치지 않는 id를 둔다.
+                // 배치를 바꾸는 호버 기억을 프레임 사이에 이어 가도록, 배치 호버를 가진 바깥 상자에 행마다 겹치지 않는 id를 둔다.
                 .id(("work-folder-actions", spec.index))
                 .flex_none()
                 .flex()
@@ -147,30 +147,38 @@ pub fn folder_row(
                 // 평소에는 자리를 차지하지 않아(absolute·invisible) 개수 글자가 오른쪽 끝에 붙고, 행에 마우스를 올리면 나타나며 개수 글자를 왼쪽으로 민다.
                 // 호버로 display를 바꾸면 안 된다: 그리기 준비와 그리기의 호버 판정이 어긋나면 준비 안 된 자식을 그리다 패닉한다.
                 // 평소에도 오른쪽 안쪽 여백 자리에 둔다: 배치 계산 때와 그릴 때의 호버 판정이 달라도 단추가 오른쪽에 그려진다.
+                // 배치는 늘 그려지는 바깥 상자에, 숨김·보임은 안쪽 상자에 건다: 숨긴 요소는 호버 기억을 고치는 처리기를 달지 않아,
+                // 한 상자에 같이 걸면 메뉴를 쓴 뒤 개수 글자가 왼쪽으로 밀린 채 남는다.
                 .absolute()
                 .right(zpx(sidebar::ROW_PADDING_RIGHT))
-                .invisible()
-                .group_hover("work-folder-row", |style| style.relative().right_0().visible())
-                .child(action_button(Icon::Add, "work-folder-add").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.open_new_terminal_menu(
-                            NewPlace::Folder(add_key.clone()),
-                            event.position,
-                            false,
-                            window,
-                            cx,
-                        );
-                    }),
-                ))
-                .child(action_button(Icon::Ellipsis, "work-folder-more").on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.open_menu(MenuKind::Folder(more_key.clone()), event.position, window, cx);
-                    }),
-                )),
+                .group_hover("work-folder-row", |style| style.relative().right_0())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .invisible()
+                        .group_hover("work-folder-row", |style| style.visible())
+                        .child(action_button(Icon::Add, "work-folder-add").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_new_terminal_menu(
+                                    NewPlace::Folder(add_key.clone()),
+                                    event.position,
+                                    false,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(action_button(Icon::Ellipsis, "work-folder-more").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_menu(MenuKind::Folder(more_key.clone()), event.position, window, cx);
+                            }),
+                        )),
+                ),
         )
         .on_mouse_down(
             MouseButton::Left,
