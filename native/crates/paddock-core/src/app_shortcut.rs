@@ -1,4 +1,4 @@
-//! 앱이 터미널보다 먼저 가로채는 단축키: 분할, 새 터미널, 탭 이동, 사이드바 접기, 폴더 검색, 터미널 안 찾기.
+//! 앱이 터미널보다 먼저 가로채는 단축키: 분할, 새 터미널, 탭 이동, 사이드바 접기, 폴더 검색, 터미널 안 찾기, 화면 배율.
 //!
 //! 이 키들은 셸·프로그램에 보내면 안 된다(예: Ctrl+Shift+C가 Ctrl+C로 나가 실행 중인 프로그램을 끊는다).
 //! 키 이름은 창 도구가 준 값 그대로다. 글자 키는 Shift가 눌려도 누른 키 자체의 이름(`shift`는 참)이다.
@@ -22,6 +22,7 @@
 //! | 폴더 검색            | Ctrl+Shift+F           | Cmd+Shift+F      |
 //! | 터미널 안 찾기       | Ctrl+Shift+H           | Cmd+F            |
 //! | 빠른 열기            | Ctrl+Shift+P           | Cmd+P            |
+//! | 화면 배율            | Ctrl+= · Ctrl+-        | Cmd+= · Cmd+-    |
 use crate::key_encoding::{KeyInput, ShortcutScheme, encode_key};
 
 /// 앱 단축키가 하는 일.
@@ -41,7 +42,7 @@ pub enum AppShortcut {
     LastTab,
     /// 탭 줄의 `index`번째(0부터) 탭으로 간다. 그 자리에 탭이 없으면 아무 일 없다(macOS의 Cmd+1~8).
     TabAt(usize),
-    /// 화면 배율(사이드바·탭·터미널 글꼴 전체)을 한 단계 키우거나 줄인다(macOS의 Cmd+= · Cmd+-). 설정의 화면 배율 단계와 같다.
+    /// 화면 배율(사이드바·탭·터미널 글꼴 전체)을 한 단계 키우거나 줄인다(Windows·Linux의 Ctrl+= · Ctrl+-, macOS의 Cmd+= · Cmd+-). 설정의 화면 배율 단계와 같다.
     /// 터미널 글꼴 크기만 바꾸면 사이드바가 그대로라, 브라우저·VS Code처럼 창 전체 배율을 바꾼다.
     ZoomIn,
     ZoomOut,
@@ -76,6 +77,9 @@ pub enum AppShortcut {
 /// | Ctrl    | Ctrl+Shift+T          | `NewTerminalHere`(네이티브 추가 키) |
 /// | Ctrl    | Ctrl+Shift+W          | `CloseActiveTab`(네이티브 추가 키) |
 /// | Ctrl    | Ctrl+C                | `None`                     |
+/// | Ctrl    | Ctrl+= · Ctrl++       | `ZoomIn`                   |
+/// | Ctrl    | Ctrl+-                | `ZoomOut`                  |
+/// | Ctrl    | Ctrl+Shift+-          | `None`(터미널로 `0x1f`)    |
 /// | Command | Cmd+T · Cmd+W         | `NewTerminalHere` · `CloseActiveTab` |
 /// | Command | Cmd+Shift+[ · Cmd+Shift+] | `PreviousTab` · `NextTab` |
 /// | Command | Cmd+2 · Cmd+9         | `TabAt(1)` · `LastTab`     |
@@ -107,6 +111,10 @@ fn ctrl_shortcut(input: &KeyInput<'_>) -> Option<AppShortcut> {
             ("f", true) => Some(AppShortcut::SearchInFolder),
             ("h", true) => Some(AppShortcut::FindInTerminal),
             ("p", true) => Some(AppShortcut::QuickOpen),
+            ("=" | "+", _) => Some(AppShortcut::ZoomIn),
+            // Ctrl+Shift+-는 가로채지 않는다: 셸·Claude Code의 되돌리기(`0x1f`)라 터미널로 보내야 한다.
+            // Windows는 이 키를 `_`(`shift` 거짓)로, Linux는 `-`+`shift` 참으로 넘기므로 `-`는 `shift`가 거짓일 때만 받는다.
+            ("-", false) => Some(AppShortcut::ZoomOut),
             _ => None,
         }
     } else {
@@ -239,7 +247,8 @@ pub fn file_shortcut(
     result
 }
 
-/// PDF 탭이 활성일 때만 앱이 가져가는 배율 키. 터미널이 활성이면 같은 키가 터미널 글꼴 크기(macOS Cmd+= · Cmd+-)나 셸로 가므로 `app_shortcut`에 넣지 않는다.
+/// PDF 탭이 활성일 때만 앱이 가져가는 배율 키. 터미널이 활성이면 같은 키가 창 전체 배율(`app_shortcut`)로 가고 Ctrl+0은 셸로 가므로, PDF 배율은 `app_shortcut`에 넣지 않고 따로 둔다.
+/// PDF 탭에서는 이 배율 키를 창 전체 배율보다 먼저 받는다.
 /// Windows·Linux는 Ctrl+=·Ctrl+-·Ctrl+0, macOS는 Cmd+=·Cmd+-·Cmd+0이다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewShortcut {
@@ -711,7 +720,34 @@ mod tests {
         assert_eq!(app_shortcut(&cmd("=", false), MAC), Some(AppShortcut::ZoomIn));
         assert_eq!(app_shortcut(&cmd("+", true), MAC), Some(AppShortcut::ZoomIn));
         assert_eq!(app_shortcut(&cmd("-", false), MAC), Some(AppShortcut::ZoomOut));
-        assert_eq!(app_shortcut(&press("=", true, false), ShortcutScheme::Ctrl), None);
+    }
+
+    #[test]
+    fn test_ctrl_plus_and_minus_zoom_the_window_and_leave_ctrl_shift_minus_to_the_terminal() {
+        let ctrl = ShortcutScheme::Ctrl;
+        let table = [
+            (press("=", true, false), AppShortcut::ZoomIn),
+            (press("+", true, true), AppShortcut::ZoomIn),
+            (press("+", true, false), AppShortcut::ZoomIn),
+            (press("-", true, false), AppShortcut::ZoomOut),
+        ];
+        for (input, expected) in table {
+            assert_eq!(app_shortcut(&input, ctrl), Some(expected), "{input:?}");
+            assert_eq!(terminal_key_bytes(&input, false, ctrl), None, "{input:?}");
+        }
+        // Ctrl+Shift+-의 두 형태: Windows의 `_`(shift 거짓)와 Linux의 `-`+shift.
+        for input in [press("_", true, false), press("-", true, true)] {
+            assert_eq!(app_shortcut(&input, ctrl), None, "{input:?}");
+            assert_eq!(terminal_key_bytes(&input, false, ctrl), Some(vec![0x1f]), "{input:?}");
+        }
+        let with_alt = KeyInput { alt: true, ..press("=", true, false) };
+        for input in [press("=", false, false), press("-", false, false), with_alt] {
+            assert_eq!(app_shortcut(&input, ctrl), None, "{input:?}");
+        }
+        // macOS의 Ctrl 조합은 터미널로 간다.
+        for input in [press("=", true, false), press("-", true, false)] {
+            assert_eq!(app_shortcut(&input, MAC), None, "{input:?}");
+        }
     }
 
     #[test]

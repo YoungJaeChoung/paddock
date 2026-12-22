@@ -560,6 +560,10 @@ impl DetachedWindow {
                         self.open_find(terminal, window, cx);
                     }
                 }
+                // 화면 배율은 모든 창에 같이 적용되는 설정이라 본 창을 앞으로 가져오지 않는다.
+                AppShortcut::ZoomIn | AppShortcut::ZoomOut => {
+                    self.with_main(cx, |work, main_window, main_cx| work.run_shortcut(shortcut, main_window, main_cx));
+                }
                 // 나머지 앱 단축키(새 터미널·분할·사이드바·탭 이동·검색·빠른 열기)는 본 창을 앞으로 가져와 본 창에서 실행한다.
                 other => {
                     self.with_main(cx, |work, main_window, main_cx| {
