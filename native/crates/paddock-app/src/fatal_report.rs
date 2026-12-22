@@ -21,7 +21,7 @@ pub fn install(show_dialog: bool) {
             sentence_of(&panic_message(info), info.location().map(|location| (location.file(), location.line())));
         app_log::event(&format!("fatal: {sentence}"));
         if show_dialog && std::thread::current().name() == Some("main") {
-            show_error_box(&sentence);
+            show_error_box_and_wait(&sentence);
         }
         previous(info);
     }));
@@ -62,17 +62,33 @@ pub fn sentence_of(
     sentence
 }
 
+/// 오류 창을 새 스레드에서 띄우고 닫힐 때까지 기다린다. 스레드를 만들지 못하면 창 없이 넘어간다(panic 훅 안에서는 panic할 수 없다).
+///
+/// 주 스레드에서 바로 띄우면 안 된다: 오류 창의 메시지 루프가 주 스레드에 밀린 작업을 실행하고, 그 작업이 panic한 코드가 쥔
+/// 앱 상태를 다시 빌리다 두 번째 panic이 나서 창을 읽기 전에 프로세스가 중단된다.
+fn show_error_box_and_wait(sentence: &str) {
+    let sentence = sentence.to_string();
+    let dialog = std::thread::Builder::new().name("fatal-dialog".to_string()).spawn(move || show_error_box(&sentence));
+    if let Ok(dialog) = dialog {
+        let _ = dialog.join();
+    }
+}
+
 /// Windows 오류 창을 띄운다. 창을 닫을 때까지 이 스레드가 멈춰 있다. 다른 운영체제에서는 아무것도 하지 않는다(콘솔이 있다).
 fn show_error_box(sentence: &str) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+        };
 
         let wide = |text: &str| text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
         let (text, caption) = (wide(sentence), wide("Paddock"));
+        // 소유 창은 두지 않는다(NULL): 주 스레드의 창은 그 스레드가 기다리는 동안 응답하지 않는다. 대신 다른 창 뒤에 숨지 않게 앞에 띄운다.
+        let style = MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
         // SAFETY: 두 버퍼는 NUL로 끝나고 호출이 끝날 때까지 살아 있다.
         unsafe {
-            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR);
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), style);
         }
     }
     #[cfg(not(windows))]
