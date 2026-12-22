@@ -4,6 +4,10 @@
 //! Homebrew나 `~/.local/bin`(claude 등)에 있는 프로그램을 앱이 직접 띄우는 명령(`bash -ic` 사용량 조회, git)과
 //! 앱이 데몬에 실어 보내는 새 터미널 환경이 찾지 못한다. 앱이 시작할 때 사용자의 로그인 셸을 한 번 띄워
 //! 그 셸이 만든 PATH를 읽어 앱 자신의 PATH로 쓴다. 터미널에서 띄운 앱은 이미 그 PATH를 물려받으므로 건드리지 않는다.
+//!
+//! launchd의 기본 환경에는 로케일 변수(`LC_ALL`·`LC_CTYPE`·`LANG`)도 없다. 그대로 두면 새 터미널의 프로그램이 부르는
+//! `pbcopy`가 C 로케일로 돌아, 한글 같은 비ASCII 글자가 섞인 글을 종료 코드 0으로 빈 내용으로 복사한다.
+//! 그래서 셋 다 없으면 문자 인코딩(`LC_CTYPE`)을 UTF-8로 정한다.
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -12,6 +16,9 @@ use std::time::Duration;
 
 /// 로그인 셸이 PATH를 알려 줄 때까지 기다리는 최대 시간. 넘으면 PATH를 바꾸지 않는다.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 로케일 변수가 하나도 없을 때 쓰는 `LC_CTYPE` 값. `LC_*`는 ssh 접속 너머의 서버로 넘어가기도 해서, 서버에도 흔히 있는 이름을 고른다.
+const FALLBACK_CTYPE: &str = "en_US.UTF-8";
 
 /// 셸 출력에서 PATH 값을 감싸는 표지. 셸 초기화 파일이 내는 다른 글과 섞이지 않게 한다.
 mod marker {
@@ -40,6 +47,40 @@ pub fn adopt_login_shell_path() {
             unsafe { std::env::set_var("PATH", merge_path(&login_path, current.as_deref())) };
         }
     }
+}
+
+/// 로케일 변수가 하나도 정해지지 않았으면 이 프로세스의 `LC_CTYPE`을 UTF-8로 정한다. 하나라도 있으면 그대로 둔다.
+///
+/// 환경 변수를 바꾸므로 다른 스레드가 환경을 읽기 전, 프로세스 맨 처음에 한 번만 부른다.
+pub fn ensure_utf8_ctype() {
+    let read = |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    let (lc_all, lc_ctype, lang) = (read("LC_ALL"), read("LC_CTYPE"), read("LANG"));
+    // `LANG`이 아니라 `LC_CTYPE`만 정한다: 메시지·날짜의 언어는 바꾸지 않고 문자 인코딩만 정하면 된다.
+    if let Some(ctype) = missing_ctype(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref()) {
+        // SAFETY: 호출자가 다른 스레드가 생기기 전에 부르므로 환경을 동시에 읽는 쪽이 없다.
+        unsafe { std::env::set_var("LC_CTYPE", ctype) };
+    }
+}
+
+/// 세 로케일 변수의 값을 보고 새로 정할 `LC_CTYPE` 값을 고른다. 정할 필요가 없으면 None이다.
+/// 빈 값은 없는 것으로 본다.
+///
+/// Examples
+/// --------
+/// | LC_ALL        | LC_CTYPE      | LANG          | 결과                  |
+/// |---------------|---------------|---------------|-----------------------|
+/// | (없음)        | (없음)        | (없음)        | `Some("en_US.UTF-8")` |
+/// | (빈 값)       | (빈 값)       | (빈 값)       | `Some("en_US.UTF-8")` |
+/// | `C`           | (없음)        | (없음)        | None                  |
+/// | (없음)        | `UTF-8`       | (없음)        | None                  |
+/// | (없음)        | (없음)        | `ko_KR.UTF-8` | None                  |
+fn missing_ctype(
+    lc_all: Option<&str>,
+    lc_ctype: Option<&str>,
+    lang: Option<&str>,
+) -> Option<&'static str> {
+    let unset = [lc_all, lc_ctype, lang].iter().all(|value| value.unwrap_or("").is_empty());
+    unset.then_some(FALLBACK_CTYPE)
 }
 
 /// 로그인 셸(`-l`)을 대화형(`-i`)으로 띄워 그 셸의 PATH를 읽는다. `.zprofile`뿐 아니라 `.zshrc`에서 PATH를 잡는 사용자도 있어서 둘 다 읽게 한다.
@@ -138,6 +179,37 @@ mod tests {
         assert_eq!(marked_path("welcome\n"), None);
         assert_eq!(marked_path("__PADDOCK_PATH_BEGIN__\n\n__PADDOCK_PATH_END__\n"), None);
         assert_eq!(marked_path("__PADDOCK_PATH_BEGIN__\n/a\n"), None);
+    }
+
+    #[test]
+    fn test_missing_ctype_is_chosen_only_when_no_locale_variable_has_a_value() {
+        assert_eq!(missing_ctype(None, None, None), Some(FALLBACK_CTYPE));
+        assert_eq!(missing_ctype(Some(""), Some(""), Some("")), Some(FALLBACK_CTYPE));
+        assert_eq!(missing_ctype(Some("C"), None, None), None);
+        assert_eq!(missing_ctype(None, Some("UTF-8"), None), None);
+        assert_eq!(missing_ctype(None, None, Some("ko_KR.UTF-8")), None);
+    }
+
+    /// 일반 클립보드는 사용자의 것이라 건드리지 않고, 글자 모양 설정용 보드(`ruler`)를 빌려 확인한 뒤 비운다.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_pbcopy_keeps_korean_text_with_the_chosen_ctype() {
+        use std::io::Write;
+
+        let pasteboard = |program: &str| {
+            let mut command = Command::new(program);
+            command.args(["-pboard", "ruler"]).env_remove("LC_ALL").env_remove("LANG").env("LC_CTYPE", FALLBACK_CTYPE);
+            command
+        };
+        let copy = |text: &str| {
+            let mut child = pasteboard("/usr/bin/pbcopy").stdin(Stdio::piped()).spawn().expect("pbcopy starts");
+            child.stdin.take().expect("piped stdin").write_all(text.as_bytes()).expect("pbcopy reads the text");
+            assert!(child.wait().expect("pbcopy ends").success());
+        };
+        copy("안녕");
+        let pasted = pasteboard("/usr/bin/pbpaste").output().expect("pbpaste runs");
+        copy("");
+        assert_eq!(String::from_utf8_lossy(&pasted.stdout), "안녕");
     }
 
     #[test]
