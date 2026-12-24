@@ -5,6 +5,7 @@
 
 pub mod context;
 pub mod dialog_model;
+pub mod fork_runner;
 pub mod held;
 pub mod link;
 pub mod read;
