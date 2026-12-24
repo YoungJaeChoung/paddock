@@ -1,6 +1,8 @@
 //! 비차단 선제 감시(Watchdog) 상태 기계: 변화 감지, 예산 상한, 연속 실패 알림, 자기 반응 루프 방지.
 //!
 //! 시간과 프로세스를 모른다. 현재 시각(`now_secs`)과 작업 스냅샷 지문(`fingerprint`)을 받아 실행 여부와 결과를 판정한다.
+use crate::agent_account::Runtime;
+
 use super::fork::CheckVerdict;
 
 /// 연속 실패 시 감시를 일시정지하고 사용자에게 알리는 기본 횟수.
@@ -48,6 +50,14 @@ pub enum WatchdogAction {
 pub struct WatchdogState {
     pub origin_terminal: u32,
     pub reviewer_terminal: Option<u32>,
+    /// `reviewer_terminal`이 없거나 닫혔을 때 새 세션으로 fallback할 감수자 도구(`claude`·`agy`·`codex`).
+    pub reviewer_provider: String,
+    /// 새 세션 fallback 시 쓸 계정 설정 폴더(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`--gemini_dir`).
+    pub reviewer_config_dir: Option<String>,
+    /// 감수자 실행 환경(`Native`·`Wsl`).
+    pub reviewer_runtime: Runtime,
+    /// WSL 배포판 이름.
+    pub reviewer_wsl_distribution: Option<String>,
     pub criteria: String,
     pub config: WatchdogConfig,
     pub checks_done: usize,
@@ -63,6 +73,10 @@ impl WatchdogState {
     pub fn new(
         origin_terminal: u32,
         reviewer_terminal: Option<u32>,
+        reviewer_provider: String,
+        reviewer_config_dir: Option<String>,
+        reviewer_runtime: Runtime,
+        reviewer_wsl_distribution: Option<String>,
         criteria: String,
         initial_fingerprint: u64,
         config: WatchdogConfig,
@@ -70,6 +84,10 @@ impl WatchdogState {
         Self {
             origin_terminal,
             reviewer_terminal,
+            reviewer_provider,
+            reviewer_config_dir,
+            reviewer_runtime,
+            reviewer_wsl_distribution,
             criteria,
             config,
             checks_done: 0,
@@ -193,6 +211,10 @@ mod tests {
         WatchdogState::new(
             1,
             Some(2),
+            "claude".to_string(),
+            None,
+            Runtime::Native,
+            None,
             "check data leakage".to_string(),
             100,
             WatchdogConfig {

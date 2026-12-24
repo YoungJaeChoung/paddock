@@ -208,6 +208,7 @@ impl WorkWindow {
     ) {
         self.held.move_terminal(old, new);
         self.links.move_terminal(old, new);
+        self.watchdogs.move_terminal(old, new);
         if let Some(notice) = &mut self.placed_notice {
             notice.move_terminal(old, new);
         }

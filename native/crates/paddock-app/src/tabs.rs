@@ -1072,6 +1072,7 @@ pub fn tab_bar(
                 .children(editor_active.then(|| external_editor_action(cx)))
                 .children(crate::another_ai::tab_button::back_button(window_view, cx))
                 .children(crate::another_ai::tab_button::held_buttons(window_view, cx))
+                .children(crate::another_ai::tab_button::watchdog_buttons(window_view, cx))
                 .children(crate::another_ai::tab_button::use_another_ai_button(window_view, cx))
                 .child(account_picker_button(window_view, cx))
                 // 계정 → Markdown 보기 → 가지 → 아래 → 옆 순서(Electron과 같다).

@@ -161,3 +161,75 @@ pub fn held_buttons(
             )
     })
 }
+
+/// 지금 보는 터미널에 선제 감시(Auto-check)가 켜져 있을 때의 단추:
+/// 미승인 지적(`pending_issue`)이 있으면 `Send issue` + `Dismiss`, 평소에는 `Auto-check X/Y ×`를 보인다.
+pub fn watchdog_buttons(
+    window_view: &WorkWindow,
+    cx: &mut Context<WorkWindow>,
+) -> Option<Div> {
+    let id = window_view.focused_terminal()?;
+    let wd = window_view.watchdogs.get(id)?;
+    let accent = hsla(colors().accent);
+    let make_btn = |name: &'static str| {
+        div()
+            .id(name)
+            .flex_none()
+            .h(zpx(account_picker::HEIGHT))
+            .mb(zpx(tab::ADD_MARGIN_BOTTOM))
+            .px(zpx(account_picker::PADDING_X))
+            .flex()
+            .items_center()
+            .rounded(zpx(account_picker::RADIUS))
+            .text_size(zpx(account_picker::TEXT_SIZE))
+            .border_1()
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(colors().hover_bg)))
+    };
+    if let Some(issue) = &wd.pending_issue {
+        let send = make_btn("watchdog-send-issue")
+            .border_color(accent)
+            .text_color(accent)
+            .tooltip(crate::usage::bar::tooltip(issue.clone()))
+            .child("Send issue")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    this.send_watchdog_issue(id, cx)
+                }),
+            );
+        let dismiss = make_btn("watchdog-dismiss-issue")
+            .border_color(hsla(colors().control_border))
+            .text_color(hsla(colors().fg_muted))
+            .tooltip(crate::usage::bar::tooltip("Dismiss this issue and resume Auto-check".to_string()))
+            .child("Dismiss")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    this.dismiss_watchdog_issue(id, cx)
+                }),
+            );
+        Some(div().flex_none().flex().flex_row().items_center().gap(zpx(4.0)).child(send).child(dismiss))
+    } else {
+        let label = if wd.is_running {
+            format!("Auto-check ({}/{}\u{2026}) \u{00d7}", wd.checks_done, wd.config.max_checks)
+        } else {
+            format!("Auto-check ({}/{}) \u{00d7}", wd.checks_done, wd.config.max_checks)
+        };
+        let stop = make_btn("watchdog-stop")
+            .border_color(hsla(colors().control_border))
+            .text_color(hsla(colors().fg_muted))
+            .tooltip(crate::usage::bar::tooltip("Click to stop Auto-check".to_string()))
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    this.stop_watchdog(id, cx)
+                }),
+            );
+        Some(div().flex_none().flex().flex_row().items_center().child(stop))
+    }
+}

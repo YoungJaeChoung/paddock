@@ -8,9 +8,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use paddock_core::another_ai::fork::{CheckVerdict, ForkTarget, build_fork_plan, parse_verdict};
+use paddock_core::agent_account::Runtime;
+use paddock_core::another_ai::fork::{
+    CheckVerdict, ForkTarget, build_fork_plan, extract_response_text, parse_verdict,
+};
 
 use crate::usage::child::{OutputChunk, RUNNING, kill_process, spawn, spawn_line_reader};
+use crate::usage::wsl;
 
 /// 표준 출력 읽기 상한(2 MiB).
 const N_OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
@@ -19,7 +23,15 @@ const STALE_FORK_DIR_AGE: Duration = Duration::from_secs(3600);
 /// `agy` DB 복사 시 torn read를 피하기 위한 최대 재시도 횟수.
 const MAX_SNAPSHOT_RETRIES: usize = 2;
 
-/// Fork 실행 결과.
+/// Fork 원문 실행 결과(자유 의견 질문·킥오프 생성용).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkRawResult {
+    pub text: String,
+    pub is_forked: bool,
+    pub elapsed_ms: u64,
+}
+
+/// Fork 감수 실행 결과(구조화 판정용).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkRunResult {
     pub verdict: CheckVerdict,
@@ -141,6 +153,10 @@ fn prepare_agy_isolated_dir(
     fs::create_dir_all(dst_data.join("brain")).map_err(|e| e.to_string())?;
     set_mode(&dst_data, 0o700);
 
+    let token_src = src_data.join("antigravity-oauth-token");
+    if !token_src.is_file() {
+        return Err(format!("agy auth token not found at {}", token_src.display()));
+    }
     for name in ["antigravity-oauth-token", "settings.json", "installation_id"] {
         let src = src_data.join(name);
         if src.is_file() {
@@ -150,6 +166,9 @@ fn prepare_agy_isolated_dir(
 
     if let Some(id) = session_id {
         let src_db = src_data.join("conversations").join(format!("{id}.db"));
+        if !src_db.is_file() {
+            return Err(format!("agy conversation db not found at {}", src_db.display()));
+        }
         let src_wal = src_data.join("conversations").join(format!("{id}.db-wal"));
         let dst_db = dst_data.join("conversations").join(format!("{id}.db"));
         let dst_wal = dst_data.join("conversations").join(format!("{id}.db-wal"));
@@ -184,22 +203,17 @@ fn prepare_agy_isolated_dir(
     Ok(guard)
 }
 
-/// 읽기 전용 Fork 감수를 실행하고 구조화 판정(`CheckVerdict`)을 돌려준다.
-pub fn run_fork_check(
+/// 읽기 전용 Fork를 실행해 모델의 원문 응답 텍스트를 돌려준다(자유 의견 질문·킥오프 기준 생성용).
+pub fn run_fork_raw(
     target: &ForkTarget,
     prompt: &str,
     timeout: Duration,
-) -> Result<ForkRunResult, String> {
+) -> Result<ForkRawResult, String> {
     let started = Instant::now();
     let mut effective_target = target.clone();
     let _guard = if target.provider == "agy" && target.isolated_dir.is_none() {
         let root = fork_tmp_root().ok_or_else(|| "HOME directory is not set".to_string())?;
-        let source = target
-            .config_dir
-            .as_deref()
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".gemini")))
-            .ok_or_else(|| "agy gemini_dir not found".to_string())?;
+        let source = resolve_agy_source_dir(target)?;
         let guard = prepare_agy_isolated_dir(&root, &source, target.session_id.as_deref())?;
         effective_target.isolated_dir = Some(guard.path.to_string_lossy().into_owned());
         Some(guard)
@@ -275,13 +289,63 @@ pub fn run_fork_check(
     if too_large {
         return Err(format!("{} fork check output exceeded limit", target.provider));
     }
-    if !exit_ok && raw.trim().is_empty() {
-        return Err(format!("{} fork check exited with error", target.provider));
+    if !exit_ok {
+        let detail = extract_response_text(&raw).unwrap_or_else(|e| e);
+        let msg = if detail.trim().is_empty() {
+            format!("{} fork check exited with error", target.provider)
+        } else {
+            format!("{} fork check failed: {}", target.provider, detail.chars().take(160).collect::<String>())
+        };
+        return Err(msg);
     }
-    Ok(ForkRunResult {
-        verdict: parse_verdict(&raw),
+    let text = extract_response_text(&raw)?;
+    Ok(ForkRawResult {
+        text,
         is_forked: plan.is_forked,
         elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+/// `agy` 원본 `--gemini_dir`의 로컬 접근 경로를 해석한다(WSL이면 `mapping.to_local`로 변환).
+fn resolve_agy_source_dir(target: &ForkTarget) -> Result<PathBuf, String> {
+    if target.runtime == Runtime::Wsl {
+        let (_, mapping) = wsl::mapping_of(target.wsl_distribution.as_deref())
+            .ok_or_else(|| "WSL mapping not found for agy fork".to_string())?;
+        let linux_dir = target
+            .config_dir
+            .clone()
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| format!("{}/.gemini", mapping.linux_home.trim_end_matches('/')));
+        let local = mapping
+            .to_local(&linux_dir)
+            .ok_or_else(|| format!("could not map WSL agy dir {linux_dir}"))?;
+        Ok(PathBuf::from(local))
+    } else {
+        target
+            .config_dir
+            .as_deref()
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|h| PathBuf::from(h).join(".gemini"))
+            })
+            .ok_or_else(|| "agy gemini_dir not found".to_string())
+    }
+}
+
+/// 읽기 전용 Fork 감수를 실행하고 구조화 판정(`CheckVerdict`)을 돌려준다.
+pub fn run_fork_check(
+    target: &ForkTarget,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<ForkRunResult, String> {
+    let raw = run_fork_raw(target, prompt, timeout)?;
+    Ok(ForkRunResult {
+        verdict: parse_verdict(&raw.text),
+        is_forked: raw.is_forked,
+        elapsed_ms: raw.elapsed_ms,
     })
 }
 

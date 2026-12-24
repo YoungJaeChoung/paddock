@@ -3,8 +3,10 @@
 //! 프로세스·파일·시간을 모른다. 명령 인자 구성, 캐시 만료 fallback 판정, 구조화 비판 프롬프트와 결과 파싱만 맡는다.
 use serde::Deserialize;
 
+use crate::agent_account::Runtime;
 use crate::agent_resume::is_session_id;
 use crate::codex_usage::Invocation;
+use crate::paste_paths::to_wsl_path;
 
 /// `agy -p <prompt>` 명령줄 인자 길이 안전 상한(Windows 32K자 제한 방어).
 pub const AGY_MAX_PROMPT_CHARS: usize = 16_000;
@@ -26,6 +28,10 @@ pub struct ForkTarget {
     pub isolated_dir: Option<String>,
     /// 실행 작업 폴더.
     pub cwd: Option<String>,
+    /// 실행 환경(`Native` 또는 `Wsl`).
+    pub runtime: Runtime,
+    /// WSL 배포판 이름(비면 기본 배포판).
+    pub wsl_distribution: Option<String>,
     /// 대상 세션이 마지막으로 갱신된 뒤 지난 시간(초). 모르면 None.
     pub session_age_secs: Option<u64>,
 }
@@ -78,9 +84,19 @@ pub fn is_stale_for_fork(
 /// - `claude`·`codex`: 명령줄 길이 제한과 프로세스 목록 노출을 피하기 위해 프롬프트를 `stdin`으로 넘긴다(`prompt_via_stdin = true`).
 ///   `claude`는 `--tools ""`·`--strict-mcp-config`로 도구·MCP 실행을 원천 차단한다.
 /// - `agy`: `-p`가 값을 필수로 받으므로 `--resume <id>`를 앞에 두고 `-p <prompt>`를 마지막에 둔다(`prompt_via_stdin = false`).
+/// - `Runtime::Wsl`: `~/.local/bin`·`nvm` PATH를 로드하도록 `wsl.exe --exec /bin/bash -ic 'exec "$@"' paddock-fork ...`로 감싼다.
 pub fn build_fork_plan(
     target: &ForkTarget,
     prompt: &str,
+) -> Result<ForkPlan, ForkError> {
+    build_fork_plan_for(target, prompt, cfg!(windows))
+}
+
+/// 호스트 OS(`host_is_windows`)를 명시해 테스트 가능한 읽기 전용 Fork 실행 계획을 만든다.
+pub fn build_fork_plan_for(
+    target: &ForkTarget,
+    prompt: &str,
+    host_is_windows: bool,
 ) -> Result<ForkPlan, ForkError> {
     let session = match target.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(id) if is_session_id(id) => Some(id),
@@ -89,7 +105,7 @@ pub fn build_fork_plan(
     };
     let use_fork = session.is_some() && !is_stale_for_fork(&target.provider, target.session_age_secs);
 
-    match target.provider.as_str() {
+    let (program, args, env_set, prompt_via_stdin) = match target.provider.as_str() {
         "claude" => {
             let mut args = vec![
                 "--no-session-persistence".to_string(),
@@ -111,19 +127,7 @@ pub fn build_fork_plan(
             if let Some(dir) = target.config_dir.as_deref().filter(|d| !d.is_empty()) {
                 env_set.push(("CLAUDE_CONFIG_DIR".to_string(), dir.to_string()));
             }
-            Ok(ForkPlan {
-                invocation: Invocation {
-                    program: "claude".to_string(),
-                    args,
-                    cwd: target.cwd.clone(),
-                    env_set,
-                    env_remove: Vec::new(),
-                    own_process_group: !cfg!(windows),
-                    kill_tree: cfg!(windows),
-                },
-                is_forked: use_fork,
-                prompt_via_stdin: true,
-            })
+            ("claude".to_string(), args, env_set, true)
         }
         "agy" => {
             let isolated = target
@@ -131,9 +135,11 @@ pub fn build_fork_plan(
                 .as_deref()
                 .filter(|d| !d.is_empty())
                 .ok_or(ForkError::MissingIsolatedDir)?;
+            let effective_isolated =
+                if target.runtime == Runtime::Wsl { to_wsl_path(isolated) } else { isolated.to_string() };
             let mut args = vec![
                 "--no-server".to_string(),
-                format!("--gemini_dir={isolated}"),
+                format!("--gemini_dir={effective_isolated}"),
                 "--mode".to_string(),
                 "plan".to_string(),
                 "--print-timeout".to_string(),
@@ -154,19 +160,7 @@ pub fn build_fork_plan(
             };
             args.push("-p".to_string());
             args.push(safe_prompt);
-            Ok(ForkPlan {
-                invocation: Invocation {
-                    program: "agy".to_string(),
-                    args,
-                    cwd: target.cwd.clone(),
-                    env_set: Vec::new(),
-                    env_remove: Vec::new(),
-                    own_process_group: !cfg!(windows),
-                    kill_tree: cfg!(windows),
-                },
-                is_forked: use_fork,
-                prompt_via_stdin: false,
-            })
+            ("agy".to_string(), args, Vec::new(), false)
         }
         "codex" => {
             let mut args = vec!["exec".to_string()];
@@ -186,22 +180,61 @@ pub fn build_fork_plan(
             if let Some(dir) = target.config_dir.as_deref().filter(|d| !d.is_empty()) {
                 env_set.push(("CODEX_HOME".to_string(), dir.to_string()));
             }
-            Ok(ForkPlan {
-                invocation: Invocation {
-                    program: "codex".to_string(),
-                    args,
-                    cwd: target.cwd.clone(),
-                    env_set,
-                    env_remove: Vec::new(),
-                    own_process_group: !cfg!(windows),
-                    kill_tree: cfg!(windows),
-                },
-                is_forked: use_fork,
-                prompt_via_stdin: true,
-            })
+            // Windows 네이티브에서 npm 전역 설치 codex는 확장자 `.cmd`가 필요하다.
+            let prog = if host_is_windows && target.runtime == Runtime::Native { "codex.cmd" } else { "codex" };
+            (prog.to_string(), args, env_set, true)
         }
-        other => Err(ForkError::UnsupportedProvider(other.to_string())),
-    }
+        other => return Err(ForkError::UnsupportedProvider(other.to_string())),
+    };
+
+    let invocation = if target.runtime == Runtime::Wsl {
+        // WSL은 ~/.local/bin·nvm PATH를 로드하도록 `/bin/bash -ic 'exec "$@"'`를 거치고 인자는 위치 인자로 안전 전달한다.
+        let mut wsl_args = Vec::new();
+        if let Some(dist) = target.wsl_distribution.as_deref().filter(|d| !d.is_empty()) {
+            wsl_args.push("--distribution".to_string());
+            wsl_args.push(dist.to_string());
+        }
+        if let Some(cwd) = target.cwd.as_deref().filter(|c| !c.is_empty()) {
+            wsl_args.push("--cd".to_string());
+            wsl_args.push(to_wsl_path(cwd));
+        }
+        wsl_args.extend([
+            "--exec".to_string(),
+            "/bin/bash".to_string(),
+            "-ic".to_string(),
+            "exec \"$@\"".to_string(),
+            "paddock-fork".to_string(),
+        ]);
+        if !env_set.is_empty() {
+            wsl_args.push("env".to_string());
+            for (k, v) in &env_set {
+                wsl_args.push(format!("{k}={}", to_wsl_path(v)));
+            }
+        }
+        wsl_args.push(program);
+        wsl_args.extend(args);
+        Invocation {
+            program: "wsl.exe".to_string(),
+            args: wsl_args,
+            cwd: None,
+            env_set: Vec::new(),
+            env_remove: Vec::new(),
+            own_process_group: false,
+            kill_tree: true,
+        }
+    } else {
+        Invocation {
+            program,
+            args,
+            cwd: target.cwd.clone(),
+            env_set,
+            env_remove: Vec::new(),
+            own_process_group: !host_is_windows,
+            kill_tree: host_is_windows,
+        }
+    };
+
+    Ok(ForkPlan { invocation, is_forked: use_fork, prompt_via_stdin })
 }
 
 /// 블록 경계를 깨는 닫는 태그를 무력화한다(프롬프트 인젝션 방어).
@@ -275,6 +308,27 @@ struct RawVerdict {
 #[derive(Deserialize)]
 struct ClaudeJsonEnvelope {
     result: String,
+    #[serde(default)]
+    is_error: bool,
+}
+
+/// CLI 원시 출력에서 본문 텍스트를 꺼낸다. Claude `--output-format json` 래퍼의 `is_error: true`는 오류로 거른다.
+pub fn extract_response_text(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if let Some(env) = trimmed
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<ClaudeJsonEnvelope>(line.trim()).ok())
+    {
+        if env.is_error {
+            return Err(sanitize_reason(&env.result));
+        }
+        return Ok(env.result);
+    }
+    Ok(trimmed.to_string())
 }
 
 /// CLI 원시 출력에서 `CheckVerdict`를 추출한다.
@@ -282,18 +336,13 @@ struct ClaudeJsonEnvelope {
 /// Claude의 `--output-format json` 래퍼(`{"result": "..."}`)와 마크다운 코드펜스를 벗겨내고
 /// 마지막 JSON 객체에서 `status`·`reason`을 읽는다.
 pub fn parse_verdict(raw: &str) -> CheckVerdict {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let inner = match extract_response_text(raw) {
+        Ok(text) => text,
+        Err(err) => return CheckVerdict::Unparseable { raw: err },
+    };
+    if inner.trim().is_empty() {
         return CheckVerdict::Unparseable { raw: String::new() };
     }
-    // Claude JSON 래퍼이면 `result` 필드를 꺼내 안쪽 텍스트를 파싱한다.
-    let inner = trimmed
-        .lines()
-        .rev()
-        .find_map(|line| serde_json::from_str::<ClaudeJsonEnvelope>(line.trim()).ok())
-        .map(|env| env.result)
-        .unwrap_or_else(|| trimmed.to_string());
-
     if let Some(verdict) = parse_verdict_json(&inner) {
         return verdict;
     }
@@ -368,6 +417,8 @@ mod tests {
             config_dir: Some("/cfg".to_string()),
             isolated_dir: Some("/iso".to_string()),
             cwd: Some("/repo".to_string()),
+            runtime: Runtime::Native,
+            wsl_distribution: None,
             session_age_secs: Some(120),
         }
     }
@@ -449,5 +500,43 @@ mod tests {
             CheckVerdict::Ok { reason: "looks fine".to_string() }
         );
         assert!(matches!(parse_verdict("Authentication failed"), CheckVerdict::Unparseable { .. }));
+        assert!(extract_response_text(r#"{"is_error":true,"result":"rate limit exceeded"}"#).is_err());
+    }
+
+    #[test]
+    fn test_wsl_target_wraps_command_with_interactive_bash_and_converts_agy_path() {
+        let sid = "1784f0d7-7a2a-4b3d-a92a-771d846f54f8";
+        let mut t = target("claude", Some(sid));
+        t.runtime = Runtime::Wsl;
+        t.wsl_distribution = Some("Ubuntu".to_string());
+        t.cwd = Some("C:\\repo".to_string());
+        let plan = build_fork_plan_for(&t, "q", true).unwrap();
+        assert_eq!(plan.invocation.program, "wsl.exe");
+        assert_eq!(
+            &plan.invocation.args[0..11],
+            [
+                "--distribution",
+                "Ubuntu",
+                "--cd",
+                "/mnt/c/repo",
+                "--exec",
+                "/bin/bash",
+                "-ic",
+                "exec \"$@\"",
+                "paddock-fork",
+                "env",
+                "CLAUDE_CONFIG_DIR=/cfg",
+            ]
+        );
+        assert_eq!(plan.invocation.args[11], "claude");
+
+        let mut agy_wsl = target("agy", Some(sid));
+        agy_wsl.runtime = Runtime::Wsl;
+        agy_wsl.isolated_dir = Some("C:\\Users\\me\\.paddock\\fork-tmp\\agy-1".to_string());
+        let agy_plan = build_fork_plan_for(&agy_wsl, "q", true).unwrap();
+        assert!(agy_plan.invocation.args.contains(&"--gemini_dir=/mnt/c/Users/me/.paddock/fork-tmp/agy-1".to_string()));
+
+        let codex_win = build_fork_plan_for(&target("codex", Some(sid)), "q", true).unwrap();
+        assert_eq!(codex_win.invocation.program, "codex.cmd");
     }
 }

@@ -10,6 +10,7 @@ pub mod held;
 pub mod link;
 pub mod read;
 pub mod store;
+pub mod watchdogs;
 
 #[cfg(feature = "gui")]
 pub mod actions;
@@ -23,3 +24,5 @@ pub mod link_actions;
 pub mod tab_button;
 #[cfg(feature = "gui")]
 pub mod terminal_actions;
+#[cfg(feature = "gui")]
+pub mod watchdog_actions;

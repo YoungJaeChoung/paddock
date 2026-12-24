@@ -102,8 +102,10 @@ impl WorkWindow {
         let is_busy = !is_resting(&agent_now_of(&state));
         let opinion_input = self.new_another_ai_input(Task::Opinion, window, cx);
         let handover_input = self.new_another_ai_input(Task::Handover, window, cx);
+        let auto_check_input = self.new_another_ai_input(Task::AutoCheck, window, cx);
         let token = opinion_input.clone();
         let mut model = DialogModel::new(origin.clone(), selection, is_busy);
+        model.set_open_tabs(self.open_ai_tabs_except(id));
         if folder.is_empty() {
             // 폴더를 모르면 git 변경을 읽을 곳이 없다.
             model.on_git(None);
@@ -113,6 +115,7 @@ impl WorkWindow {
             model,
             opinion_input: opinion_input.clone(),
             handover_input,
+            auto_check_input,
             list: None,
             list_scroll: ScrollHandle::new(),
             is_sending: false,
@@ -648,7 +651,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(dialog) = &mut self.another_ai {
-            for task in [Task::Opinion, Task::Handover] {
+            for task in [Task::Opinion, Task::Handover, Task::AutoCheck] {
                 let text = dialog.input_of(task).read(cx).value().to_string();
                 dialog.model.set_text(task, text);
             }
@@ -737,6 +740,14 @@ impl WorkWindow {
             }
             Start::Opinion { target, text, link } => {
                 self.send_to_target(outgoing(target, text, HeldKind::Question, Some(link)), window, cx)
+            }
+            Start::ForkOpinion { open_tab, text } => {
+                self.close_another_ai(&token, window, cx);
+                self.start_fork_opinion(origin, open_tab, text, folder, cx);
+            }
+            Start::AutoCheck { open_tab, target, criteria } => {
+                self.close_another_ai(&token, window, cx);
+                self.start_auto_check(origin, open_tab, target, criteria, folder, cx);
             }
         }
     }

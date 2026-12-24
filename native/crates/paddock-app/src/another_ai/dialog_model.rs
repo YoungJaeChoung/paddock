@@ -36,7 +36,7 @@ pub mod label {
     pub const NO_FOLDER: &str = "Paddock does not know this terminal's folder yet. Only Continue works now.";
 }
 
-/// 창에서 고르는 두 일. 일마다 글 칸의 이름과 기본 글, 보낼 곳을 보이는 방식이 다르다.
+/// 창에서 고르는 세 일. 일마다 글 칸의 이름과 기본 글, 보낼 곳을 보이는 방식이 다르다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Task {
     /// 다른 AI에게 의견을 묻고 답을 원래 터미널로 돌려받는다.
@@ -44,6 +44,8 @@ pub enum Task {
     Opinion,
     /// 하던 일을 다른 AI나 다른 계정이 이어서 한다.
     Handover,
+    /// 작업자 터미널을 멈추지 않고 뒤에서 주기적으로 이상 여부를 감수한다.
+    AutoCheck,
 }
 
 impl Task {
@@ -52,6 +54,7 @@ impl Task {
         match self {
             Self::Opinion => "Ask for an opinion",
             Self::Handover => "Hand over the work",
+            Self::AutoCheck => "Auto-check",
         }
     }
 
@@ -63,6 +66,7 @@ impl Task {
         match self {
             Self::Opinion => format!("The answer comes back to {}", origin_tool.unwrap_or("this terminal")),
             Self::Handover => "Another AI or account continues".to_string(),
+            Self::AutoCheck => "Watch in the background without stopping work".to_string(),
         }
     }
 
@@ -71,6 +75,7 @@ impl Task {
         match self {
             Self::Opinion => "Question for the other AI",
             Self::Handover => "What should it do next?",
+            Self::AutoCheck => "What to check (optional — blank auto-generates)",
         }
     }
 
@@ -79,6 +84,7 @@ impl Task {
         match self {
             Self::Opinion => CheckKind::DEFAULT_QUESTION,
             Self::Handover => "Continue this work from here.",
+            Self::AutoCheck => "",
         }
     }
 
@@ -87,7 +93,25 @@ impl Task {
         match self {
             Self::Opinion => label::NO_QUESTION,
             Self::Handover => label::NO_NEXT_STEP,
+            Self::AutoCheck => "",
         }
+    }
+}
+
+/// 이미 열려 있는 다른 AI 터미널 탭(원본 무영향 읽기 전용 Fork 대상).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenTab {
+    pub terminal_id: u32,
+    pub name: String,
+    pub provider: String,
+    pub account_label: String,
+    pub is_resting: bool,
+}
+
+impl OpenTab {
+    /// 목록과 선택에서 계정 키와 겹치지 않도록 쓰는 고유 키.
+    pub fn key(&self) -> String {
+        format!("open:{}", self.terminal_id)
     }
 }
 
@@ -470,6 +494,8 @@ pub struct RowView {
     pub can_pick: bool,
     /// 같은 대화를 다른 계정으로 이어 열 수 있는 행이다(일 넘기기에서만 뜻이 있다).
     pub is_continue: bool,
+    /// 열려 있는 기존 탭을 읽기 전용 Fork로 고른 행이면 그 터미널 ID다.
+    pub open_terminal_id: Option<u32>,
 }
 
 /// 시작 단추의 상태와 막힌 이유.
@@ -515,10 +541,18 @@ pub struct LinkSeed {
 pub enum Start {
     /// 대상 터미널에 의견을 묻는 글을 놓고, 답을 기다린다.
     Opinion { target: Target, text: String, link: LinkSeed },
+    /// 열려 있는 기존 탭의 맥락을 원본 무영향 읽기 전용 Fork로 1회 질문한다.
+    ForkOpinion { open_tab: OpenTab, text: String },
     /// 대상 터미널에 일을 넘기는 글을 놓는다.
     Handover { target: Target, text: String },
     /// 같은 대화를 대상 계정으로 이어 연다.
     Continue { target: Target },
+    /// 비차단 선제 감시(Watchdog)를 시작한다. `criteria`가 None이면 감수자가 1회 자동 생성한다.
+    AutoCheck {
+        open_tab: Option<OpenTab>,
+        target: Option<Target>,
+        criteria: Option<String>,
+    },
 }
 
 /// 창의 상태 전체(글은 입력칸이 쥐고 `set_text`로 알려 온다).
@@ -530,6 +564,9 @@ pub struct DialogModel {
     /// 일마다 따로 쥔 글. 일을 바꿔도 고친 글이 남는다.
     opinion_text: String,
     handover_text: String,
+    auto_check_text: String,
+    /// 이미 열려 있는 다른 AI 탭 목록(원본 무영향 읽기 전용 Fork 후보).
+    open_tabs: Vec<OpenTab>,
     /// 글 칸에 붙여 넣은 그림·파일의 경로(이 컴퓨터 표기). 글 칸은 이 표기로 보이고, 보낼 때 대상의 표기로 바꾼다.
     pasted_paths: Vec<String>,
     /// 파일로 저장하는 중인 붙여 넣은 그림의 수. 0보다 크면 보내지 못한다.
@@ -563,6 +600,8 @@ impl DialogModel {
             task: Task::default(),
             opinion_text: Task::Opinion.default_text().to_string(),
             handover_text: Task::Handover.default_text().to_string(),
+            auto_check_text: Task::AutoCheck.default_text().to_string(),
+            open_tabs: Vec::new(),
             pasted_paths: Vec::new(),
             n_saving_images: 0,
             paste_notice: None,
@@ -587,6 +626,14 @@ impl DialogModel {
         self.task = task;
     }
 
+    /// 열려 있는 다른 AI 탭 목록을 갱신한다(원본 무영향 Fork 대상).
+    pub fn set_open_tabs(
+        &mut self,
+        tabs: Vec<OpenTab>,
+    ) {
+        self.open_tabs = tabs;
+    }
+
     /// 일의 글 칸에 지금 적힌 글.
     pub fn text(
         &self,
@@ -595,6 +642,7 @@ impl DialogModel {
         match task {
             Task::Opinion => &self.opinion_text,
             Task::Handover => &self.handover_text,
+            Task::AutoCheck => &self.auto_check_text,
         }
     }
 
@@ -607,6 +655,7 @@ impl DialogModel {
         match task {
             Task::Opinion => self.opinion_text = text,
             Task::Handover => self.handover_text = text,
+            Task::AutoCheck => self.auto_check_text = text,
         }
     }
 
@@ -881,13 +930,40 @@ impl DialogModel {
                     is_chosen: false,
                     can_pick,
                     is_continue,
+                    open_terminal_id: None,
                 };
                 (row, account.profile().is_none())
             })
             .collect::<Vec<_>>();
         let mut rows = without_unusable_defaults(rows);
-        if self.task == Task::Opinion {
+        if matches!(self.task, Task::Opinion | Task::AutoCheck) {
             rows = opinion_order(rows);
+            // 열려 있는 다른 AI 탭들을 목록 앞에 올려 원본 무영향 읽기 전용 Fork로 바로 고를 수 있게 한다.
+            let mut open_rows: Vec<RowView> = self
+                .open_tabs
+                .iter()
+                .map(|tab| {
+                    let status = if tab.is_resting { "Idle" } else { "Working" };
+                    let label = if tab.account_label.is_empty() {
+                        tab.name.clone()
+                    } else {
+                        format!("{} \u{b7} {}", tab.name, tab.account_label)
+                    };
+                    RowView {
+                        key: tab.key(),
+                        name: label,
+                        provider: tab.provider.clone(),
+                        hint: format!("{status} \u{b7} Read-only fork (does not interrupt this tab)"),
+                        is_current: false,
+                        is_chosen: false,
+                        can_pick: true,
+                        is_continue: false,
+                        open_terminal_id: Some(tab.terminal_id),
+                    }
+                })
+                .collect();
+            open_rows.extend(rows);
+            rows = open_rows;
         }
         let chosen = self.chosen_key(&rows);
         for row in &mut rows {
@@ -952,14 +1028,17 @@ impl DialogModel {
         }
     }
 
-    /// 시작 단추의 글: `Send to <이름>` 또는 `Continue with <이름>`. 고른 곳이 없으면 `Send`다.
+    /// 시작 단추의 글: `Send to <이름>`, `Continue with <이름>`, `Start Auto-check with <이름>`.
     pub fn start_label(
         &self,
         rows: &[RowView],
     ) -> String {
         match self.chosen(rows) {
+            Some(row) if self.task == Task::AutoCheck => format!("Start Auto-check with {}", self.short_name(row)),
             Some(row) if row.is_continue => format!("Continue with {}", self.short_name(row)),
+            Some(row) if row.open_terminal_id.is_some() => format!("Ask {} (read-only fork)", row.name),
             Some(row) => format!("Send to {}", self.short_name(row)),
+            None if self.task == Task::AutoCheck => "Start Auto-check".to_string(),
             None => "Send".to_string(),
         }
     }
@@ -984,6 +1063,7 @@ impl DialogModel {
         origin_is_busy: bool,
     ) -> Readiness {
         let is_continue = self.is_continue(rows);
+        let is_auto_check = self.task == Task::AutoCheck;
         let tool = self.origin_tool().unwrap_or_else(|| "The AI".to_string());
         // 일하는 중이라 건너뛴 기록은 쉬는 중이 된 뒤 읽기 전까지 읽는 중과 같다.
         let is_reading_turns = self.turns == Turns::Reading || (self.turns == Turns::Skipped && !origin_is_busy);
@@ -991,6 +1071,9 @@ impl DialogModel {
             Some(label::SAVING_IMAGE.to_string())
         } else if self.accounts.is_none() {
             Some(label::READING_ACCOUNTS.to_string())
+        } else if is_auto_check {
+            // 비차단 감시는 작업자가 일하는 중이거나 글 칸이 비어 있어도 바로 시작할 수 있다.
+            if self.chosen(rows).is_none() { Some(label::NO_TARGET.to_string()) } else { None }
         } else if !is_continue && self.origin.folder.is_empty() {
             Some(label::NO_FOLDER.to_string())
         } else if !is_continue && is_reading_turns {
@@ -1017,9 +1100,10 @@ impl DialogModel {
         rows: &[RowView],
     ) -> SharePicks {
         let mut picks = self.picks.clone();
-        // 같은 대화를 이어 연 계정은 다음 의견 묻기의 기본 대상으로 기억하지 않는다.
+        // 같은 대화를 이어 연 계정이나 일회성 열린 탭 ID(`open:<id>`)는 다음 세션 기억에 저장하지 않는다.
         if let (Some(provider), Some(row)) = (self.origin.provider.as_deref(), self.chosen(rows))
             && !row.is_continue
+            && row.open_terminal_id.is_none()
         {
             picks.remember_target(provider, &row.key);
         }
@@ -1034,6 +1118,46 @@ impl DialogModel {
         marker: &str,
     ) -> Option<Start> {
         let row = self.chosen(rows).filter(|_| self.readiness(rows, origin_is_busy) == Readiness::Ready)?;
+        let text = self.text(self.task).trim().to_string();
+        if self.task == Task::AutoCheck {
+            let criteria = (!text.is_empty()).then_some(text);
+            if let Some(tab_id) = row.open_terminal_id {
+                let open_tab = self.open_tabs.iter().find(|t| t.terminal_id == tab_id)?.clone();
+                return Some(Start::AutoCheck { open_tab: Some(open_tab), target: None, criteria });
+            }
+            let account = self.accounts().iter().find(|account| account.key() == row.key)?;
+            let target = Target {
+                key: row.key.clone(),
+                provider: row.provider.clone(),
+                scope: account.listed.scope.clone(),
+                name: account.name.clone(),
+                is_folder_trusted: account.is_folder_trusted,
+            };
+            return Some(Start::AutoCheck { open_tab: None, target: Some(target), criteria });
+        }
+        if let Some(tab_id) = row.open_terminal_id
+            && self.task == Task::Opinion
+        {
+            let open_tab = self.open_tabs.iter().find(|t| t.terminal_id == tab_id)?.clone();
+            let answer = self.answer()?;
+            let origin_tool = self.origin_tool().unwrap_or_default();
+            let git_diff = self
+                .git
+                .as_ref()
+                .and_then(Option::as_ref)
+                .filter(|diff| self.picks.share_git_diff && diff.n_files > 0)
+                .map(|diff| diff.text.clone())
+                .unwrap_or_default();
+            let (earlier, user_message) = match self.found() {
+                Some(opinion) => (
+                    if self.picks.share_messages { opinion.earlier.clone() } else { Vec::new() },
+                    opinion.question.clone(),
+                ),
+                None => (Vec::new(), String::new()),
+            };
+            let prompt = opinion_prompt(&origin_tool, &text, &earlier, &user_message, &answer, &git_diff, marker);
+            return Some(Start::ForkOpinion { open_tab, text: prompt });
+        }
         let account = self.accounts().iter().find(|account| account.key() == row.key)?;
         let target = Target {
             key: row.key.clone(),
@@ -1050,7 +1174,6 @@ impl DialogModel {
             .filter(|diff| self.picks.share_git_diff && diff.n_files > 0)
             .map(|diff| diff.text.clone())
             .unwrap_or_default();
-        let text = self.text(self.task).trim().to_string();
         // 글 칸에는 이 컴퓨터 표기의 경로가 보인다. 보낼 글은 받는 쪽이 읽는 표기로 바꾸고,
         // 답을 돌려받을 때 원래 터미널에 되짚어 보여 줄 질문은 원래 터미널의 표기로 바꾼다.
         let sent_text = localized_text(&text, &self.pasted_paths, account.listed.runtime);
@@ -1966,5 +2089,58 @@ mod tests {
             panic!("expected handover");
         };
         assert!(!text.contains("Full transcript file"), "{text}");
+    }
+
+    #[test]
+    fn test_open_tabs_appear_for_opinion_and_start_read_only_fork() {
+        let mut model =
+            DialogModel::new(origin(Some(Scope::of_profile(&profile("a1", "agy", "Main", None)))), None, false);
+        model.on_accounts(vec![registered("c1", "claude", "Main")], SharePicks::default());
+        model.on_git(None);
+        model.on_turns(turns_read());
+        model.set_open_tabs(vec![OpenTab {
+            terminal_id: 42,
+            name: "paddock-review".to_string(),
+            provider: "claude".to_string(),
+            account_label: "Main".to_string(),
+            is_resting: false,
+        }]);
+        let rows = model.rows(&no_resting);
+        assert_eq!(rows[0].key, "open:42");
+        assert_eq!(rows[0].open_terminal_id, Some(42));
+        assert!(rows[0].can_pick);
+        model.choose_target("open:42", &rows);
+        let rows = model.rows(&no_resting);
+        // 열린 탭 ID는 디스크 기억에 남기지 않는다.
+        assert_eq!(model.picks_to_save(&rows).target("agy"), None);
+        let Start::ForkOpinion { open_tab, text } = model.start(&rows, false, "m").expect("fork opinion") else {
+            panic!("expected ForkOpinion");
+        };
+        assert_eq!(open_tab.terminal_id, 42);
+        assert!(!text.is_empty());
+    }
+
+    #[test]
+    fn test_auto_check_starts_while_origin_busy_with_optional_criteria() {
+        let mut model =
+            DialogModel::new(origin(Some(Scope::of_profile(&profile("a1", "agy", "Main", None)))), None, true);
+        model.on_accounts(vec![registered("c1", "claude", "Main")], SharePicks::default());
+        model.set_open_tabs(vec![OpenTab {
+            terminal_id: 7,
+            name: "claude-reviewer".to_string(),
+            provider: "claude".to_string(),
+            account_label: "Main".to_string(),
+            is_resting: false,
+        }]);
+        model.choose_task(Task::AutoCheck);
+        let rows = model.rows(&no_resting);
+        // 작업자가 일하는 중이고 글 칸이 비어 있어도 Auto-check는 바로 시작할 수 있다.
+        assert_eq!(model.readiness(&rows, true), Readiness::Ready);
+        let Start::AutoCheck { open_tab, target, criteria } = model.start(&rows, true, "m").expect("auto check") else {
+            panic!("expected AutoCheck");
+        };
+        assert_eq!(open_tab.map(|t| t.terminal_id), Some(7));
+        assert_eq!(target, None);
+        assert_eq!(criteria, None);
     }
 }

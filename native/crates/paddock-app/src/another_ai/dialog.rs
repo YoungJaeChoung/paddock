@@ -70,9 +70,10 @@ pub struct UseAnotherAiState {
     /// 창을 열 때 보던 터미널. 의견의 답을 이 터미널로 돌려받는다.
     pub terminal: u32,
     pub model: DialogModel,
-    /// 의견 글 칸(`Question for the other AI`)과 일 넘기기 글 칸. 일마다 따로 있어 일을 바꿔도 고친 글이 남는다.
+    /// 의견 글 칸(`Question for the other AI`), 일 넘기기 글 칸, 자동 감수 기준 칸.
     pub opinion_input: Entity<TextareaState>,
     pub handover_input: Entity<TextareaState>,
+    pub auto_check_input: Entity<TextareaState>,
     /// 보낼 곳 목록. 열려 있으면 키보드 강조를 쥔다.
     pub list: Option<MenuNav>,
     /// 열린 목록의 스크롤 위치. 열 때마다 새로 만들어, 열 때 고른 행과 키보드로 옮긴 강조 행이 보이게 스크롤한다.
@@ -95,6 +96,7 @@ impl UseAnotherAiState {
         match task {
             Task::Opinion => &self.opinion_input,
             Task::Handover => &self.handover_input,
+            Task::AutoCheck => &self.auto_check_input,
         }
     }
 }
@@ -186,20 +188,22 @@ fn muted_small(text_value: impl Into<SharedString>) -> Div {
     div().text_size(zpx(text::SMALL)).text_color(hsla(colors().fg_muted)).child(text_value.into())
 }
 
-/// 맨 위의 두 카드: 일을 고른다.
+/// 맨 위의 세 카드: 일을 고른다.
 fn task_cards(
     model: &DialogModel,
     cx: &mut Context<WorkWindow>,
 ) -> Div {
     let origin_tool = model.origin_tool();
-    div().flex_none().flex().flex_row().gap(zpx(size::CARD_GAP)).children([Task::Opinion, Task::Handover].map(|task| {
-        let palette = colors();
-        let is_chosen = model.task() == task;
-        div()
-            .id(match task {
-                Task::Opinion => "another-ai-task-opinion",
-                Task::Handover => "another-ai-task-handover",
-            })
+    div().flex_none().flex().flex_row().gap(zpx(size::CARD_GAP)).children(
+        [Task::Opinion, Task::Handover, Task::AutoCheck].map(|task| {
+            let palette = colors();
+            let is_chosen = model.task() == task;
+            div()
+                .id(match task {
+                    Task::Opinion => "another-ai-task-opinion",
+                    Task::Handover => "another-ai-task-handover",
+                    Task::AutoCheck => "another-ai-task-auto-check",
+                })
             .flex_1()
             .min_w_0()
             .px(zpx(size::CARD_PADDING_X))
