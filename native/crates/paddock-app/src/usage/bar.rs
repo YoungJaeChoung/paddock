@@ -122,7 +122,7 @@ fn group_element(
 ) -> gpui_kit::Stateful<Div> {
     let palette = colors();
     let mut element = div()
-        .id(SharedString::from(format!("usage-group-{}", group.provider)))
+        .id(SharedString::from(format!("usage-group-{}", group.key)))
         .relative()
         .flex_none()
         .h_full()
@@ -174,7 +174,7 @@ fn group_element(
             if let Some(age) = age {
                 wrapper = wrapper.child(
                     div()
-                        .id(SharedString::from(format!("usage-age-{}", group.provider)))
+                        .id(SharedString::from(format!("usage-age-{}", group.key)))
                         .flex_none()
                         .text_size(zpx(usage_group::AGE_SIZE))
                         .text_color(hsla(palette.fg_muted))
@@ -186,7 +186,7 @@ fn group_element(
         }
         ValueView::State { text, title } => element.child(
             div()
-                .id(SharedString::from(format!("usage-state-{}", group.provider)))
+                .id(SharedString::from(format!("usage-state-{}", group.key)))
                 .flex_none()
                 .text_size(zpx(usage_group::STATE_SIZE))
                 .text_color(hsla(palette.fg_muted))

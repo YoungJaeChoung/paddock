@@ -29,7 +29,7 @@ use paddock_core::paste_paths::place_of;
 use paddock_core::paths::file_name_of;
 use paddock_core::theme::{dialog as dialog_size, sidebar, split, status_bar, tab, text};
 use paddock_core::unsaved::{UnsavedSet, needs_close_prompt};
-use paddock_core::usage_scopes::{BarMode, bar_groups, bar_mode, search_visible};
+use paddock_core::usage_scopes::{BarMode, bar_groups, bar_mode, observed_scope, search_visible};
 use paddock_core::wheel_zoom::{WheelZoom, ZoomStep};
 use paddock_core::work_model::{Candidate, GroupKey, NewPlace, TabTarget, folder_name, tab_target};
 use paddock_protocol::frame::Frame;
@@ -369,7 +369,7 @@ pub struct WorkWindow {
     /// 상태 줄 묶음 계산 결과와 그 열쇠(book 변경 번호·분 단위 현재 시각·켜진 도구). 열쇠가 같으면 매 그리기마다 다시 계산하지 않는다.
     bar_cache: RefCell<Option<(BarKey, Rc<Vec<paddock_core::usage_scopes::GroupView>>)>>,
     /// 마지막으로 `pump_usage`가 반영한 관찰 대상(터미널·그 상태 번호·파일 탭 여부). 같으면 200 ms마다 상태를 복제·잠그지 않는다.
-    usage_observed: Cell<Option<(Option<u32>, u32, bool)>>,
+    usage_observed: RefCell<Option<(Option<u32>, bool, Vec<(u32, u32)>)>>,
     /// `Show N more`를 눌러 한도 없이 보이는 작업 폴더.
     pub(crate) show_all: HashSet<String>,
     /// 작업 폴더의 `.git`을 읽어 저장소 묶음의 입력(`Folder::repo`)을 채우는 도구.
@@ -562,7 +562,7 @@ impl WorkWindow {
             usage_mode: Cell::new(BarMode::Full),
             switching: HashSet::new(),
             bar_cache: RefCell::new(None),
-            usage_observed: Cell::new(None),
+            usage_observed: RefCell::new(None),
             show_all: HashSet::new(),
             repo_reader: RepoReader::new(),
             remember_choice: false,
@@ -885,17 +885,19 @@ impl WorkWindow {
         &mut self,
         window: &Window,
     ) -> bool {
-        // 보는 터미널과 그 상태 번호가 지난 틱과 같으면 상태를 복제·잠그지 않고 읽기 진행만 이어 간다.
+        // 보는 터미널과 열려 있는 터미널들의 상태 번호가 지난 틱과 같으면 상태를 복제·잠그지 않고 읽기 진행만 이어 간다.
         let is_file = self.file_active();
         let selected = (!is_file).then(|| self.workspace.selected().and_then(|id| self.workspace.tab(id))).flatten();
-        let key = (
-            selected.map(|tab| tab.id),
-            selected.map_or(0, |tab| tab.content.session.grid.shared.state_version.load(Ordering::Relaxed)),
-            is_file,
-        );
+        let versions: Vec<(u32, u32)> = self
+            .workspace
+            .tabs()
+            .iter()
+            .map(|tab| (tab.id, tab.content.session.grid.shared.state_version.load(Ordering::Relaxed)))
+            .collect();
+        let key = (selected.map(|tab| tab.id), is_file, versions);
         let mut redraw = false;
-        if self.usage_observed.get() != Some(key) {
-            self.usage_observed.set(Some(key));
+        if self.usage_observed.borrow().as_ref() != Some(&key) {
+            *self.usage_observed.borrow_mut() = Some(key);
             let observed = selected.map(|tab| {
                 (
                     tab.id,
@@ -913,7 +915,17 @@ impl WorkWindow {
                 Some(distribution) => (Runtime::Wsl, distribution.as_deref()),
                 None => (Runtime::Native, None),
             };
+            let open_scopes: Vec<paddock_core::agent_account::Scope> = self
+                .workspace
+                .tabs()
+                .iter()
+                .filter_map(|tab| {
+                    let state = tab.content.session.grid.shared.state.lock().ok().and_then(|state| state.clone())?;
+                    observed_scope(state.account.as_ref(), state.program.as_deref())
+                })
+                .collect();
             redraw = self.usage.observe(terminal, account.as_ref(), program.as_deref(), environment);
+            redraw |= self.usage.observe_sessions(open_scopes);
         }
         redraw |= self.usage.tick(window.is_window_active(), self.usage_popup.is_some());
         if let Some(popup) = self.usage_popup.as_mut()

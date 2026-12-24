@@ -41,6 +41,18 @@ function userStatusLineCommand(
     return command;
 }
 
+/** 새 rate_limits에 빠진 창(예: 만료되어 생략된 five_hour)은 이전 기록의 창을 유지한다. */
+function mergeRateLimits(
+    previous,
+    incoming,
+) {
+    const merged = previous && typeof previous === 'object' ? { ...previous } : {};
+    for (const [key, value] of Object.entries(incoming)) {
+        if (value != null) merged[key] = value;
+    }
+    return merged;
+}
+
 function run() {
     const configDir = process.env.CLAUDE_CONFIG_DIR;
     const usagePath = usageFileFor(configDir, process.argv[2]);
@@ -56,8 +68,15 @@ function run() {
         // 기록을 남기지 못해도(폴더 권한 등) 상태 줄 출력은 그대로 보여 준다.
         try {
             fs.mkdirSync(path.dirname(usagePath), { recursive: true });
+            let previous = null;
+            try {
+                previous = JSON.parse(fs.readFileSync(usagePath, 'utf8'))?.rate_limits;
+            } catch {
+                previous = null;
+            }
+            const merged = mergeRateLimits(previous, input.rate_limits);
             const temporary = `${usagePath}.${process.pid}.tmp`;
-            fs.writeFileSync(temporary, JSON.stringify({ rate_limits: input.rate_limits, updated_at: Math.floor(Date.now() / 1000) }));
+            fs.writeFileSync(temporary, JSON.stringify({ rate_limits: merged, updated_at: Math.floor(Date.now() / 1000) }));
             fs.renameSync(temporary, usagePath);
         } catch {
             // 다음 응답 뒤에 다시 시도한다.
@@ -78,4 +97,4 @@ function run() {
 
 if (require.main === module) run();
 
-module.exports = { usageFileFor, userStatusLineCommand };
+module.exports = { usageFileFor, userStatusLineCommand, mergeRateLimits };

@@ -159,6 +159,18 @@ impl UsageData {
         redraw
     }
 
+    /// 열려 있는 모든 터미널 세션의 범위를 반영한다. 같은 도구라도 계정이 다르면 상태 줄에 함께 보이고 값을 읽는다.
+    pub fn observe_sessions(
+        &mut self,
+        scopes: Vec<Scope>,
+    ) -> bool {
+        let changed = self.book.set_open_scopes(scopes);
+        if changed {
+            self.refresh(false);
+        }
+        changed
+    }
+
     /// 지금 보는 터미널의 기본 CLI 로그인을 대조하는 작업 스레드를 시작한다.
     fn start_link(&self) {
         if let Some(target) = &self.link_target {

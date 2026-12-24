@@ -182,6 +182,8 @@ pub struct UsageBook {
     profiles_failed: bool,
     /// 도구별 마지막 선택.
     selected: BTreeMap<String, Scope>,
+    /// 열려 있는 터미널 세션들에서 쓰는 범위(순서 유지·중복 제거). 같은 도구에서 여러 계정을 쓰면 상태 줄에 모두 보인다.
+    open_scopes: Vec<Scope>,
     /// 도구별로 미등록 폴더를 고르기 직전의 선택(없었으면 None). 미등록 폴더에서 벗어나면 이 값으로 돌아간다.
     before_custom: BTreeMap<String, Option<Scope>>,
     /// 지난 실행에서 되살린 등록 계정 선택의 도구. 계정 목록을 처음 읽을 때 지워진 계정이면 선택을 비운다.
@@ -241,10 +243,69 @@ impl UsageBook {
         self.selected.values()
     }
 
-    /// 고른 등록 계정 가운데 지금 쥔 계정 목록(`profiles`)에 없는 것이 있는지.
+    /// 고른 등록 계정이나 열린 세션의 등록 계정 가운데 지금 쥔 계정 목록(`profiles`)에 없는 것이 있는지.
     /// 앱이 떠 있는 동안 계정을 새로 추가해 아직 목록을 다시 읽지 않았을 때, `refresh`가 목록을 다시 읽어 그 계정을 지운 계정으로 오판하지 않게 한다.
     pub fn has_unlisted_selection(&self) -> bool {
-        self.selected.values().filter_map(profile_id).any(|id| !self.profiles.iter().any(|profile| profile.id == id))
+        self.selected
+            .values()
+            .chain(self.open_scopes.iter())
+            .filter_map(profile_id)
+            .any(|id| !self.profiles.iter().any(|profile| profile.id == id))
+    }
+
+    /// 열려 있는 터미널 세션들에서 쓰는 범위를 갱신한다. 같은 도구라도 계정이 다르면 모두 유지해 상태 줄에 함께 보인다.
+    /// 구성이 바뀌었을 때만 true다. 진행 중인 읽기를 버리지 않도록 `n_revision`은 올리지 않는다.
+    pub fn set_open_scopes(
+        &mut self,
+        scopes: Vec<Scope>,
+    ) -> bool {
+        let mut seen = BTreeSet::new();
+        let normalized: Vec<Scope> = scopes
+            .into_iter()
+            .filter(|scope| is_known_provider(&scope.provider))
+            .filter(|scope| seen.insert(scope_key(scope)))
+            .collect();
+        let previous: Vec<String> = self.open_scopes.iter().map(scope_key).collect();
+        let next: Vec<String> = normalized.iter().map(scope_key).collect();
+        let changed = previous != next;
+        if changed {
+            self.open_scopes = normalized;
+            self.n_changes += 1;
+        }
+        changed
+    }
+
+    /// 상태 줄에 보일 도구 하나의 범위 목록.
+    ///
+    /// 열려 있는 세션에서 그 도구를 쓰면 그 세션들의 계정을 중복 없이 모두 돌려주고,
+    /// 열려 있는 세션이 없을 때만 마지막 선택(`selected`) 하나를 돌려준다.
+    pub fn bar_scopes(
+        &self,
+        provider: &str,
+    ) -> Vec<Scope> {
+        let mut seen = BTreeSet::new();
+        let mut scopes = Vec::new();
+        let selected = self.selected.get(provider);
+        for scope in self.open_scopes.iter().filter(|scope| scope.provider == provider) {
+            let candidate = if scope.profile.is_none()
+                && !scope.custom
+                && selected.is_some_and(|chosen| chosen.profile.is_none() && !chosen.custom && chosen.linked.is_some())
+            {
+                selected.unwrap_or(scope)
+            } else {
+                scope
+            };
+            let shown = self.current(candidate);
+            if seen.insert(scope_key(&shown)) {
+                scopes.push(shown);
+            }
+        }
+        if scopes.is_empty()
+            && let Some(chosen) = selected
+        {
+            scopes.push(self.current(chosen));
+        }
+        scopes
     }
 
     /// 지금 보는 터미널의 범위로 선택을 바꾼다. 터미널이 에이전트도 계정 터미널도 아니면 None이다.
@@ -454,6 +515,13 @@ impl UsageBook {
                         self.selected.insert(provider, Scope::of_profile(&current));
                     }
                 }
+                for scope in &mut self.open_scopes {
+                    if let Some(id) = profile_id(scope)
+                        && let Some(current) = self.profiles.iter().find(|profile| profile.id == id)
+                    {
+                        *scope = Scope::of_profile(current);
+                    }
+                }
                 save = self.drop_removed_restored();
                 self.profiles_known = true;
                 self.profiles_failed = false;
@@ -482,7 +550,18 @@ impl UsageBook {
     ) -> RefreshPlan {
         let mut scopes: BTreeMap<String, Scope> = BTreeMap::new();
         for (provider, _) in UsageScopes::PROVIDERS {
-            // 목록을 열지 않은 평소에는 상태 줄에 고른 도구만 읽는다. 고르지 않은 도구는 목록을 열 때 읽는다.
+            // 목록을 열지 않은 평소에는 상태 줄에 보일 범위(열린 세션의 계정들·마지막 선택)를 읽는다.
+            let bar = self.bar_scopes(provider);
+            for shown in bar {
+                scopes.insert(scope_key(&shown), shown);
+            }
+            let has_open_default = self
+                .open_scopes
+                .iter()
+                .any(|scope| scope.provider == provider && scope.profile.is_none() && !scope.custom);
+            if has_open_default {
+                scopes.insert(format!("{provider}:default"), Scope::provider(provider));
+            }
             let chosen = self.selected.get(provider).cloned().or_else(|| all.then(|| Scope::provider(provider)));
             if let Some(chosen) = chosen {
                 let shown = self.current(&chosen);
@@ -604,9 +683,13 @@ impl UsageBook {
         &self,
         enabled: &dyn Fn(&str) -> bool,
     ) -> bool {
-        let selected: Vec<Scope> = self.selected.values().map(|scope| self.current(scope)).collect();
+        let shown: Vec<Scope> = UsageScopes::PROVIDERS
+            .iter()
+            .flat_map(|(provider, _)| self.bar_scopes(provider))
+            .chain(self.selected.values().map(|scope| self.current(scope)))
+            .collect();
         self.profiles_failed
-            || self.profiles.iter().map(Scope::of_profile).chain(selected).any(|scope| {
+            || self.profiles.iter().map(Scope::of_profile).chain(shown).any(|scope| {
                 matches!(self.snapshot(&scope), Snapshot::Unavailable { removed: false, .. })
                     && !scope.custom
                     && enabled(&scope.provider)
@@ -820,17 +903,18 @@ pub fn bar_groups(
     UsageScopes::PROVIDERS
         .iter()
         .filter(|(provider, _)| enabled(provider))
-        .filter_map(|(provider, title)| {
-            let scope = book.current(book.selected(provider)?);
-            let name = book.display_name(&scope);
-            let value = value_view(&book.snapshot(&scope), &scope, &name, now);
-            Some(GroupView {
-                provider: provider.to_string(),
-                title,
-                key: scope_key(&scope),
-                tooltip: format!("{title} \u{b7} {name}. Show usage for all accounts."),
-                name,
-                value,
+        .flat_map(|(provider, title)| {
+            book.bar_scopes(provider).into_iter().map(move |scope| {
+                let name = book.display_name(&scope);
+                let value = value_view(&book.snapshot(&scope), &scope, &name, now);
+                GroupView {
+                    provider: provider.to_string(),
+                    title,
+                    key: scope_key(&scope),
+                    tooltip: format!("{title} \u{b7} {name}. Show usage for all accounts."),
+                    name,
+                    value,
+                }
             })
         })
         .collect()
@@ -934,27 +1018,30 @@ pub fn popup_sections(
     now: i64,
 ) -> Vec<PopupSection> {
     let query = query.trim().to_lowercase();
-    let mut scopes: Vec<Scope> = book
-        .selected_all()
+    let mut seen_extra = BTreeSet::new();
+    let mut scopes: Vec<Scope> = UsageScopes::PROVIDERS
+        .iter()
+        .flat_map(|(provider, _)| book.bar_scopes(provider))
+        .chain(book.selected_all().cloned())
         .filter(|scope| scope.profile.is_none() && book.current(scope).profile.is_none())
-        .cloned()
+        .filter(|scope| seen_extra.insert(scope_key(scope)))
         .collect();
     scopes.extend(book.profiles().iter().map(Scope::of_profile));
     UsageScopes::PROVIDERS
         .iter()
         .filter_map(|(provider, title)| {
+            let in_bar_keys: BTreeSet<String> = book.bar_scopes(provider).iter().map(scope_key).collect();
             let rows: Vec<PopupRow> = scopes
                 .iter()
                 .filter(|scope| scope.provider == *provider)
                 .filter(|scope| format!("{title} {}", scope_name(Some(scope))).to_lowercase().contains(&query))
                 .map(|scope| {
                     let snapshot = book.snapshot(scope);
-                    let selected_key = book.selected(provider).map(|chosen| scope_key(&book.current(chosen)));
                     let name = book.display_name(scope);
                     let is_enabled = enabled(provider);
                     PopupRow {
                         key: scope_key(scope),
-                        in_bar: selected_key.as_deref() == Some(scope_key(scope).as_str()),
+                        in_bar: in_bar_keys.contains(&scope_key(scope)),
                         is_default_cli: scope.profile.as_ref().is_some_and(|profile| {
                             book.linked_profile(provider, book.selected(provider))
                                 .is_some_and(|linked| linked.id == profile.id)
@@ -1816,5 +1903,51 @@ mod tests {
         assert_eq!(popup_layout(3, 700.0, 1.0).0, 1);
         assert_eq!(popup_layout(2, 1440.0, 1.0).0, 2);
         assert_eq!(popup_layout(1, 1440.0, 1.0).0, 1);
+    }
+
+    #[test]
+    fn test_open_sessions_show_all_active_accounts_for_the_same_provider_in_bar_and_popup() {
+        let agy_a = profile("a1", "agy", "Agy One");
+        let agy_b = profile("a2", "agy", "Agy Two");
+        let claude = profile("c1", "claude", "Claude Main");
+        let mut book = book_with(vec![agy_a.clone(), agy_b.clone(), claude.clone()]);
+        let scope_a = Scope::of_profile(&agy_a);
+        let scope_b = Scope::of_profile(&agy_b);
+        let scope_c = Scope::of_profile(&claude);
+        book.select(Some(scope_a.clone()));
+        book.set_snapshot(&scope_a, ready(15, 100));
+        book.set_snapshot(&scope_b, ready(42, 100));
+        book.set_snapshot(&scope_c, ready(30, 100));
+
+        assert!(book.set_open_scopes(vec![scope_a.clone(), scope_b.clone(), scope_a.clone(), scope_c.clone()]));
+        assert!(!book.set_open_scopes(vec![scope_a.clone(), scope_b.clone(), scope_c.clone()]));
+
+        let groups = bar_groups(&book, &all_enabled, 200);
+        let keys: Vec<&str> = groups.iter().map(|group| group.key.as_str()).collect();
+        assert_eq!(keys, vec!["claude:c1", "agy:a1", "agy:a2"]);
+
+        let plan = book.refresh_plan(false, &all_enabled);
+        let read_keys: BTreeSet<String> = plan.reads.iter().map(scope_key).collect();
+        assert!(read_keys.contains("agy:a1"));
+        assert!(read_keys.contains("agy:a2"));
+        assert!(read_keys.contains("claude:c1"));
+
+        let agy_section = popup_sections(&book, &all_enabled, "", 200)
+            .into_iter()
+            .find(|section| section.provider == "agy")
+            .unwrap();
+        assert!(agy_section.rows.iter().all(|row| row.in_bar), "both active accounts are marked in_bar");
+
+        // Closing one session leaves only the remaining active session in the status bar.
+        assert!(book.set_open_scopes(vec![scope_b.clone()]));
+        let groups_after_close = bar_groups(&book, &all_enabled, 200);
+        let keys_after_close: Vec<&str> = groups_after_close.iter().map(|group| group.key.as_str()).collect();
+        assert_eq!(keys_after_close, vec!["agy:a2"]);
+
+        // Closing all sessions falls back to the last selected scope.
+        assert!(book.set_open_scopes(Vec::new()));
+        let groups_fallback = bar_groups(&book, &all_enabled, 200);
+        let keys_fallback: Vec<&str> = groups_fallback.iter().map(|group| group.key.as_str()).collect();
+        assert_eq!(keys_fallback, vec!["agy:a1"]);
     }
 }
