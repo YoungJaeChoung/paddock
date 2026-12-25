@@ -253,6 +253,12 @@ impl WorkWindow {
             WatchdogConfig::default(),
         );
         self.watchdogs.start(state);
+        if self.mcp_server.is_none() {
+            self.mcp_server = PartnerMcpServer::start(self.mcp_snapshot.clone()).ok();
+        }
+        if let Some(server) = &self.mcp_server {
+            let _ = server.write_partner_mcp_config(origin);
+        }
         self.status = Some(format!("Auto-check started with {reviewer_label} (0/5)"));
         cx.notify();
 

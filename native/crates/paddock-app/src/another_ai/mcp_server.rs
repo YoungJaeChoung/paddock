@@ -4,14 +4,17 @@
 //! 작업자 CLI가 `list_tabs` · `ask_partner_async` · `get_partner_status`를 호출하면
 //! `paddock_core::another_ai::mcp_bridge::handle_rpc`로 처리하고, 비동기 질문은 `pending_asks` 큐에 쌓는다.
 use std::collections::{HashMap, VecDeque};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use paddock_core::another_ai::mcp_bridge::{McpEffect, PartnerStatus, TabSummary, handle_rpc};
+use paddock_protocol::shared_config::config_dir;
 
 /// 단일 HTTP 요청 헤더 최대 합계(16 KiB) 및 최대 헤더 줄 수(인증 전 메모리 DoS 방어).
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -100,12 +103,13 @@ impl Drop for ConnGuard {
     }
 }
 
-/// 백그라운드에서 도는 로컬 MCP 서버. `Drop` 시 리스너 스레드를 정리한다.
+/// 백그라운드에서 도는 로컬 MCP 서버. `Drop` 시 리스너 스레드와 생성한 설정 파일을 정리한다.
 pub struct PartnerMcpServer {
     addr: SocketAddr,
     token: String,
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    config_file: Mutex<Option<PathBuf>>,
 }
 
 impl PartnerMcpServer {
@@ -141,7 +145,37 @@ impl PartnerMcpServer {
             }
         });
 
-        Ok(Self { addr, token, shutdown, thread: Some(thread) })
+        Ok(Self { addr, token, shutdown, thread: Some(thread), config_file: Mutex::new(None) })
+    }
+
+    /// CLI가 `--mcp-config`로 바로 읽을 수 있도록 `~/.paddock/config/claude/partner-mcp.json`을 0600 권한으로 기록한다.
+    /// 서버가 종료(`Drop`)되면 이 파일도 자동 삭제되어 만료 토큰·죽은 포트가 남지 않는다.
+    pub fn write_partner_mcp_config(
+        &self,
+        origin_terminal: u32,
+    ) -> Result<PathBuf, String> {
+        let dir = config_dir().join("claude");
+        self.write_partner_mcp_config_in(&dir, origin_terminal)
+    }
+
+    pub fn write_partner_mcp_config_in(
+        &self,
+        dir: &Path,
+        origin_terminal: u32,
+    ) -> Result<PathBuf, String> {
+        fs::create_dir_all(dir).map_err(|e| format!("create MCP config dir failed: {e}"))?;
+        let path = dir.join("partner-mcp.json");
+        let content = self.mcp_config_json(origin_terminal);
+        fs::write(&path, content).map_err(|e| format!("write partner-mcp.json failed: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        if let Ok(mut slot) = self.config_file.lock() {
+            *slot = Some(path.clone());
+        }
+        Ok(path)
     }
 
     /// MCP HTTP 엔드포인트 주소(`http://127.0.0.1:<port>/mcp`).
@@ -180,6 +214,11 @@ impl Drop for PartnerMcpServer {
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
+        }
+        if let Ok(mut slot) = self.config_file.lock()
+            && let Some(path) = slot.take()
+        {
+            let _ = fs::remove_file(path);
         }
     }
 }
@@ -419,7 +458,15 @@ mod tests {
         assert_eq!(asks[0].question, "any leak?");
         shared.lock().unwrap().finish_in_flight(1);
 
-        // Drop으로 깔끔히 종료되는지 확인
+        // partner-mcp.json 기록 및 Drop 시 자동 삭제 확인
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = server.write_partner_mcp_config_in(tmp.path(), 1).unwrap();
+        assert!(cfg_path.is_file());
+        let saved = fs::read_to_string(&cfg_path).unwrap();
+        assert!(saved.contains("paddock-partner") && saved.contains("?origin=1"), "{saved}");
+
+        // Drop으로 서버와 설정 파일이 깔끔히 종료·삭제되는지 확인
         drop(server);
+        assert!(!cfg_path.exists(), "Drop must remove partner-mcp.json");
     }
 }
