@@ -8,6 +8,7 @@ pub mod dialog_model;
 pub mod fork_runner;
 pub mod held;
 pub mod link;
+pub mod mcp_server;
 pub mod read;
 pub mod store;
 pub mod watchdogs;

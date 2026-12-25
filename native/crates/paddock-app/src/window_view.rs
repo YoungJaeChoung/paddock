@@ -407,6 +407,11 @@ pub struct WorkWindow {
     pub(crate) links: crate::another_ai::link::Links,
     /// 비차단 선제 감시(Watchdog) 상태 모음.
     pub(crate) watchdogs: crate::another_ai::watchdogs::Watchdogs,
+    /// 로컬 MCP 서버와 공유하는 열린 탭·감시 상태·비동기 질문 큐.
+    pub(crate) mcp_snapshot: std::sync::Arc<std::sync::Mutex<crate::another_ai::mcp_server::McpSnapshot>>,
+    /// 로컬 Streamable-HTTP MCP 서버(작업자 AI의 `ask_partner_async` 수신).
+    #[allow(dead_code)]
+    pub(crate) mcp_server: Option<crate::another_ai::mcp_server::PartnerMcpServer>,
     /// 완료 알림의 시각 기준(밀리초).
     started: Instant,
     /// 탭 묶음(칸 열)마다의 가로 스크롤 상태. 번호는 묶음 번호이고, 칸 위 탭 줄은 1000 이상이다.
@@ -582,6 +587,11 @@ impl WorkWindow {
             placed_notice: None,
             links: crate::another_ai::link::Links::default(),
             watchdogs: crate::another_ai::watchdogs::Watchdogs::default(),
+            mcp_snapshot: {
+                // 아래에서 같은 Arc를 서버와 공유하도록 임시 생성 후 재사용한다.
+                std::sync::Arc::new(std::sync::Mutex::new(crate::another_ai::mcp_server::McpSnapshot::default()))
+            },
+            mcp_server: None,
             started: Instant::now(),
             tab_scrolls: RefCell::new(BTreeMap::new()),
             reveal_selected: Cell::new(false),

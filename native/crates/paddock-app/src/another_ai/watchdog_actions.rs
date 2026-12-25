@@ -7,6 +7,7 @@ use gpui_kit::Context;
 use paddock_core::agent_account::Runtime;
 use paddock_core::agent_provider::Providers;
 use paddock_core::another_ai::fork::{ForkTarget, kickoff_prompt, troublemaker_prompt};
+use paddock_core::another_ai::mcp_bridge::TabSummary;
 use paddock_core::another_ai::placement::is_resting;
 use paddock_core::another_ai::watchdog::{WatchdogAction, WatchdogConfig, WatchdogState};
 use paddock_protocol::shared_config::native_profile_directory;
@@ -15,6 +16,7 @@ use super::context::{read_git_diff, read_turns};
 use super::dialog_model::{OpenTab, Target};
 use super::fork_runner::{run_fork_check, run_fork_raw};
 use super::held::{Held, HeldKind, agent_now_of};
+use super::mcp_server::{PartnerMcpServer, QueuedPartnerAsk};
 use super::read::turns_source_of;
 use super::watchdogs::snapshot_fingerprint;
 use crate::agent_view::account_label;
@@ -368,11 +370,106 @@ impl WorkWindow {
         }
     }
 
+    /// 로컬 MCP 서버가 아직 안 떠 있으면 1회 기동하고, 최신 열린 탭·감시 상태를 동기화한 뒤
+    /// 작업자 AI가 보낸 비동기 파트너 질문(`ask_partner_async`)을 꺼내 백그라운드 Fork로 실행한다.
+    fn pump_mcp_partner(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mcp_server.is_none() {
+            self.mcp_server = PartnerMcpServer::start(self.mcp_snapshot.clone()).ok();
+        }
+        let mut tabs = Vec::new();
+        for tab in self.workspace.tabs() {
+            let Some(state) = terminal_state(self, tab.id) else { continue };
+            if !state.is_agent {
+                continue;
+            }
+            let Some(provider) = state.program.as_deref().filter(|p| Providers::find(p).is_some()) else {
+                continue;
+            };
+            tabs.push(TabSummary {
+                terminal_id: tab.id,
+                name: self.workspace.name(tab.id).to_string(),
+                provider: provider.to_string(),
+                is_resting: is_resting(&agent_now_of(&state)),
+            });
+        }
+        let asks: Vec<QueuedPartnerAsk> = if let Ok(mut snap) = self.mcp_snapshot.lock() {
+            snap.tabs = tabs;
+            snap.statuses.clear();
+            for origin in self.watchdogs.ids() {
+                if let Some(st) = self.watchdogs.partner_status(origin) {
+                    snap.statuses.insert(origin, st);
+                }
+            }
+            snap.pop_runnable_asks(2)
+        } else {
+            Vec::new()
+        };
+        for ask in asks {
+            self.dispatch_mcp_ask(ask, cx);
+        }
+    }
+
+    fn dispatch_mcp_ask(
+        &mut self,
+        ask: QueuedPartnerAsk,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = ask.origin_terminal;
+        let folder = terminal_state(self, origin).and_then(|s| s.cwd).unwrap_or_default();
+        let target_id = ask
+            .target_terminal
+            .or_else(|| self.watchdogs.get(origin).and_then(|wd| wd.reviewer_terminal));
+        let Some(target_id) = target_id else {
+            if let Ok(mut snap) = self.mcp_snapshot.lock() {
+                snap.finish_in_flight(origin);
+            }
+            return;
+        };
+        let Some(snap) = self.fork_snapshot_for_terminal(target_id, &folder) else {
+            if let Ok(mut snap) = self.mcp_snapshot.lock() {
+                snap.finish_in_flight(origin);
+            }
+            return;
+        };
+        let reviewer_name = self.workspace.name(target_id).to_string();
+        let prompt = troublemaker_prompt(&ask.question, &ask.summary);
+        let shared = self.mcp_snapshot.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let target = resolve_fork_target(&snap)
+                        .ok_or_else(|| "Could not resolve partner fork target".to_string())?;
+                    run_fork_check(&target, &prompt, FORK_CHECK_TIMEOUT)
+                })
+                .await;
+            if let Ok(mut guard) = shared.lock() {
+                guard.finish_in_flight(origin);
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(run) = outcome
+                    && let paddock_core::another_ai::fork::CheckVerdict::IssueHigh { reason } = run.verdict
+                {
+                    if let Some(wd) = this.watchdogs.get_mut(origin) {
+                        wd.pending_issue = Some(reason.clone());
+                    }
+                    this.status = Some(format!("[!] {reviewer_name} (partner): {reason}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// 200ms 루프에서 실행 중인 선제 감시들을 점검하고, 변화+간격 조건이 맞으면 백그라운드 읽기 전용 Fork 감수를 띄운다.
     pub(crate) fn pump_watchdogs(
         &mut self,
         cx: &mut Context<Self>,
     ) {
+        self.pump_mcp_partner(cx);
         let now = now_epoch_secs();
         for origin in self.watchdogs.ids() {
             let Some(origin_state) = terminal_state(self, origin) else { continue };
