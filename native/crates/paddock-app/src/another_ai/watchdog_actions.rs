@@ -260,6 +260,7 @@ impl WorkWindow {
             WatchdogConfig::default(),
         );
         self.watchdogs.start(state);
+        self.watchdogs.save_default();
         if self.mcp_server.is_none() {
             self.mcp_server = PartnerMcpServer::start(self.mcp_snapshot.clone()).ok();
         }
@@ -348,6 +349,7 @@ impl WorkWindow {
             if let Some(wd) = self.watchdogs.get_mut(origin) {
                 wd.absorb_fingerprint(fp);
             }
+            self.watchdogs.save_default();
             self.status = Some("Queued auto-check feedback for this terminal.".to_string());
             cx.notify();
         } else {
@@ -366,6 +368,7 @@ impl WorkWindow {
     ) {
         if let Some(wd) = self.watchdogs.get_mut(origin) {
             wd.dismiss_issue();
+            self.watchdogs.save_default();
             self.status = Some("Dismissed auto-check issue.".to_string());
             cx.notify();
         }
@@ -378,6 +381,7 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         if self.watchdogs.stop(origin).is_some() {
+            self.watchdogs.save_default();
             if self.overlay == Overlay::WatchdogStatus(origin) {
                 self.overlay = Overlay::None;
             }
@@ -409,7 +413,9 @@ impl WorkWindow {
             if !wd.is_paused {
                 wd.consecutive_failures = 0;
             }
-            self.status = Some(if wd.is_paused {
+            let paused = wd.is_paused;
+            self.watchdogs.save_default();
+            self.status = Some(if paused {
                 "Paused Auto-check.".to_string()
             } else {
                 "Resumed Auto-check.".to_string()
@@ -702,6 +708,7 @@ impl WorkWindow {
                         Err(err) => wd.on_error(finish_now, err),
                     }
                 };
+                this.watchdogs.save_default();
                 match action {
                     WatchdogAction::Silent => {
                         cx.notify();

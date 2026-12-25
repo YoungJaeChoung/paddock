@@ -1,6 +1,8 @@
 //! 비차단 선제 감시(Watchdog) 상태 기계: 변화 감지, 예산 상한, 연속 실패 알림, 자기 반응 루프 방지.
 //!
 //! 시간과 프로세스를 모른다. 현재 시각(`now_secs`)과 작업 스냅샷 지문(`fingerprint`)을 받아 실행 여부와 결과를 판정한다.
+use serde::{Deserialize, Serialize};
+
 use crate::agent_account::Runtime;
 
 use super::fork::CheckVerdict;
@@ -11,7 +13,7 @@ pub const DEFAULT_FAILURE_LIMIT: usize = 2;
 pub const MAX_HISTORY_ENTRIES: usize = 10;
 
 /// 최근 감수 1건의 판정 종류.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckOutcome {
     Ok,
     IssueLow,
@@ -31,7 +33,7 @@ impl CheckOutcome {
 }
 
 /// 감수 1회 실행 기록(상태 패널에서 최근 결과·소요시간·사유를 보여 주는 데 쓴다).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckLogEntry {
     /// 실행 완료 시각(Unix epoch 초).
     pub at_secs: u64,
@@ -42,7 +44,7 @@ pub struct CheckLogEntry {
 }
 
 /// 감시 설정.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchdogConfig {
     /// 감시 사이의 최소 간격(초). 기본 10분(600초).
     pub min_interval_secs: u64,
@@ -79,7 +81,7 @@ pub enum WatchdogAction {
 }
 
 /// 터미널 하나에 붙은 선제 감시 상태.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchdogState {
     pub origin_terminal: u32,
     pub reviewer_terminal: Option<u32>,

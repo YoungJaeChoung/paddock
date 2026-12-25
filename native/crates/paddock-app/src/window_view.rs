@@ -586,7 +586,7 @@ impl WorkWindow {
             held: crate::another_ai::held::HeldTexts::default(),
             placed_notice: None,
             links: crate::another_ai::link::Links::default(),
-            watchdogs: crate::another_ai::watchdogs::Watchdogs::default(),
+            watchdogs: crate::another_ai::watchdogs::Watchdogs::load_default(),
             mcp_snapshot: {
                 // 아래에서 같은 Arc를 서버와 공유하도록 임시 생성 후 재사용한다.
                 std::sync::Arc::new(std::sync::Mutex::new(crate::another_ai::mcp_server::McpSnapshot::default()))
@@ -2832,11 +2832,17 @@ impl WorkWindow {
         });
         // 오른쪽 묶음의 순서는 사용량 → 검토 메모 수 → 저장 표시다. 검토 메모 수와 저장 표시가 먼저 자리를 쥐고,
         // 사용량 묶음이 남은 폭에 안 들어가면 `Usage` 단추 하나로 접힌다.
+        let status_text = status_text.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+        let remote_status = self.remote.model.status_bar_label();
         let usage_groups = self.usage_bar_groups();
         let review_label = self.review_notes_label();
         let memory_shown = self.usage.items.memory;
+        let remote_width = remote_status
+            .as_ref()
+            .map_or(0.0, |(label, _)| label.chars().count() as f32 * 7.5 + 32.0);
         let other_right = crate::usage::bar::other_right_width(review_label.as_deref(), self.save_status())
-            + if memory_shown { crate::usage::bar::memory_group_width() } else { 0.0 };
+            + if memory_shown { crate::usage::bar::memory_group_width() } else { 0.0 }
+            + remote_width;
         let usage_mode = bar_mode(
             f32::from(viewport.width) / crate::look::zoom(),
             status_text.as_ref().map_or(0, |text| text.chars().count()),
@@ -2845,7 +2851,18 @@ impl WorkWindow {
             status_bar::PADDING_X,
         );
         self.usage_mode.set(usage_mode);
-        let remote_status = self.remote.model.status_bar_label();
+        let status_tip = status_text.clone();
+        let mut left_status = div()
+            .id("status-left-text")
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .truncate()
+            .children(status_text);
+        if let Some(tip) = status_tip {
+            left_status = left_status.tooltip(crate::usage::bar::tooltip(tip));
+        }
         let status = div()
             .flex_none()
             .h(zpx(status_bar::HEIGHT))
@@ -2858,7 +2875,7 @@ impl WorkWindow {
             .text_size(zpx(text::SMALL))
             .text_color(hsla(if is_problem { palette.warning } else { palette.status_bar_fg }))
             .justify_between()
-            .child(div().flex_1().min_w_0().truncate().children(status_text))
+            .child(left_status)
             .child(
                 div()
                     .flex_none()

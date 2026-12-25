@@ -2,9 +2,12 @@
 //!
 //! 화면을 모른다. `gui` 피처 없이 단위 테스트로 검증하며, `WindowView`와 로컬 MCP 브리지가 함께 읽고 갱신한다.
 use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use paddock_core::another_ai::mcp_bridge::PartnerStatus;
 use paddock_core::another_ai::watchdog::WatchdogState;
+use paddock_protocol::shared_config::config_dir;
 
 /// 작업자의 대화 상태와 git diff로부터 결정론적 64비트 지문(FNV-1a)을 계산한다.
 ///
@@ -38,6 +41,49 @@ pub struct Watchdogs {
 }
 
 impl Watchdogs {
+    /// 기본 저장 파일 경로(`~/.paddock/config/watchdogs.json`).
+    pub fn default_path() -> PathBuf {
+        config_dir().join("watchdogs.json")
+    }
+
+    /// 앱 시작 시 저장해 둔 감시 목록을 되살린다(`is_running`은 항상 `false`로 초기화).
+    pub fn load_default() -> Self {
+        Self::load_from(&Self::default_path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut list) = serde_json::from_str::<Vec<WatchdogState>>(&text) else {
+            return Self::default();
+        };
+        let mut by_origin = HashMap::new();
+        for item in &mut list {
+            item.is_running = false;
+            by_origin.insert(item.origin_terminal, item.clone());
+        }
+        Self { by_origin }
+    }
+
+    /// 현재 감시 목록을 기본 파일에 저장한다(앱 재시작 후에도 설정과 최근 기록 유지).
+    pub fn save_default(&self) {
+        let _ = self.save_to(&Self::default_path());
+    }
+
+    pub fn save_to(
+        &self,
+        path: &Path,
+    ) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut list: Vec<&WatchdogState> = self.by_origin.values().collect();
+        list.sort_by_key(|s| s.origin_terminal);
+        let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| e.to_string())
+    }
+
     pub fn start(
         &mut self,
         state: WatchdogState,
@@ -166,5 +212,32 @@ mod tests {
         let c = snapshot_fingerprint(3, "done", "diff-2");
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn test_watchdogs_persist_and_restore_clears_running_flag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("watchdogs.json");
+        let mut wds = Watchdogs::default();
+        let mut st = WatchdogState::new(
+            20,
+            Some(21),
+            "Claude · Main".into(),
+            "claude".into(),
+            None,
+            Runtime::Native,
+            None,
+            "check bugs".into(),
+            42,
+            WatchdogConfig::default(),
+        );
+        st.begin_check();
+        wds.start(st);
+        wds.save_to(&path).unwrap();
+
+        let restored = Watchdogs::load_from(&path);
+        let got = restored.get(20).expect("restored watchdog");
+        assert_eq!(got.reviewer_label, "Claude · Main");
+        assert!(!got.is_running, "restored watchdog must not stay stuck in is_running");
     }
 }
