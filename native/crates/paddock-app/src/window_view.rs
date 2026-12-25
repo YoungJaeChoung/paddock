@@ -413,7 +413,7 @@ pub struct WorkWindow {
     #[allow(dead_code)]
     pub(crate) mcp_server: Option<crate::another_ai::mcp_server::PartnerMcpServer>,
     /// 완료 알림의 시각 기준(밀리초).
-    started: Instant,
+    pub(crate) started: Instant,
     /// 탭 묶음(칸 열)마다의 가로 스크롤 상태. 번호는 묶음 번호이고, 칸 위 탭 줄은 1000 이상이다.
     pub(crate) tab_scrolls: RefCell<BTreeMap<usize, ScrollHandle>>,
     /// 다음 그리기에서 선택한 탭을 보이는 곳으로 스크롤한다. 키보드로 탭을 옮긴 직후에만 켠다.
