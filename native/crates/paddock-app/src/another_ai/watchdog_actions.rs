@@ -3,13 +3,16 @@
 //! 작업 스레드에서 `fork_runner`를 실행하므로 작업자 탭과 감수자 기존 탭 모두 멈추지 않는다.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::Context;
+use gpui_kit::{
+    Context, Div, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Styled, Window, div,
+};
 use paddock_core::agent_account::Runtime;
 use paddock_core::agent_provider::Providers;
 use paddock_core::another_ai::fork::{ForkTarget, kickoff_prompt, troublemaker_prompt};
 use paddock_core::another_ai::mcp_bridge::TabSummary;
 use paddock_core::another_ai::placement::is_resting;
-use paddock_core::another_ai::watchdog::{WatchdogAction, WatchdogConfig, WatchdogState};
+use paddock_core::another_ai::watchdog::{CheckOutcome, WatchdogAction, WatchdogConfig, WatchdogState};
+use paddock_core::theme::text;
 use paddock_protocol::shared_config::native_profile_directory;
 
 use super::context::{read_git_diff, read_turns};
@@ -20,8 +23,11 @@ use super::mcp_server::{PartnerMcpServer, QueuedPartnerAsk};
 use super::read::turns_source_of;
 use super::watchdogs::snapshot_fingerprint;
 use crate::agent_view::account_label;
+use crate::chrome::{ButtonKind, button, dialog_sized, zpx};
+use crate::look::colors;
+use crate::terminal::paint::hsla;
 use crate::usage::wsl;
-use crate::window_view::WorkWindow;
+use crate::window_view::{Overlay, WorkWindow};
 use crate::work::list_view::terminal_state;
 
 fn profile_config_dir(profile: &paddock_core::agent_account::AccountProfile) -> Option<String> {
@@ -244,6 +250,7 @@ impl WorkWindow {
         let state = WatchdogState::new(
             origin,
             reviewer_id,
+            reviewer_label.clone(),
             reviewer_provider.clone(),
             native_cfg.clone(),
             reviewer_runtime,
@@ -371,9 +378,100 @@ impl WorkWindow {
         cx: &mut Context<Self>,
     ) {
         if self.watchdogs.stop(origin).is_some() {
+            if self.overlay == Overlay::WatchdogStatus(origin) {
+                self.overlay = Overlay::None;
+            }
             self.status = Some("Stopped Auto-check.".to_string());
             cx.notify();
         }
+    }
+
+    /// 선제 감시 상태·세팅·최근 기록 팝오버를 연다.
+    pub(crate) fn open_watchdog_status(
+        &mut self,
+        origin: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.watchdogs.get(origin).is_some() {
+            self.open_overlay(Overlay::WatchdogStatus(origin), window, cx);
+        }
+    }
+
+    /// 선제 감시를 일시정지하거나 재개한다(재개 시 연속 실패 카운터를 초기화한다).
+    pub(crate) fn toggle_pause_watchdog(
+        &mut self,
+        origin: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(wd) = self.watchdogs.get_mut(origin) {
+            wd.is_paused = !wd.is_paused;
+            if !wd.is_paused {
+                wd.consecutive_failures = 0;
+            }
+            self.status = Some(if wd.is_paused {
+                "Paused Auto-check.".to_string()
+            } else {
+                "Resumed Auto-check.".to_string()
+            });
+            cx.notify();
+        }
+    }
+
+    /// 10분 간격이나 변화 대기를 건너뛰고 지금 즉시 1회 백그라운드 감수를 실행한다.
+    pub(crate) fn check_watchdog_now(
+        &mut self,
+        origin: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin_state) = terminal_state(self, origin) else { return };
+        let Some((shell, distribution, state_version)) = self.workspace.tab(origin).map(|tab| {
+            (
+                tab.content.session.shell.clone(),
+                tab.content.session.wsl_distribution.clone(),
+                tab.content.session.grid.shared.state_version.load(std::sync::atomic::Ordering::Relaxed),
+            )
+        }) else {
+            return;
+        };
+        let folder = origin_state.cwd.clone().unwrap_or_default();
+        let quick_fp = snapshot_fingerprint(state_version as usize, "", &folder);
+        let Some((criteria, reviewer_id, reviewer_provider, reviewer_config_dir, reviewer_runtime, reviewer_wsl_distribution)) = self
+            .watchdogs
+            .get(origin)
+            .filter(|wd| !wd.is_running)
+            .map(|wd| {
+                (
+                    wd.criteria.clone(),
+                    wd.reviewer_terminal,
+                    wd.reviewer_provider.clone(),
+                    wd.reviewer_config_dir.clone(),
+                    wd.reviewer_runtime,
+                    wd.reviewer_wsl_distribution.clone(),
+                )
+            })
+        else {
+            self.status = Some("Auto-check is already running.".to_string());
+            cx.notify();
+            return;
+        };
+        self.status = Some("Running Auto-check now\u{2026}".to_string());
+        self.spawn_watchdog_check(
+            origin,
+            origin_state,
+            shell,
+            distribution,
+            folder,
+            quick_fp,
+            criteria,
+            reviewer_id,
+            reviewer_provider,
+            reviewer_config_dir,
+            reviewer_runtime,
+            reviewer_wsl_distribution,
+            cx,
+        );
+        cx.notify();
     }
 
     /// 로컬 MCP 서버가 아직 안 떠 있으면 1회 기동하고, 최신 열린 탭·감시 상태를 동기화한 뒤
@@ -508,95 +606,356 @@ impl WorkWindow {
             else {
                 continue;
             };
-            let reviewer_snap = reviewer_id.and_then(|id| self.fork_snapshot_for_terminal(id, &folder));
-            let origin_provider = origin_state.program.clone().unwrap_or_default();
-            if let Some(wd_mut) = self.watchdogs.get_mut(origin) {
-                wd_mut.begin_check();
-            }
-
-            cx.spawn(async move |this, cx| {
-                let outcome = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let fork_target = reviewer_snap
-                            .as_ref()
-                            .and_then(resolve_fork_target)
-                            .unwrap_or(ForkTarget {
-                                provider: reviewer_provider,
-                                session_id: None,
-                                config_dir: reviewer_config_dir,
-                                isolated_dir: None,
-                                cwd: (!folder.is_empty()).then_some(folder.clone()),
-                                runtime: reviewer_runtime,
-                                wsl_distribution: reviewer_wsl_distribution,
-                                session_age_secs: None,
-                            });
-                        let turns_text = turns_source_of(&origin_state, &shell, distribution.as_deref())
-                            .and_then(|src| read_turns(&src))
-                            .map(|turns| {
-                                turns
-                                    .iter()
-                                    .rev()
-                                    .take(3)
-                                    .rev()
-                                    .map(|t| format!("User: {}\nAI: {}", t.human, t.answer.as_deref().unwrap_or("")))
-                                    .collect::<Vec<_>>()
-                                    .join("\n---\n")
-                            })
-                            .unwrap_or_default();
-                        let diff_text = if folder.is_empty() {
-                            String::new()
-                        } else {
-                            read_git_diff(&folder).map(|d| d.text).unwrap_or_default()
-                        };
-                        let snapshot = format!("Recent turns:\n{turns_text}\n\nGit diff:\n{diff_text}");
-                        let prompt = troublemaker_prompt(&criteria, &snapshot);
-                        run_fork_check(&fork_target, &prompt, FORK_CHECK_TIMEOUT)
-                    })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    let finish_now = now_epoch_secs();
-                    let action = {
-                        let Some(wd) = this.watchdogs.get_mut(origin) else { return };
-                        match outcome {
-                            Ok(run) => wd.on_verdict(finish_now, quick_fp, run.verdict),
-                            Err(err) => wd.on_error(finish_now, err),
-                        }
-                    };
-                    match action {
-                        WatchdogAction::Silent => {}
-                        WatchdogAction::NotifyIssue(reason) => {
-                            this.status = Some(format!("[!] Auto-check issue: {reason}"));
-                            cx.notify();
-                        }
-                        WatchdogAction::InjectToOrigin(reason) => {
-                            if this_can_hold(this, origin) {
-                                let msg = format!("Auto-check flagged a critical issue:\n{reason}");
-                                this.held.hold(
-                                    origin,
-                                    Held::new(msg, HeldKind::Answer, "Auto-check".to_string(), origin_provider, false),
-                                );
-                                if let Some(wd) = this.watchdogs.get_mut(origin) {
-                                    wd.absorb_fingerprint(quick_fp);
-                                }
-                                this.status = Some(format!("[!] Auto-check sent feedback: {reason}"));
-                            } else {
-                                this.status = Some(format!(
-                                    "[!] Auto-check issue ready (clear held text first): {reason}"
-                                ));
-                            }
-                            cx.notify();
-                        }
-                        WatchdogAction::NotifyFailure(err) => {
-                            this.status = Some(format!("Auto-check paused after failures: {err}"));
-                            cx.notify();
-                        }
-                    }
-                });
-            })
-            .detach();
+            self.spawn_watchdog_check(
+                origin,
+                origin_state,
+                shell,
+                distribution,
+                folder,
+                quick_fp,
+                criteria,
+                reviewer_id,
+                reviewer_provider,
+                reviewer_config_dir,
+                reviewer_runtime,
+                reviewer_wsl_distribution,
+                cx,
+            );
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_watchdog_check(
+        &mut self,
+        origin: u32,
+        origin_state: paddock_protocol::message::TerminalState,
+        shell: String,
+        distribution: Option<String>,
+        folder: String,
+        quick_fp: u64,
+        criteria: String,
+        reviewer_id: Option<u32>,
+        reviewer_provider: String,
+        reviewer_config_dir: Option<String>,
+        reviewer_runtime: Runtime,
+        reviewer_wsl_distribution: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let reviewer_snap = reviewer_id.and_then(|id| self.fork_snapshot_for_terminal(id, &folder));
+        let origin_provider = origin_state.program.clone().unwrap_or_default();
+        if let Some(wd_mut) = self.watchdogs.get_mut(origin) {
+            wd_mut.begin_check();
+        }
+
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let fork_target = reviewer_snap
+                        .as_ref()
+                        .and_then(resolve_fork_target)
+                        .unwrap_or(ForkTarget {
+                            provider: reviewer_provider,
+                            session_id: None,
+                            config_dir: reviewer_config_dir,
+                            isolated_dir: None,
+                            cwd: (!folder.is_empty()).then_some(folder.clone()),
+                            runtime: reviewer_runtime,
+                            wsl_distribution: reviewer_wsl_distribution,
+                            session_age_secs: None,
+                        });
+                    let turns_text = turns_source_of(&origin_state, &shell, distribution.as_deref())
+                        .and_then(|src| read_turns(&src))
+                        .map(|turns| {
+                            turns
+                                .iter()
+                                .rev()
+                                .take(3)
+                                .rev()
+                                .map(|t| format!("User: {}\nAI: {}", t.human, t.answer.as_deref().unwrap_or("")))
+                                .collect::<Vec<_>>()
+                                .join("\n---\n")
+                        })
+                        .unwrap_or_default();
+                    let diff_text = if folder.is_empty() {
+                        String::new()
+                    } else {
+                        read_git_diff(&folder).map(|d| d.text).unwrap_or_default()
+                    };
+                    let snapshot = format!("Recent turns:\n{turns_text}\n\nGit diff:\n{diff_text}");
+                    let prompt = troublemaker_prompt(&criteria, &snapshot);
+                    run_fork_check(&fork_target, &prompt, FORK_CHECK_TIMEOUT)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let finish_now = now_epoch_secs();
+                let action = {
+                    let Some(wd) = this.watchdogs.get_mut(origin) else { return };
+                    match outcome {
+                        Ok(run) => wd.on_verdict_with_meta(
+                            finish_now,
+                            quick_fp,
+                            run.verdict,
+                            Some(run.elapsed_ms),
+                            Some(run.is_forked),
+                        ),
+                        Err(err) => wd.on_error(finish_now, err),
+                    }
+                };
+                match action {
+                    WatchdogAction::Silent => {
+                        cx.notify();
+                    }
+                    WatchdogAction::NotifyIssue(reason) => {
+                        this.status = Some(format!("[!] Auto-check issue: {reason}"));
+                        cx.notify();
+                    }
+                    WatchdogAction::InjectToOrigin(reason) => {
+                        if this_can_hold(this, origin) {
+                            let msg = format!("Auto-check flagged a critical issue:\n{reason}");
+                            this.held.hold(
+                                origin,
+                                Held::new(msg, HeldKind::Answer, "Auto-check".to_string(), origin_provider, false),
+                            );
+                            if let Some(wd) = this.watchdogs.get_mut(origin) {
+                                wd.absorb_fingerprint(quick_fp);
+                            }
+                            this.status = Some(format!("[!] Auto-check sent feedback: {reason}"));
+                        } else {
+                            this.status = Some(format!(
+                                "[!] Auto-check issue ready (clear held text first): {reason}"
+                            ));
+                        }
+                        cx.notify();
+                    }
+                    WatchdogAction::NotifyFailure(err) => {
+                        this.status = Some(format!("Auto-check paused after failures: {err}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+fn format_age(
+    now_secs: u64,
+    at_secs: u64,
+) -> String {
+    let diff = now_secs.saturating_sub(at_secs);
+    if diff < 60 {
+        format!("{diff}s ago")
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else {
+        format!("{}h ago", diff / 3600)
+    }
+}
+
+/// Auto-check 현재 세팅·체크 기준·최근 실행 기록·제어 단추를 보여 주는 상태 창.
+pub fn watchdog_status_dialog(
+    window_view: &WorkWindow,
+    origin: u32,
+    cx: &mut Context<WorkWindow>,
+) -> Option<Div> {
+    let wd = window_view.watchdogs.get(origin)?;
+    let palette = colors();
+    let now = now_epoch_secs();
+    let origin_tool = terminal_state(window_view, origin)
+        .and_then(|s| s.program)
+        .and_then(|p| Providers::find(&p).map(|info| info.title))
+        .unwrap_or("this terminal");
+    let mode_text = if wd.reviewer_terminal.is_some() {
+        "Silent copy of open chat (tab untouched)"
+    } else {
+        "Fresh background session"
+    };
+    let status_text = if wd.is_running {
+        "Checking now\u{2026}".to_string()
+    } else if wd.pending_issue.is_some() {
+        "Issue found — review below before sending".to_string()
+    } else if wd.is_paused {
+        format!("Paused (consecutive errors: {})", wd.consecutive_failures)
+    } else if wd.checks_done >= wd.config.max_checks {
+        format!("All {} checks used", wd.config.max_checks)
+    } else {
+        let wait = wd.next_check_in_secs(now);
+        if wait == 0 {
+            "Ready — runs when chat or code changes".to_string()
+        } else {
+            format!("Next check in {}m {}s if chat or code changes", wait / 60, wait % 60)
+        }
+    };
+
+    let mut history_box = div().flex().flex_col().gap(zpx(6.0));
+    if wd.history.is_empty() {
+        history_box = history_box.child(
+            div()
+                .text_size(zpx(text::SMALL))
+                .text_color(hsla(palette.fg_muted))
+                .child("No checks run yet. Click \"Check now\" to run one immediately."),
+        );
+    } else {
+        for entry in wd.history.iter().rev().take(6) {
+            let badge_color = match entry.outcome {
+                CheckOutcome::Ok => palette.fg_muted,
+                CheckOutcome::IssueLow => palette.fg,
+                CheckOutcome::IssueHigh | CheckOutcome::Error => palette.accent,
+            };
+            let timing = entry.elapsed_ms.map(|ms| format!(" \u{b7} {:.1}s", ms as f64 / 1000.0)).unwrap_or_default();
+            let copy_tag = match entry.is_forked {
+                Some(true) => " \u{b7} chat copy",
+                Some(false) => " \u{b7} fresh",
+                None => "",
+            };
+            let header = format!("[{}] {}{timing}{copy_tag}", entry.outcome.label(), format_age(now, entry.at_secs));
+            history_box = history_box.child(
+                div()
+                    .p(zpx(8.0))
+                    .rounded(zpx(4.0))
+                    .border_1()
+                    .border_color(hsla(palette.control_border))
+                    .bg(hsla(palette.control_bg))
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(2.0))
+                    .child(
+                        div()
+                            .text_size(zpx(text::SMALL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(badge_color))
+                            .child(header),
+                    )
+                    .child(
+                        div()
+                            .text_size(zpx(text::SMALL))
+                            .text_color(hsla(palette.fg))
+                            .child(entry.message.clone()),
+                    ),
+            );
+        }
+    }
+
+    let mut left_actions = div().flex().flex_row().items_center().gap(zpx(6.0));
+    if !wd.is_running {
+        left_actions = left_actions.child(
+            button("Check now", ButtonKind::Primary).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _e: &MouseDownEvent, _w, cx| this.check_watchdog_now(origin, cx)),
+            ),
+        );
+    }
+    if wd.pending_issue.is_some() {
+        left_actions = left_actions
+            .child(
+                button(format!("Send to {origin_tool}"), ButtonKind::Primary).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e: &MouseDownEvent, w, cx| {
+                        this.send_watchdog_issue(origin, cx);
+                        this.cancel_overlay(w, cx);
+                    }),
+                ),
+            )
+            .child(
+                button("Dismiss", ButtonKind::Secondary).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _e: &MouseDownEvent, _w, cx| this.dismiss_watchdog_issue(origin, cx)),
+                ),
+            );
+    }
+    let pause_label = if wd.is_paused { "Resume" } else { "Pause" };
+    left_actions = left_actions.child(
+        button(pause_label, ButtonKind::Secondary).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _e: &MouseDownEvent, _w, cx| this.toggle_pause_watchdog(origin, cx)),
+        ),
+    );
+
+    let right_actions = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(zpx(6.0))
+        .child(
+            button("Stop", ButtonKind::Destructive).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _e: &MouseDownEvent, _w, cx| this.stop_watchdog(origin, cx)),
+            ),
+        )
+        .child(
+            button("Close", ButtonKind::Secondary).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _e: &MouseDownEvent, w, cx| this.cancel_overlay(w, cx)),
+            ),
+        );
+    let footer = div().flex().flex_row().items_center().justify_between().gap(zpx(8.0)).child(left_actions).child(right_actions);
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(zpx(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(4.0))
+                .text_size(zpx(text::SMALL))
+                .text_color(hsla(palette.fg_muted))
+                .child(format!(
+                    "Mode: {mode_text} \u{b7} Every {}m \u{b7} {} of {} checks used",
+                    wd.config.min_interval_secs / 60,
+                    wd.checks_done,
+                    wd.config.max_checks
+                ))
+                .child(format!("Status: {status_text}")),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(4.0))
+                .child(
+                    div()
+                        .text_size(zpx(text::SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(palette.fg))
+                        .child("What is checked"),
+                )
+                .child(
+                    div()
+                        .p(zpx(8.0))
+                        .rounded(zpx(4.0))
+                        .border_1()
+                        .border_color(hsla(palette.control_border))
+                        .bg(hsla(palette.control_bg))
+                        .text_size(zpx(text::SMALL))
+                        .text_color(hsla(palette.fg))
+                        .child(wd.criteria.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(zpx(4.0))
+                .child(
+                    div()
+                        .text_size(zpx(text::SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(palette.fg))
+                        .child("Recent checks"),
+                )
+                .child(history_box),
+        )
+        .child(footer);
+
+    Some(dialog_sized(
+        &window_view.overlay_focus,
+        format!("Auto-check \u{b7} {}", wd.reviewer_label),
+        640.0,
+        body,
+    ))
 }
 
 fn this_can_hold(

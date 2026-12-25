@@ -133,6 +133,7 @@ mod tests {
         wds.start(WatchdogState::new(
             1,
             Some(2),
+            "Claude · Main".into(),
             "claude".into(),
             None,
             Runtime::Native,

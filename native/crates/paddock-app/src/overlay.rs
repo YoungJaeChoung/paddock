@@ -77,6 +77,8 @@ pub enum Overlay {
     WslLauncher,
     /// 지금 터미널의 답을 두고 다른 AI에게 의견을 묻거나 일을 넘기기 전에 일·글·함께 넘길 것·보낼 곳을 고른다. 고른 값은 `WorkWindow::another_ai`가 쥔다.
     UseAnotherAi,
+    /// Auto-check 감시 세팅·기준·최근 기록을 보여 주는 상태 창.
+    WatchdogStatus(u32),
     /// 폰 원격 접속(Tailscale) 설정·QR 페어링·기기 관리 창.
     Remote,
 }
@@ -105,6 +107,7 @@ impl Overlay {
             Overlay::WslLauncher => "wsl-launcher",
             Overlay::NewBranch => "new-branch",
             Overlay::UseAnotherAi => "use-another-ai",
+            Overlay::WatchdogStatus(_) => "watchdog-status",
             Overlay::Remote => "remote",
         }
     }
@@ -198,6 +201,7 @@ impl WorkWindow {
             // 사용자 파일을 고치는 선택이 Enter 한 번으로 되지 않게, 기본 선택은 "나중에"(그대로 두고 다음 시작에 다시 묻기)다.
             Overlay::WslLauncher => self.cancel_overlay(window, cx),
             Overlay::UseAnotherAi => self.commit_another_ai(window, cx),
+            Overlay::WatchdogStatus(_) => self.cancel_overlay(window, cx),
             Overlay::Remote => {}
             Overlay::None => {}
         }
@@ -395,6 +399,11 @@ impl WorkWindow {
             }
             Overlay::UseAnotherAi => {
                 if let Some(dialog) = crate::another_ai::dialog::use_another_ai_dialog(self, window, cx) {
+                    root = root.child(dialog);
+                }
+            }
+            Overlay::WatchdogStatus(origin) => {
+                if let Some(dialog) = crate::another_ai::watchdog_actions::watchdog_status_dialog(self, origin, cx) {
                     root = root.child(dialog);
                 }
             }

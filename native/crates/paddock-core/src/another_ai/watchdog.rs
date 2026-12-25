@@ -7,6 +7,39 @@ use super::fork::CheckVerdict;
 
 /// 연속 실패 시 감시를 일시정지하고 사용자에게 알리는 기본 횟수.
 pub const DEFAULT_FAILURE_LIMIT: usize = 2;
+/// 메모리에 보관할 최근 감수 기록 최대 건수.
+pub const MAX_HISTORY_ENTRIES: usize = 10;
+
+/// 최근 감수 1건의 판정 종류.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Ok,
+    IssueLow,
+    IssueHigh,
+    Error,
+}
+
+impl CheckOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "OK",
+            Self::IssueLow => "LOW",
+            Self::IssueHigh => "ISSUE",
+            Self::Error => "ERROR",
+        }
+    }
+}
+
+/// 감수 1회 실행 기록(상태 패널에서 최근 결과·소요시간·사유를 보여 주는 데 쓴다).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckLogEntry {
+    /// 실행 완료 시각(Unix epoch 초).
+    pub at_secs: u64,
+    pub outcome: CheckOutcome,
+    pub elapsed_ms: Option<u64>,
+    pub is_forked: Option<bool>,
+    pub message: String,
+}
 
 /// 감시 설정.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +83,8 @@ pub enum WatchdogAction {
 pub struct WatchdogState {
     pub origin_terminal: u32,
     pub reviewer_terminal: Option<u32>,
+    /// 화면에 보일 감수자 표시 이름(예: `paddock-review` 또는 `Claude · Main`).
+    pub reviewer_label: String,
     /// `reviewer_terminal`이 없거나 닫혔을 때 새 세션으로 fallback할 감수자 도구(`claude`·`agy`·`codex`).
     pub reviewer_provider: String,
     /// 새 세션 fallback 시 쓸 계정 설정 폴더(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`--gemini_dir`).
@@ -67,12 +102,16 @@ pub struct WatchdogState {
     pub last_checked_at: Option<u64>,
     pub last_seen_fingerprint: u64,
     pub pending_issue: Option<String>,
+    /// 최근 감수 실행 기록(오래된 것부터 최대 `MAX_HISTORY_ENTRIES`건).
+    pub history: Vec<CheckLogEntry>,
 }
 
 impl WatchdogState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         origin_terminal: u32,
         reviewer_terminal: Option<u32>,
+        reviewer_label: String,
         reviewer_provider: String,
         reviewer_config_dir: Option<String>,
         reviewer_runtime: Runtime,
@@ -84,6 +123,7 @@ impl WatchdogState {
         Self {
             origin_terminal,
             reviewer_terminal,
+            reviewer_label,
             reviewer_provider,
             reviewer_config_dir,
             reviewer_runtime,
@@ -97,7 +137,27 @@ impl WatchdogState {
             last_checked_at: None,
             last_seen_fingerprint: initial_fingerprint,
             pending_issue: None,
+            history: Vec::new(),
         }
+    }
+
+    fn push_history(
+        &mut self,
+        entry: CheckLogEntry,
+    ) {
+        if self.history.len() >= MAX_HISTORY_ENTRIES {
+            self.history.remove(0);
+        }
+        self.history.push(entry);
+    }
+
+    /// 다음 자동 감시 가능 시각까지 남은 초. 지금 바로 가능하면 0이다.
+    pub fn next_check_in_secs(
+        &self,
+        now_secs: u64,
+    ) -> u64 {
+        let Some(last) = self.last_checked_at else { return 0 };
+        self.config.min_interval_secs.saturating_sub(now_secs.saturating_sub(last))
     }
 
     /// 지금 선제 감시를 실행해야 하는가.
@@ -126,7 +186,7 @@ impl WatchdogState {
         self.is_running = true;
     }
 
-    /// 감수 결과를 반영한다.
+    /// 감수 결과를 반영하고 최근 기록에 남긴다.
     ///
     /// `Unparseable`은 오류로 취급해 `checks_done`을 소진하지 않고 연속 실패를 센다.
     pub fn on_verdict(
@@ -135,14 +195,49 @@ impl WatchdogState {
         checked_fingerprint: u64,
         verdict: CheckVerdict,
     ) -> WatchdogAction {
+        self.on_verdict_with_meta(now_secs, checked_fingerprint, verdict, None, None)
+    }
+
+    /// 소요 시간·Fork 여부 메타데이터와 함께 감수 결과를 반영하고 기록한다.
+    pub fn on_verdict_with_meta(
+        &mut self,
+        now_secs: u64,
+        checked_fingerprint: u64,
+        verdict: CheckVerdict,
+        elapsed_ms: Option<u64>,
+        is_forked: Option<bool>,
+    ) -> WatchdogAction {
         match verdict {
-            CheckVerdict::Ok { .. } | CheckVerdict::IssueLow { .. } => {
+            CheckVerdict::Ok { reason } => {
                 self.is_running = false;
                 self.checks_done += 1;
                 self.consecutive_failures = 0;
                 self.last_checked_at = Some(now_secs);
                 self.last_seen_fingerprint = checked_fingerprint;
                 self.pending_issue = None;
+                self.push_history(CheckLogEntry {
+                    at_secs: now_secs,
+                    outcome: CheckOutcome::Ok,
+                    elapsed_ms,
+                    is_forked,
+                    message: if reason.is_empty() { "No issues found.".to_string() } else { reason },
+                });
+                WatchdogAction::Silent
+            }
+            CheckVerdict::IssueLow { reason } => {
+                self.is_running = false;
+                self.checks_done += 1;
+                self.consecutive_failures = 0;
+                self.last_checked_at = Some(now_secs);
+                self.last_seen_fingerprint = checked_fingerprint;
+                self.pending_issue = None;
+                self.push_history(CheckLogEntry {
+                    at_secs: now_secs,
+                    outcome: CheckOutcome::IssueLow,
+                    elapsed_ms,
+                    is_forked,
+                    message: reason,
+                });
                 WatchdogAction::Silent
             }
             CheckVerdict::IssueHigh { reason } => {
@@ -152,6 +247,13 @@ impl WatchdogState {
                 self.last_checked_at = Some(now_secs);
                 self.last_seen_fingerprint = checked_fingerprint;
                 self.pending_issue = Some(reason.clone());
+                self.push_history(CheckLogEntry {
+                    at_secs: now_secs,
+                    outcome: CheckOutcome::IssueHigh,
+                    elapsed_ms,
+                    is_forked,
+                    message: reason.clone(),
+                });
                 if self.config.auto_inject_high {
                     WatchdogAction::InjectToOrigin(reason)
                 } else {
@@ -180,6 +282,13 @@ impl WatchdogState {
         self.is_running = false;
         self.last_checked_at = Some(now_secs);
         self.consecutive_failures += 1;
+        self.push_history(CheckLogEntry {
+            at_secs: now_secs,
+            outcome: CheckOutcome::Error,
+            elapsed_ms: None,
+            is_forked: None,
+            message: error.clone(),
+        });
         if self.consecutive_failures >= self.config.max_consecutive_failures {
             self.is_paused = true;
             WatchdogAction::NotifyFailure(error)
@@ -211,6 +320,7 @@ mod tests {
         WatchdogState::new(
             1,
             Some(2),
+            "Claude · Main".to_string(),
             "claude".to_string(),
             None,
             Runtime::Native,

@@ -66,7 +66,7 @@ impl Task {
         match self {
             Self::Opinion => format!("The answer comes back to {}", origin_tool.unwrap_or("this terminal")),
             Self::Handover => "Another AI or account continues".to_string(),
-            Self::AutoCheck => "Watch in the background without stopping work".to_string(),
+            Self::AutoCheck => "Checks every 10m as you work \u{b7} flags issues in the tab bar".to_string(),
         }
     }
 
@@ -75,7 +75,7 @@ impl Task {
         match self {
             Self::Opinion => "Question for the other AI",
             Self::Handover => "What should it do next?",
-            Self::AutoCheck => "What to check (optional — blank auto-generates)",
+            Self::AutoCheck => "What to check (leave blank to pick from git diff)",
         }
     }
 
@@ -953,7 +953,7 @@ impl DialogModel {
                         key: tab.key(),
                         name: label,
                         provider: tab.provider.clone(),
-                        hint: format!("{status} \u{b7} Read-only fork (does not interrupt this tab)"),
+                        hint: format!("{status} \u{b7} Silent copy of this chat (tab untouched)"),
                         is_current: false,
                         is_chosen: false,
                         can_pick: true,
@@ -1036,7 +1036,7 @@ impl DialogModel {
         match self.chosen(rows) {
             Some(row) if self.task == Task::AutoCheck => format!("Start Auto-check with {}", self.short_name(row)),
             Some(row) if row.is_continue => format!("Continue with {}", self.short_name(row)),
-            Some(row) if row.open_terminal_id.is_some() => format!("Ask {} (read-only fork)", row.name),
+            Some(row) if row.open_terminal_id.is_some() => format!("Ask {} (silent copy)", row.name),
             Some(row) => format!("Send to {}", self.short_name(row)),
             None if self.task == Task::AutoCheck => "Start Auto-check".to_string(),
             None => "Send".to_string(),
